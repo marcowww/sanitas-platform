@@ -1,22 +1,48 @@
 # Healthcare Staffing CQRS Platform
 
-A comprehensive **Command Query Responsibility Segregation (CQRS)** architecture implementation for a healthcare staffing platform, built with **Java 17**, **Spring Boot**, **Kafka**, **Redis**, and **PostgreSQL**.
+A **Command Query Responsibility Segregation (CQRS)** prototype for a healthcare staffing platform, built with **Java 17**, **Spring Boot**, **Kafka**, **Redis**, and **PostgreSQL**.
 
 ## 🏗️ Architecture Overview
 
-This project implements a strict CQRS pattern with complete separation between read and write operations:
+CQRS separates the model used to change data from the models used to answer questions:
 
-- **Write-side services** handle commands and emit domain events to Kafka
-- **Event-driven processors** consume events and maintain Redis-based projections
-- **Read-side services** provide fast, precomputed views from Redis
-- **No direct coupling** between read and write models
+- **Write models** hold authoritative booking and carer records in their respective PostgreSQL databases. Write services handle commands such as changing qualifications or assigning a booking.
+- **Read models** are derived projections in Redis, shaped around queries: "Which shifts is this carer eligible for?" and "Which carers are eligible for this booking?" They are not the authoritative records.
+- **Events** describe changes to the write models. The view-maintenance service consumes those events and updates the projections; the read API serves queries from Redis.
+
+```mermaid
+flowchart LR
+  Commands[Commands] --> Writes[Booking and carer write services]
+  Writes --> DB[(Authoritative write models)]
+  Writes -->|Domain events| Kafka[Kafka]
+  Kafka --> Maintenance[View maintenance]
+  Maintenance --> Redis[(Derived read projections)]
+  Queries[Queries] --> ReadAPI[Read API]
+  ReadAPI --> Redis
+```
+
+### Why different models?
+
+Eligibility is a relationship between a carer and a booking, not a field owned by either record alone. Computing it for every query would require combining and evaluating data from both sides. Instead, the design moves that work to the change-processing path and stores the result under the carer's ID. The goal is an expected **O(1) key lookup** to locate a carer's precomputed eligible-shifts projection, independent of the total number of carers and bookings. The reverse projection provides the same direct lookup by booking ID.
+
+This does not make the entire API response O(1): retrieving, deserializing and returning a list depends on its size. The current implementation stores each list as JSON, and checking whether a particular carer is eligible for a particular shift scans that list. The trade-off is more work maintaining projections when relevant data changes, in exchange for avoiding eligibility recalculation on every read.
+
+The relationship can change even when the booking itself does not. A carer moving house can change which locations are within travel distance; gaining or losing a qualification can change which shifts they match; accepting a booking can make them unavailable for overlapping shifts. Those changes can affect both the carer's list of eligible shifts and the eligible-carer lists for multiple bookings.
+
+The reverse is also true. A booking's requirements, location or time can change, affecting the set of carers who match it and each affected carer's list of shifts. For example, a shift might require a children's services qualification, or a patient's circumstances might introduce a preference for a woman carer where applicable. These are examples of changing requirements, not fixed rules that define the architecture.
+
+The intended design is to recalculate or adjust affected projections whenever relevant facts change, in either direction. A change to one record can therefore update many read views. Processing is asynchronous: a successful write can be visible in the write model before its effects appear in the read API. Queries may temporarily return stale results, so an authoritative command must still enforce its own invariants.
+
+### Prototype scope
+
+The current implementation illustrates this design, but does not yet guarantee that every change produces correct, durable projections. Distance and facility visa checks are placeholders; booking time changes and patient-specific preferences are not implemented as eligibility inputs. Availability is not consistently considered during recalculation. Projection updates can lose stored source data, Redis projections expire after 24 hours, and event publication is not atomic with database writes. These limitations need addressing before relying on the read views for staffing decisions.
 
 ## 📦 Modules
 
 ### 1. **shared** (Common Module)
 - Common DTOs and event classes
 - Booking events: `BookingCreated`, `BookingModified`, `BookingCancelled`, `BookingBooked`, `BookingPullout`
-- Carer events: `NewCarer`, `CarerUpdated`, `CarerAvailabilityChanged`
+- Carer events: `NewCarer`, `CarerUpdated`
 - Read-side DTOs: `EligibleShiftDto`, `EligibleCarerDto`
 
 ### 2. **booking-service** (Write Side)
@@ -37,7 +63,8 @@ This project implements a strict CQRS pattern with complete separation between r
 - **APIs:**
   - `POST /api/carers` - Create carer
   - `PUT /api/carers/{id}` - Update carer
-  - `POST /api/carers/{id}/availability` - Update availability
+  - `PUT /api/carers/{id}/availability/block` - Block availability
+  - `PUT /api/carers/{id}/availability/unblock` - Unblock availability
 
 ### 4. **view-maintenance-service** (Event Processor)
 - **Port:** 8003
@@ -46,7 +73,7 @@ This project implements a strict CQRS pattern with complete separation between r
 - **Projections:**
   - `AvailableShiftsPerCarer:{carerId}` - Eligible shifts for each carer
   - `EligibleCarersPerShift:{bookingId}` - Eligible carers for each shift
-- **Rules Engine:** Applies deterministic eligibility rules
+- **Rules Engine:** Applies prototype eligibility rules
 
 ### 5. **read-api-service** (Read Side)
 - **Port:** 8004
@@ -66,7 +93,7 @@ This project implements a strict CQRS pattern with complete separation between r
   - `POST /api/booking-orchestration/remove-carer` - Remove carer from booking with rollback
 - **Features:**
   - Circuit breakers for service resilience
-  - Automatic rollback on failure
+  - Attempted compensation on failure
   - Carer availability blocking
   - End-to-end booking coordination
 
@@ -249,13 +276,15 @@ REDIS_PORT=6379
 
 ## 🎯 Eligibility Rules
 
-The system applies these deterministic rules for carer-shift matching:
+The prototype evaluates these matching inputs:
 
 1. **Grade Matching**: Carer grade must match booking grade
 2. **Qualifications**: Carer must have all required qualifications
-3. **Distance**: Booking location must be within carer's travel distance
-4. **Visa Status**: Visa requirements vary by facility
-5. **Availability**: Carer must be available during shift times
+3. **Distance**: A placeholder distance calculation is compared with the carer's travel limit
+4. **Visa Status**: Placeholder facility restrictions are applied
+5. **Availability**: Booking events attempt to remove overlapping shifts from projections, but availability is not consistently applied in every recalculation
+
+These are illustrative rules, not an exhaustive or fixed eligibility policy. Additional requirements need an explicit data model, rule implementation and projection updates.
 
 ## 🧪 Testing
 
@@ -302,36 +331,36 @@ The booking orchestration service implements a **synchronous orchestration patte
 ### Two-Phase Booking Assignment
 
 ```
-1. Phase 1: Block Carer Availability
-   - POST to carer-service /availability/block
-   - Circuit breaker protection
-   - Automatic retry on transient failures
-
-2. Phase 2: Assign Booking
+1. Phase 1: Assign Booking
    - POST to booking-service /book
    - Updates booking status to BOOKED
    - Links carer to booking
 
+2. Phase 2: Block Carer Availability
+  - PUT to carer-service /availability/block
+  - Uses the time window supplied in the assignment request
+
 3. Rollback on Failure:
-   - If Phase 2 fails → Unblock carer availability
+  - If Phase 2 fails → Attempt to remove the carer from the booking
    - If Phase 1 fails → Return error immediately
-   - Compensation-based transaction management
+  - If compensation fails → Manual intervention is required
 ```
 
 ### Benefits
 
-- **Consistency**: Ensures carer availability and booking assignment are synchronized
-- **Resilience**: Circuit breakers prevent cascading failures
-- **Rollback**: Automatic compensation on partial failures
-- **Simplicity**: Synchronous calls are easier to reason about than event choreography
+- **Coordination**: Attempts to keep booking assignment and availability in step
+- **Resilience**: Clients include circuit-breaker and retry annotations
+- **Compensation**: Attempts to undo the first operation if the second fails
+
+This is not an atomic transaction: timeouts, concurrent requests or failed compensation can leave the services inconsistent. The booking API can also be called directly, bypassing availability blocking.
 
 ## 📈 Scalability Considerations
 
 - **Horizontal Scaling**: All services are stateless
-- **Event Replay**: View maintenance service supports event replay
+- **Event Replay**: A replay and projection-rebuild strategy is needed for recovery
 - **Partitioning**: Kafka topics can be partitioned by entity ID
-- **Caching**: Redis projections provide sub-millisecond reads
-- **Idempotency**: All event processors are idempotent
+- **Caching**: Redis projections are designed for fast reads
+- **Idempotency**: Event handlers need replay-safe, idempotent processing
 
 ## 🛠️ Development
 
