@@ -26,12 +26,11 @@ HTTP response or a mocked publish call alone.
 
 ## Running and reporting
 
-The repository does not currently track a Gradle wrapper. Check the actual
-environment and build prerequisites before choosing a command; do not report
-an unrun command as passing. Once a wrapper is available, a focused module
-test can be run with `./gradlew :booking-service:test`, choosing the affected
-module instead. Run broader checks when shared contracts or integration
-behavior require them.
+Check the actual environment and build prerequisites before choosing a command;
+do not report an unrun command as passing. Use the repository's Gradle wrapper
+for a focused module test, for example `./gradlew :booking-service:test`,
+choosing the affected module instead. Run broader checks when shared contracts
+or integration behavior require them.
 
 For failures, record the revision, environment, minimal synthetic steps,
 expected and actual outcomes, relevant redacted errors, and the exact command

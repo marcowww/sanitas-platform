@@ -28,9 +28,6 @@ Temporary Items
 .directory
 
 
-gradlew
-gradlew.bat
-gradle/
 build/
 */build/
 .gradle/
@@ -48,7 +45,6 @@ build/
 **/build/
 **/out/
 .gradle/
-!gradle/wrapper/gradle-wrapper.jar
 
 # IDEs
 .idea/
@@ -79,6 +75,7 @@ pids/
 *.jar
 *.war
 *.ear
+!/gradle/wrapper/gradle-wrapper.jar
 
 # Python
 __pycache__/

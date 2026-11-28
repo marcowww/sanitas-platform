@@ -111,9 +111,13 @@ The current implementation illustrates this design, but does not yet guarantee t
 
 ### Prerequisites
 
-- Java 17+
-- Docker and Docker Compose
-- Gradle 8+
+- JDK 17 (recommended; Gradle 8.5 also supports running on Java 18–21)
+- Network access on the first build to download the Gradle distribution and dependencies
+- Docker and Docker Compose for running the local infrastructure (not required for the existing unit tests)
+
+The committed Gradle wrapper uses Gradle 8.5 and verifies the distribution's
+SHA-256 checksum. A separate Gradle installation is not required. On Windows,
+use `gradlew.bat` instead of `./gradlew`.
 
 ### 1. Start Infrastructure
 
@@ -294,10 +298,9 @@ These are illustrative rules, not an exhaustive or fixed eligibility policy. Add
 
 # Run specific module tests
 ./gradlew :booking-service:test
-
-# Generate test reports
-./gradlew test jacocoTestReport
 ```
+
+Gradle writes test reports under each module's `build/reports/tests/test/`.
 
 ## 📊 Monitoring
 
