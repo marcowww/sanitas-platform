@@ -46,7 +46,7 @@ These are goals for changes, not guarantees about all existing code.
 
 ## Development Workflow
 1. Inspect the target environment before starting infrastructure; the Compose configuration uses fixed container names and ports.
-2. Check build prerequisites. The Gradle wrapper is not currently tracked; do not assume `./gradlew` exists.
+2. Check build prerequisites. Use the repository's Gradle wrapper and Java 17.
 3. Use synthetic data and isolated resources for local scenarios.
 4. Run relevant tests where possible and report exact results and limitations.
 
