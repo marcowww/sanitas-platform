@@ -301,6 +301,9 @@ These are illustrative rules, not an exhaustive or fixed eligibility policy. Add
 ```
 
 Gradle writes test reports under each module's `build/reports/tests/test/`.
+The current full build fails at `:view-maintenance-service:compileTestJava`:
+`EligibilityRulesEngineTest` uses outdated projection constructors. The
+booking-service tests pass independently with the command above.
 
 ## 📊 Monitoring
 

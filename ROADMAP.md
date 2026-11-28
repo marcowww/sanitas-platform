@@ -383,7 +383,7 @@ Quick wins: RM-02, RM-03, RM-07.
 | RM-31 | TODO | No probes, graceful shutdown or lag monitoring | No liveness or readiness probes, health groups, graceful shutdown config, DLQ monitoring or consumer lag metrics. | all services |
 | RM-32 | TODO | No Dockerfiles, CI/CD or deployment manifests | Services start via `nohup ./gradlew bootRun` in `start.sh`. Compose has no healthchecks or `depends_on` conditions. Kafka is ZooKeeper-mode `cp-kafka:7.4` with a local-only advertised-listener setup. | `start.sh`, `docker-compose.yml` |
 | RM-33 | TODO | Hardcoded config | Hosts and ports are `localhost`; no profiles (`application-prod.yml`), no externalized secrets, no environment overrides (contradicts guideline #6). | `*/application.yml` |
-| RM-34 | TODO | No Gradle wrapper in the repo | `gradlew`, `gradlew.bat` and `gradle/` are in `.gitignore`, yet `start.sh` calls `./gradlew`. Builds are not reproducible and a fresh clone doesn't build. | `.gitignore`, `start.sh` |
+| RM-34 | PARTIAL | Reproducible Gradle build | The Gradle 8.5 wrapper is tracked with a distribution checksum. A clean clone can invoke it, but the full build currently fails because view-maintenance tests use outdated projection constructors. | `gradle/wrapper/`, `start.sh`, #74 |
 | RM-35 | TODO | Dependency hygiene | Spring Boot 3.2.0 is out of support. Jackson 2.15.2, Lettuce 6.2.4, postgresql 42.6.0 and flyway-core 9.21.1 are pinned over the BOM, as are JUnit 5.9.2 and Mockito 5.1.1. `spring-cloud-contract-wiremock:4.0.4` doesn't match Boot 3.2 (needs 4.1.x). Kafka UI and Redis Commander use `:latest`. No dependency scanning. | `build.gradle.kts`, module build files |
 
 ---
