@@ -2,15 +2,17 @@
 
 # Healthcare Staffing CQRS Platform - Copilot Instructions
 
+Read `AGENTS.md` for the shared agent rules and task-specific skills.
+
 ## Project Overview
-This is a multi-module Java project implementing a CQRS (Command Query Responsibility Segregation) architecture for a healthcare staffing platform. The system strictly separates read and write operations with event-driven communication via Kafka.
+This is a multi-module Java healthcare staffing platform with separate read and write models. Services use Kafka events and the booking orchestrator also calls write services over HTTP.
 
 ## Architecture Principles
 - **CQRS Enforced**: Read/write models are completely separate
-- **Event-Driven**: All communication between services via Kafka events
-- **Eventual Consistency**: Read projections are eventually consistent with write models
-- **Domain Events**: Fine-grained, strongly-typed events for precise updates
-- **Scalable Design**: Stateless services with Redis-based read projections
+- **Event-Driven**: Write services publish events via Kafka; some orchestration uses HTTP
+- **Asynchronous Reads**: Redis projections can lag or diverge when publication or processing fails
+- **Domain Events**: Services publish distinct event types; existing payloads are not uniformly typed or versioned
+- **Read Models**: Redis stores projections for the read API
 
 ## Module Structure
 - `shared/`: Common DTOs and event classes
@@ -18,6 +20,7 @@ This is a multi-module Java project implementing a CQRS (Command Query Responsib
 - `carer-service/`: Write-side carer management (Port 8002, PostgreSQL)  
 - `view-maintenance-service/`: Event processor (Port 8003, Redis projections)
 - `read-api-service/`: Read-only API (Port 8004, Redis queries)
+- `booking-orchestration-service/`: Coordinates booking and carer operations over HTTP
 
 ## Key Technologies
 - Java 17+, Spring Boot 3.2, Gradle
@@ -27,6 +30,8 @@ This is a multi-module Java project implementing a CQRS (Command Query Responsib
 - Docker Compose for local development
 
 ## Code Guidelines
+These are goals for changes, not guarantees about all existing code.
+
 1. **Event Design**: Events should be immutable, strongly-typed, and contain all necessary data
 2. **Service Isolation**: Write services never query read models; read services never write
 3. **Idempotency**: All event handlers must be idempotent for replay scenarios
@@ -35,14 +40,14 @@ This is a multi-module Java project implementing a CQRS (Command Query Responsib
 6. **Configuration**: Use application.yml for configuration with environment-specific overrides
 
 ## Domain Rules
-- Carer eligibility based on grade, qualifications, distance, visa status, and availability
-- Booking lifecycle: OPEN → BOOKED/CANCELLED → COMPLETED
-- Real-time projections maintained in Redis for fast read operations
+- Current projection rules check grade and qualifications, with mock distance and visa checks; full availability rules are not implemented
+- Booking states include OPEN, BOOKED, CANCELLED and COMPLETED; check which transitions are implemented
+- Redis projections support fast reads but may lag or require recovery
 
 ## Development Workflow
-1. Infrastructure: Start with `docker-compose up -d`
-2. Build: Use `./gradlew build` for all modules
-3. Run: Start services in order (writes first, then processors, then reads)
-4. Test: Use provided curl examples for API validation
+1. Inspect the target environment before starting infrastructure; the Compose configuration uses fixed container names and ports.
+2. Check build prerequisites. The Gradle wrapper is not currently tracked; do not assume `./gradlew` exists.
+3. Use synthetic data and isolated resources for local scenarios.
+4. Run relevant tests where possible and report exact results and limitations.
 
 When generating code, follow Spring Boot best practices, maintain CQRS separation, and ensure proper event handling patterns.
