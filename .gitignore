@@ -1,3 +1,33 @@
+# macOS AppleDouble & Metadata
+._*
+.DS_Store
+.AppleDouble
+.LSOverride
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# SMB / Lock / Safe-Save Duplicates
+.smbdelete*
+.nfs*
+.~*
+*.sb-*
+
+# Linux FUSE / File Manager Artifacts
+.fuse_hidden*
+.Trash-*
+.directory
+
+
 gradlew
 gradlew.bat
 gradle/
@@ -30,6 +60,7 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+._.*
 
 # Logs
 logs/
