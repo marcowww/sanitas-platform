@@ -98,6 +98,26 @@ Content-Type: application/json
 
 **Response**: `204 No Content`
 
+### Invite a Carer to a Booking
+```http
+POST /api/bookings/{bookingId}/invite
+Content-Type: application/json
+
+{
+  "carerId": "uuid",
+  "invitedBy": "phase0-provider"
+}
+```
+
+**Response**: `200 OK` (Returns the booking with status `INVITED` and
+`invitedCarerId`). The invite is single-candidate and does not expire.
+
+The local Phase 0 provider and professional commands are exposed by the
+booking-orchestration service at `POST /api/booking-orchestration/invite-carer`
+and `POST /api/booking-orchestration/accept-invitation`. See
+[`PHASE0_DEMO.md`](PHASE0_DEMO.md) for request shapes and limitations. These
+endpoints do not make invitation acceptance safe for real-user use.
+
 ### Cancel Booking
 ```http
 POST /api/bookings/{bookingId}/cancel

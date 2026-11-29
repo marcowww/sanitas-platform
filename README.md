@@ -305,6 +305,9 @@ On macOS network shares, Gradle file locking or Spring Boot's class scanning
 may fail due to filesystem limitations or `._` metadata files. Use a local
 filesystem for the checkout and build outputs in that case.
 
+For the isolated synthetic invitation scenario, setup, safety boundary and
+known limitations, see [Phase 0 synthetic invitation demo](PHASE0_DEMO.md).
+
 ## 📊 Monitoring
 
 ### Development Tools

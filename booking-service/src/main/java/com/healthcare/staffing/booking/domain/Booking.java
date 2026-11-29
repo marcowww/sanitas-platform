@@ -53,6 +53,9 @@ public class Booking {
     
     @Column(name = "assigned_carer_id")
     private UUID assignedCarerId;
+
+    @Column(name = "invited_carer_id")
+    private UUID invitedCarerId;
     
     @NotNull
     @Enumerated(EnumType.STRING)
@@ -126,6 +129,9 @@ public class Booking {
     public UUID getAssignedCarerId() { return assignedCarerId; }
     public void setAssignedCarerId(UUID assignedCarerId) { this.assignedCarerId = assignedCarerId; }
 
+    public UUID getInvitedCarerId() { return invitedCarerId; }
+    public void setInvitedCarerId(UUID invitedCarerId) { this.invitedCarerId = invitedCarerId; }
+
     public BookingStatus getStatus() { return status; }
     public void setStatus(BookingStatus status) { this.status = status; }
 
@@ -136,6 +142,6 @@ public class Booking {
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
     
     public enum BookingStatus {
-        OPEN, BOOKED, CANCELLED, COMPLETED
+        OPEN, INVITED, BOOKED, CANCELLED, COMPLETED
     }
 }

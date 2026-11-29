@@ -5,6 +5,7 @@ import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -58,10 +59,24 @@ public class BookingController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{bookingId}/invite")
+    public ResponseEntity<Booking> inviteCarer(@PathVariable UUID bookingId,
+                                               @Valid @RequestBody InviteCarerRequest request) {
+        Booking booking = bookingService.inviteCarer(bookingId, request.getCarerId(), request.getInvitedBy());
+        return ResponseEntity.ok(booking);
+    }
+
     @PostMapping("/{bookingId}/book")
     public ResponseEntity<Void> bookCarer(@PathVariable UUID bookingId,
                                         @Valid @RequestBody BookCarerRequest request) {
         bookingService.bookCarer(bookingId, request.getCarerId(), request.getBookedBy());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{bookingId}/accept")
+    public ResponseEntity<Void> acceptInvitation(@PathVariable UUID bookingId,
+                                                  @Valid @RequestBody BookCarerRequest request) {
+        bookingService.acceptInvitation(bookingId, request.getCarerId(), request.getBookedBy());
         return ResponseEntity.noContent().build();
     }
 
@@ -82,6 +97,11 @@ public class BookingController {
     public ResponseEntity<List<Booking>> getAllBookings() {
         List<Booking> bookings = bookingService.getAllBookings();
         return ResponseEntity.ok(bookings);
+    }
+
+    @ExceptionHandler(BookingService.BookingConflictException.class)
+    public ResponseEntity<Void> handleBookingConflict(BookingService.BookingConflictException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).build();
     }
 
     // Request DTOs
@@ -157,6 +177,20 @@ public class BookingController {
 
         public String getBookedBy() { return bookedBy; }
         public void setBookedBy(String bookedBy) { this.bookedBy = bookedBy; }
+    }
+
+    public static class InviteCarerRequest {
+        @NotNull
+        private UUID carerId;
+
+        @NotNull
+        private String invitedBy;
+
+        public UUID getCarerId() { return carerId; }
+        public void setCarerId(UUID carerId) { this.carerId = carerId; }
+
+        public String getInvitedBy() { return invitedBy; }
+        public void setInvitedBy(String invitedBy) { this.invitedBy = invitedBy; }
     }
 
     public static class PulloutCarerRequest {
