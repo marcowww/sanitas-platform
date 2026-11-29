@@ -1,6 +1,7 @@
 package com.healthcare.staffing.orchestration.controller;
 
 import com.healthcare.staffing.orchestration.dto.AssignCarerRequest;
+import com.healthcare.staffing.orchestration.dto.InviteCarerRequest;
 import com.healthcare.staffing.orchestration.service.BookingOrchestrationService;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -25,6 +26,67 @@ public class BookingOrchestrationController {
     @Autowired
     public BookingOrchestrationController(BookingOrchestrationService orchestrationService) {
         this.orchestrationService = orchestrationService;
+    }
+
+    @PostMapping("/invite-carer")
+    public ResponseEntity<Map<String, Object>> inviteCarer(@Valid @RequestBody InviteCarerRequest request) {
+        try {
+            orchestrationService.inviteCarerToBooking(
+                request.getBookingId(), request.getCarerId(), request.getInvitedBy());
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("invitationStatus", "PENDING");
+            return ResponseEntity.ok(response);
+        } catch (BookingOrchestrationService.OrchestrationConflictException e) {
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("invitationStatus", "REJECTED");
+            response.put("error", e.getMessage());
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+        } catch (BookingOrchestrationService.OrchestrationException e) {
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("invitationStatus", "UNCONFIRMED");
+            response.put("error", e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(response);
+        }
+    }
+
+    @PostMapping("/accept-invitation")
+    public ResponseEntity<Map<String, Object>> acceptInvitation(@Valid @RequestBody AssignCarerRequest request) {
+        try {
+            orchestrationService.acceptInvitationToBooking(
+                request.getBookingId(),
+                request.getCarerId(),
+                request.getBookedBy(),
+                request.getStartTime(),
+                request.getEndTime()
+            );
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("assignmentStatus", "CONFIRMED");
+            return ResponseEntity.ok(response);
+        } catch (BookingOrchestrationService.OrchestrationConflictException e) {
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("assignmentStatus", "REJECTED");
+            response.put("error", e.getMessage());
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+        } catch (BookingOrchestrationService.OrchestrationException e) {
+            Map<String, Object> response = new HashMap<>();
+            response.put("bookingId", request.getBookingId());
+            response.put("carerId", request.getCarerId());
+            response.put("assignmentStatus", "UNCONFIRMED");
+            response.put("error", e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(response);
+        }
     }
     
     @PostMapping("/assign-carer")

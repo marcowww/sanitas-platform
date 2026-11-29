@@ -141,6 +141,7 @@ public class BookingService {
             .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
         
         booking.setStatus(Booking.BookingStatus.CANCELLED);
+        booking.setInvitedCarerId(null);
         bookingRepository.save(booking);
         
         // Emit BookingCancelled event
@@ -148,20 +149,68 @@ public class BookingService {
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
+    public Booking inviteCarer(UUID bookingId, UUID carerId, String invitedBy) {
+        Booking booking = bookingRepository.findById(bookingId)
+            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+
+        if (booking.getStatus() == Booking.BookingStatus.INVITED
+                && carerId.equals(booking.getInvitedCarerId())) {
+            return booking;
+        }
+        if (booking.getStatus() != Booking.BookingStatus.OPEN) {
+            throw new BookingConflictException("Booking is not available for invitation");
+        }
+
+        booking.setInvitedCarerId(carerId);
+        booking.setStatus(Booking.BookingStatus.INVITED);
+        Booking savedBooking = bookingRepository.save(booking);
+
+        BookingInvited event = new BookingInvited(bookingId, carerId, invitedBy);
+        kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
+        return savedBooking;
+    }
+
     public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
-        
-        if (booking.getStatus() != Booking.BookingStatus.OPEN) {
-            throw new RuntimeException("Booking is not available for assignment");
+
+        if (booking.getStatus() == Booking.BookingStatus.BOOKED
+                && carerId.equals(booking.getAssignedCarerId())) {
+            return;
         }
-        
+        if (booking.getStatus() == Booking.BookingStatus.INVITED) {
+            if (!carerId.equals(booking.getInvitedCarerId())) {
+                throw new BookingConflictException("Booking is invited to a different carer");
+            }
+        } else if (booking.getStatus() != Booking.BookingStatus.OPEN) {
+            throw new BookingConflictException("Booking is not available for assignment");
+        }
+
+        assignCarer(booking, carerId, bookedBy);
+    }
+
+    public void acceptInvitation(UUID bookingId, UUID carerId, String acceptedBy) {
+        Booking booking = bookingRepository.findById(bookingId)
+            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+        if (booking.getStatus() == Booking.BookingStatus.BOOKED
+                && carerId.equals(booking.getAssignedCarerId())) {
+            return;
+        }
+        if (booking.getStatus() != Booking.BookingStatus.INVITED
+                || !carerId.equals(booking.getInvitedCarerId())) {
+            throw new BookingConflictException("No pending invitation exists for this carer");
+        }
+
+        assignCarer(booking, carerId, acceptedBy);
+    }
+
+    private void assignCarer(Booking booking, UUID carerId, String bookedBy) {
         booking.setAssignedCarerId(carerId);
+        booking.setInvitedCarerId(null);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        bookingRepository.save(booking);
+        Booking savedBooking = bookingRepository.save(booking);
         
-        // Emit BookingBooked event
-        BookingBooked event = new BookingBooked(bookingId, carerId, bookedBy);
+        BookingBooked event = new BookingBooked(savedBooking.getId(), carerId, bookedBy);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
@@ -174,6 +223,7 @@ public class BookingService {
         }
         
         booking.setAssignedCarerId(null);
+        booking.setInvitedCarerId(null);
         booking.setStatus(Booking.BookingStatus.OPEN);
         bookingRepository.save(booking);
         
@@ -189,5 +239,11 @@ public class BookingService {
 
     public List<Booking> getAllBookings() {
         return bookingRepository.findAll();
+    }
+
+    public static class BookingConflictException extends RuntimeException {
+        public BookingConflictException(String message) {
+            super(message);
+        }
     }
 }

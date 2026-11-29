@@ -24,6 +24,18 @@ public class BookingOrchestrationService {
         this.bookingServiceClient = bookingServiceClient;
         this.carerServiceClient = carerServiceClient;
     }
+
+    public void inviteCarerToBooking(UUID bookingId, UUID carerId, String invitedBy) {
+        try {
+            bookingServiceClient.inviteCarer(bookingId, carerId, invitedBy);
+        } catch (BookingServiceClient.BookingServiceException e) {
+            if (e.getStatusCode() == 409) {
+                throw new OrchestrationConflictException("Booking cannot be invited in its current state.", e);
+            }
+            throw new OrchestrationException(
+                "Invitation outcome is unconfirmed; inspect the authoritative booking state before retrying.", e);
+        }
+    }
     
     /**
      * Orchestrates the assignment of a carer to a booking.
@@ -31,13 +43,28 @@ public class BookingOrchestrationService {
      */
     public void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy, 
                                    LocalDateTime startTime, LocalDateTime endTime) {
+        assignCarerToBooking(bookingId, carerId, bookedBy, startTime, endTime, false);
+    }
+
+    public void acceptInvitationToBooking(UUID bookingId, UUID carerId, String acceptedBy,
+                                          LocalDateTime startTime, LocalDateTime endTime) {
+        assignCarerToBooking(bookingId, carerId, acceptedBy, startTime, endTime, true);
+    }
+
+    private void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy,
+                                      LocalDateTime startTime, LocalDateTime endTime,
+                                      boolean acceptingInvitation) {
         logger.info("Starting carer assignment orchestration - Booking: {}, Carer: {}, BookedBy: {}", 
             bookingId, carerId, bookedBy);
         
         try {
             // Phase 1: Book the carer in the booking service
             logger.info("Phase 1: Booking carer {} in booking service for booking {}", carerId, bookingId);
-            bookingServiceClient.bookCarer(bookingId, carerId, bookedBy);
+            if (acceptingInvitation) {
+                bookingServiceClient.acceptInvitation(bookingId, carerId, bookedBy);
+            } else {
+                bookingServiceClient.bookCarer(bookingId, carerId, bookedBy);
+            }
             
             try {
                 // Phase 2: Block carer availability
@@ -69,6 +96,9 @@ public class BookingOrchestrationService {
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1 failed - no rollback needed
             logger.error("Phase 1 failed for booking {}: {}", bookingId, e.getMessage());
+            if (acceptingInvitation && e.getStatusCode() == 409) {
+                throw new OrchestrationConflictException("No matching pending invitation can be accepted.", e);
+            }
             throw new OrchestrationException("Booking not available: " + e.getMessage(), e);
         }
     }
@@ -123,6 +153,12 @@ public class BookingOrchestrationService {
     
     public static class OrchestrationException extends RuntimeException {
         public OrchestrationException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    public static class OrchestrationConflictException extends OrchestrationException {
+        public OrchestrationConflictException(String message, Throwable cause) {
             super(message, cause);
         }
     }

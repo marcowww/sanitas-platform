@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.healthcare.staffing.booking.controller.BookingController;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.repository.BookingRepository;
+import com.healthcare.staffing.shared.events.booking.BookingInvited;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -96,6 +97,127 @@ class BookingServiceTest {
         assertEquals(Booking.BookingStatus.CANCELLED, existingBooking.getStatus());
         verify(bookingRepository).save(existingBooking);
         verify(kafkaTemplate).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void inviteCarerPersistsPendingInvitationAndEmitsEvent() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(booking)).thenReturn(booking);
+
+        Booking result = bookingService.inviteCarer(bookingId, carerId, "provider-demo");
+
+        assertSame(booking, result);
+        assertEquals(Booking.BookingStatus.INVITED, booking.getStatus());
+        assertEquals(carerId, booking.getInvitedCarerId());
+        ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(bookingId.toString()), event.capture());
+        BookingInvited invited = assertInstanceOf(BookingInvited.class, event.getValue());
+        assertEquals(carerId, invited.getCarerId());
+        assertEquals("provider-demo", invited.getInvitedBy());
+    }
+
+    @Test
+    void retryingSameInvitationDoesNotEmitDuplicateEvent() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        booking.setStatus(Booking.BookingStatus.INVITED);
+        booking.setInvitedCarerId(carerId);
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+
+        assertSame(booking, bookingService.inviteCarer(bookingId, carerId, "provider-demo"));
+
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void invitationCannotReplaceAnotherPendingInvitation() {
+        UUID bookingId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        booking.setStatus(Booking.BookingStatus.INVITED);
+        booking.setInvitedCarerId(UUID.randomUUID());
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+
+        assertThrows(BookingService.BookingConflictException.class,
+                () -> bookingService.inviteCarer(bookingId, UUID.randomUUID(), "provider-demo"));
+
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void invitationCannotBeAcceptedByDifferentCarer() {
+        UUID bookingId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        booking.setStatus(Booking.BookingStatus.INVITED);
+        booking.setInvitedCarerId(UUID.randomUUID());
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+
+        assertThrows(BookingService.BookingConflictException.class,
+                () -> bookingService.bookCarer(bookingId, UUID.randomUUID(), "professional-demo"));
+
+        assertEquals(Booking.BookingStatus.INVITED, booking.getStatus());
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void acceptingInvitationBooksInvitedCarerAndClearsPendingState() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        booking.setStatus(Booking.BookingStatus.INVITED);
+        booking.setInvitedCarerId(carerId);
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(booking)).thenReturn(booking);
+
+        bookingService.acceptInvitation(bookingId, carerId, "professional-demo");
+
+        assertEquals(Booking.BookingStatus.BOOKED, booking.getStatus());
+        assertEquals(carerId, booking.getAssignedCarerId());
+        assertNull(booking.getInvitedCarerId());
+        verify(kafkaTemplate).send(anyString(), anyString(), any());
+    }
+
+    @Test
+    void acceptingWithoutPendingInvitationIsRejected() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+
+        assertThrows(BookingService.BookingConflictException.class,
+                () -> bookingService.acceptInvitation(bookingId, carerId, "professional-demo"));
+
+        assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void retryingConfirmedAcceptanceDoesNotEmitDuplicateBookingEvent() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setId(bookingId);
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(carerId);
+        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(booking));
+
+        bookingService.acceptInvitation(bookingId, carerId, "professional-demo");
+
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
     }
 
     static Stream<Arguments> numericRates() {

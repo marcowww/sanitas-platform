@@ -42,6 +42,8 @@ public class BookingEventHandler {
             handleBookingCreated((BookingCreated) event);
         } else if (event instanceof BookingModified) {
             handleBookingModified((BookingModified) event);
+        } else if (event instanceof BookingInvited) {
+            handleBookingInvited((BookingInvited) event);
         } else if (event instanceof BookingCancelled) {
             handleBookingCancelled((BookingCancelled) event);
         } else if (event instanceof BookingBooked) {
@@ -103,6 +105,10 @@ public class BookingEventHandler {
     private void handleBookingCancelled(BookingCancelled event) {
         // Remove all projections related to this booking
         viewProjectionService.removeBookingProjections(event.getBookingId());
+    }
+
+    private void handleBookingInvited(BookingInvited event) {
+        updateBookingStatusInProjections(event.getBookingId(), "INVITED");
     }
 
     private void handleBookingBooked(BookingBooked event) {

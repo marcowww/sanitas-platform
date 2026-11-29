@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.events.booking.BookingInvited;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
@@ -20,6 +21,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 
 class BookingEventHandlerTest {
+    @Test
+    void marksAvailableShiftAsInvitedWhenInvitationEventArrives() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        var carer = new EligibleCarerDto();
+        carer.setCarerId(carerId);
+        var shift = new EligibleShiftDto();
+        shift.setBookingId(bookingId);
+        shift.setStatus("OPEN");
+        var service = mock(ViewProjectionService.class);
+        when(service.getEligibleCarersForShift(bookingId)).thenReturn(List.of(carer));
+        when(service.getAvailableShiftsForCarer(carerId)).thenReturn(List.of(shift));
+        var event = new BookingInvited(bookingId, carerId, "provider-demo");
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+
+        assertEquals("INVITED", shift.getStatus());
+        verify(service).updateAvailableShiftsForCarer(carerId, List.of(shift));
+    }
+
     @Test
     void updatesRateInStoredBookingAndExistingEligibleShiftAfterJsonRoundTrip() throws Exception {
         UUID bookingId = UUID.randomUUID();
