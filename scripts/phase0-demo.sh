@@ -127,14 +127,19 @@ next_port() {
         break
     done
     USED_PORTS+=("$port")
-    printf '%s' "$port"
+    NEXT_PORT="$port"
 }
 
-BOOKING_PORT="$(next_port)"
-CARER_PORT="$(next_port)"
-VIEW_PORT="$(next_port)"
-READ_PORT="$(next_port)"
-ORCHESTRATION_PORT="$(next_port)"
+next_port
+BOOKING_PORT="$NEXT_PORT"
+next_port
+CARER_PORT="$NEXT_PORT"
+next_port
+VIEW_PORT="$NEXT_PORT"
+next_port
+READ_PORT="$NEXT_PORT"
+next_port
+ORCHESTRATION_PORT="$NEXT_PORT"
 
 start_service() {
     local module=$1
