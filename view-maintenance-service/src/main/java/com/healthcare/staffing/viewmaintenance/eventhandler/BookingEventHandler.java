@@ -3,6 +3,7 @@ package com.healthcare.staffing.viewmaintenance.eventhandler;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.util.DecimalValues;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -91,10 +92,11 @@ public class BookingEventHandler {
         // Update booking data with changes
         boolean significantChange = updateBookingProjectionWithChanges(existingBooking, event);
         
-        // If there were significant changes that affect eligibility, recalculate projections
         if (significantChange) {
-            viewProjectionService.storeBookingData(event.getBookingId(), existingBooking);
             updateEligibilityProjectionsForModifiedBooking(event.getBookingId(), existingBooking);
+        } else if (event.getChangedFields().containsKey("hourlyRate")) {
+            viewProjectionService.storeBookingData(event.getBookingId(), existingBooking);
+            updateHourlyRateInCarerProjections(event.getBookingId(), existingBooking.getHourlyRate());
         }
     }
 
@@ -216,9 +218,26 @@ public class BookingEventHandler {
                                                                EligibilityRulesEngine.BookingProjection booking) {
         // Remove this booking from all carer projections first
         viewProjectionService.removeBookingProjections(bookingId);
-        
+        viewProjectionService.storeBookingData(bookingId, booking);
+
         // Then recalculate eligibility as if it's a new booking
         updateEligibilityProjectionsForNewBooking(bookingId, booking);
+    }
+
+    private void updateHourlyRateInCarerProjections(UUID bookingId, java.math.BigDecimal hourlyRate) {
+        for (EligibleCarerDto carer : viewProjectionService.getEligibleCarersForShift(bookingId)) {
+            List<EligibleShiftDto> shifts = viewProjectionService.getAvailableShiftsForCarer(carer.getCarerId());
+            boolean changed = false;
+            for (EligibleShiftDto shift : shifts) {
+                if (bookingId.equals(shift.getBookingId())) {
+                    shift.setHourlyRate(hourlyRate);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                viewProjectionService.updateAvailableShiftsForCarer(carer.getCarerId(), shifts);
+            }
+        }
     }
 
     private boolean updateBookingProjectionWithChanges(EligibilityRulesEngine.BookingProjection booking,
@@ -241,7 +260,7 @@ public class BookingEventHandler {
                     significantChange = true;
                     break;
                 case "hourlyRate":
-                    booking.setHourlyRate((java.math.BigDecimal) newValue);
+                    booking.setHourlyRate(DecimalValues.fromNumber(newValue, "hourlyRate"));
                     // Hourly rate changes don't affect eligibility, but we store them for display
                     break;
                 case "location":

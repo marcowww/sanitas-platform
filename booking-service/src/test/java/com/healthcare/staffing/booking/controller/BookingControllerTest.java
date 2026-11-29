@@ -1,0 +1,37 @@
+package com.healthcare.staffing.booking.controller;
+
+import com.healthcare.staffing.booking.service.BookingService;
+import com.healthcare.staffing.booking.service.InvalidHourlyRateException;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(BookingController.class)
+class BookingControllerTest {
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockBean
+    private BookingService bookingService;
+
+    @Test
+    void invalidHourlyRateReturnsBadRequest() throws Exception {
+        when(bookingService.updateBooking(any(), anyMap(), any()))
+                .thenThrow(new InvalidHourlyRateException("invalid rate"));
+
+        mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"hourlyRate\":27.501},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest());
+    }
+}

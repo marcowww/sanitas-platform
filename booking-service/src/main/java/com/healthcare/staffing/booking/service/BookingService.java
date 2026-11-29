@@ -3,12 +3,14 @@ package com.healthcare.staffing.booking.service;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.util.DecimalValues;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -67,7 +69,17 @@ public class BookingService {
         }
         
         if (updates.containsKey("hourlyRate")) {
-            BigDecimal newRate = (BigDecimal) updates.get("hourlyRate");
+            BigDecimal newRate;
+            try {
+                newRate = DecimalValues.fromNumber(updates.get("hourlyRate"), "hourlyRate")
+                        .setScale(2, RoundingMode.UNNECESSARY);
+            } catch (IllegalArgumentException | ArithmeticException e) {
+                throw new InvalidHourlyRateException(
+                        "hourlyRate must be a finite number with at most two decimal places", e);
+            }
+            if (newRate.precision() > 38) {
+                throw new InvalidHourlyRateException("hourlyRate exceeds database precision");
+            }
             if (!newRate.equals(booking.getHourlyRate())) {
                 changedFields.put("hourlyRate", Map.of("old", booking.getHourlyRate(), "new", newRate));
                 booking.setHourlyRate(newRate);

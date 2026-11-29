@@ -1,7 +1,9 @@
 package com.healthcare.staffing.booking.controller;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.service.BookingService;
+import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -124,6 +126,7 @@ public class BookingController {
     }
 
     public static class UpdateBookingRequest {
+        @JsonDeserialize(using = DecimalMapDeserializer.class)
         private Map<String, Object> updates;
         private String modificationReason;
 

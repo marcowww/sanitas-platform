@@ -77,6 +77,14 @@ Content-Type: application/json
 
 **Response**: `200 OK` (Returns updated booking object)
 
+For an hourly-rate update, use a JSON number with at most two non-zero
+decimal places and at most 38 digits including the two decimal places. Invalid
+values produce an HTTP 400 error. Read projections update
+asynchronously and may lag or fail.
+When upgrading an existing deployment, update the view-maintenance consumer
+before enabling numeric hourly-rate updates in the booking service: older
+consumers cannot process these events reliably.
+
 ### Assign Carer to Booking
 ```http
 POST /api/bookings/{bookingId}/book

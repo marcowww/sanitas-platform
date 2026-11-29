@@ -1,5 +1,7 @@
 package com.healthcare.staffing.shared.events.booking;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
 import jakarta.validation.constraints.NotNull;
 
 import java.time.LocalDateTime;
@@ -8,6 +10,7 @@ import java.util.UUID;
 
 public class BookingModified extends BookingEvent {
     @NotNull
+    @JsonDeserialize(using = DecimalMapDeserializer.class)
     private Map<String, Object> changedFields;
     
     @NotNull
