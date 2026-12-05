@@ -1,0 +1,245 @@
+# Baseline Trivy exceptions for Phase 0 localhost-only third-party dev images (checked 2026-12-05).
+# All entries expire automatically on 2027-03-05 so upstream image CVEs are re-evaluated regularly.
+# Any NEW HIGH/CRITICAL CVE or secret not listed here fails the CI image scan gate (exit-code: 1).
+vulnerabilities:
+  - id: CVE-2025-61726
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2025-61729
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2025-68121
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-102276
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (brace-expansion)"
+  - id: CVE-2026-102278
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (brace-expansion)"
+  - id: CVE-2026-102554
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: ghcr.io/kafbat/kafka-ui:v1.5.1 (com.google.guava:guava)"
+  - id: CVE-2026-106451
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (at.yawk.lz4:lz4-java)"
+  - id: CVE-2026-107494
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libcrypto3), apache/kafka:4.4.0 (libssl3), apache/kafka:4.4.0 (openssl), ghcr.io/kafbat/kafka-ui:v1.5.1 (libcrypto3), ghcr.io/kafbat/kafka-ui:v1.5.1 (libssl3), postgres:17.12-alpine (libcrypto3), postgres:17.12-alpine (libssl3), redis/redisinsight:3.10.2 (libcrypto3), redis/redisinsight:3.10.2 (libssl3), redis:8.12.0-alpine (libcrypto3), redis:8.12.0-alpine (libssl3)"
+  - id: CVE-2026-107891
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (musl), apache/kafka:4.4.0 (musl-utils)"
+  - id: CVE-2026-108106
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (org.xerial.snappy:snappy-java), ghcr.io/kafbat/kafka-ui:v1.5.1 (org.xerial.snappy:snappy-java)"
+  - id: CVE-2026-109383
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (undici)"
+  - id: CVE-2026-109869
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (undici)"
+  - id: CVE-2026-109908
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libfontenc)"
+  - id: CVE-2026-111497
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (brotli-libs)"
+  - id: CVE-2026-111943
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-113351
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libexpat)"
+  - id: CVE-2026-115506
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libexpat)"
+  - id: CVE-2026-117610
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libexpat)"
+  - id: CVE-2026-118370
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libexpat)"
+  - id: CVE-2026-11979
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-124709
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libcrypto3), apache/kafka:4.4.0 (libssl3), apache/kafka:4.4.0 (openssl), ghcr.io/kafbat/kafka-ui:v1.5.1 (libcrypto3), ghcr.io/kafbat/kafka-ui:v1.5.1 (libssl3), postgres:17.12-alpine (libcrypto3), postgres:17.12-alpine (libssl3), redis/redisinsight:3.10.2 (libcrypto3), redis/redisinsight:3.10.2 (libssl3), redis:8.12.0-alpine (libcrypto3), redis:8.12.0-alpine (libssl3)"
+  - id: CVE-2026-137198
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (cross-spawn)"
+  - id: CVE-2026-137199
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (cross-spawn)"
+  - id: CVE-2026-137200
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (engine.io)"
+  - id: CVE-2026-140009
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (ws)"
+  - id: CVE-2026-140044
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (busybox), apache/kafka:4.4.0 (busybox-binsh), apache/kafka:4.4.0 (ssl_client), ghcr.io/kafbat/kafka-ui:v1.5.1 (busybox), ghcr.io/kafbat/kafka-ui:v1.5.1 (busybox-binsh), ghcr.io/kafbat/kafka-ui:v1.5.1 (ssl_client), postgres:17.12-alpine (busybox), postgres:17.12-alpine (busybox-binsh), postgres:17.12-alpine (ssl_client), redis/redisinsight:3.10.2 (busybox), redis/redisinsight:3.10.2 (busybox-binsh), redis/redisinsight:3.10.2 (ssl_client), redis:8.12.0-alpine (busybox), redis:8.12.0-alpine (busybox-binsh), redis:8.12.0-alpine (ssl_client)"
+  - id: CVE-2026-140230
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140231
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140234
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140235
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140236
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140238
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140239
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140240
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140241
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140242
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140244
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140245
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140246
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140247
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140248
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140249
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140250
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140251
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-140252
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (tar)"
+  - id: CVE-2026-19534
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (undici)"
+  - id: CVE-2026-25679
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-27145
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-32280
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-32281
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-32283
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-33811
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-33814
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-33818
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-39820
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-39821
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-39822
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-39836
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-42499
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-42504
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-47890
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: ghcr.io/kafbat/kafka-ui:v1.5.1 (org.springframework:spring-webflux)"
+  - id: CVE-2026-47892
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: ghcr.io/kafbat/kafka-ui:v1.5.1 (org.springframework:spring-webflux)"
+  - id: CVE-2026-56853
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-56858
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-56859
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-56860
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-56862
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-77214
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (libexpat)"
+  - id: CVE-2026-78667
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-78669
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+  - id: CVE-2026-86138
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-86139
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-86140
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-86142
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-86143
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-86144
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (libxml2)"
+  - id: CVE-2026-87018
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: redis/redisinsight:3.10.2 (undici)"
+  - id: CVE-2026-93451
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: apache/kafka:4.4.0 (org.xerial.snappy:snappy-java), ghcr.io/kafbat/kafka-ui:v1.5.1 (org.xerial.snappy:snappy-java)"
+  - id: CVE-2026-97031
+    expired_at: 2027-03-05
+    statement: "Upstream third-party Phase 0 local-only image baseline: postgres:17.12-alpine (stdlib)"
+secrets:
+  - id: private-key
+    expired_at: 2027-03-05
+    statement: "Upstream Redis Insight bundled localhost test fixture: redis/redisinsight:3.10.2:/usr/src/app/redisinsight/api/dist/src/modules/redis/connection/__fixtures__/localhost-only-tls.js"

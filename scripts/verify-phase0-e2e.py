@@ -7,17 +7,19 @@ Exercises the 5 localhost-only Sanitas services using synthetic data only:
      view-maintenance-service (8003), read-api-service (8004), and
      booking-orchestration-service (8005).
   2. Creates one eligible RN carer and one ineligible HCA carer (carer-service).
-  3. Creates one open RN shift (booking-service).
-  4. Polls read-api-service with a bounded timeout to verify both per-shift
-     eligible-carer and per-carer eligible-shift projections (confirming the
-     eligible match and the ineligible exclusion, and surfacing pending/missing
-     projections honestly).
-  5. Assigns the eligible carer through booking-orchestration-service and checks
-     authoritative booking state, carer availability block, and post-booking
-     projection update.
+  3. Creates one open RN shift AND one matching HCA control shift (booking-service).
+  4. Polls read-api-service with a bounded timeout to verify BOTH:
+     - Positive projection proof for the eligible RN carer on the RN shift (and
+       exclusion from the HCA control shift).
+     - Positive projection proof for the HCA carer on the HCA control shift
+       (proving the HCA carer's event was projected, not merely absent) AND
+       exclusion from the RN shift on both read endpoints.
+  5. Assigns the eligible RN carer to the RN shift through
+     booking-orchestration-service and checks authoritative booking state,
+     carer availability block, and post-booking projection update.
   6. Exercises a conflicting assignment failure path (re-assigning the already-
-     booked shift) and verifies failure is surfaced honestly and authoritative
-     state remains intact.
+     booked shift), requires confirmed HTTP 400 + success=false, and verifies
+     authoritative state remains intact.
 
 Does NOT touch real personal data, non-local hosts, proxies, redirects, or
 destructive resets.
@@ -123,7 +125,7 @@ def main() -> int:
     start_dt = (datetime.now() + timedelta(days=7)).replace(hour=8, minute=0, second=0, microsecond=0)
     end_dt = start_dt + timedelta(hours=8)
 
-    # 2. Create synthetic eligible and ineligible carers
+    # 2. Create synthetic eligible (RN) and ineligible-for-RN (HCA) carers
     print("2. Creating synthetic carers...")
     code, eligible_carer = http_json("POST", f"{carer_url}/api/carers", {
         "firstName": "Synthetic",
@@ -154,10 +156,10 @@ def main() -> int:
     if code != 201 or not isinstance(ineligible_carer, dict) or "id" not in ineligible_carer:
         return fail(f"Failed creating ineligible carer: {code} {ineligible_carer}")
     ineligible_id = ineligible_carer["id"]
-    print(f"  [OK] Created eligible carer {eligible_id} (RN) and ineligible carer {ineligible_id} (HCA)")
+    print(f"  [OK] Created eligible carer {eligible_id} (RN) and HCA carer {ineligible_id} (HCA)")
 
-    # 3. Create synthetic shift
-    print("3. Creating synthetic RN shift...")
+    # 3. Create synthetic RN shift and matching HCA control shift
+    print("3. Creating synthetic RN shift and HCA control shift...")
     facility_id = "11111111-1111-1111-1111-111111111111"
     code, booking = http_json("POST", f"{booking_url}/api/bookings", {
         "facilityId": facility_id,
@@ -171,37 +173,67 @@ def main() -> int:
         "requiredQualifications": ["BLS"],
     })
     if code != 201 or not isinstance(booking, dict) or "id" not in booking:
-        return fail(f"Failed creating booking: {code} {booking}")
+        return fail(f"Failed creating RN booking: {code} {booking}")
     booking_id = booking["id"]
-    print(f"  [OK] Created booking {booking_id} (status={booking.get('status')})")
 
-    # 4. Bounded polling for advisory projection convergence (both per-shift and per-carer views)
+    code, hca_control_booking = http_json("POST", f"{booking_url}/api/bookings", {
+        "facilityId": facility_id,
+        "shift": "DAY",
+        "startTime": (start_dt + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "endTime": (end_dt + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "grade": "HCA",
+        "hourlyRate": 22.00,
+        "location": "London",
+        "specialRequirements": "Synthetic HCA control shift",
+        "requiredQualifications": ["BLS"],
+    })
+    if code != 201 or not isinstance(hca_control_booking, dict) or "id" not in hca_control_booking:
+        return fail(f"Failed creating HCA control booking: {code} {hca_control_booking}")
+    hca_control_id = hca_control_booking["id"]
+    print(f"  [OK] Created RN booking {booking_id} and HCA control booking {hca_control_id}")
+
+    # 4. Bounded polling for positive projection convergence of BOTH carers
     print(f"4. Polling read-api-service projections (timeout={args.poll_timeout_seconds}s)...")
     deadline = time.monotonic() + args.poll_timeout_seconds
     matched = False
     while time.monotonic() < deadline:
-        c1, carers = http_json("GET", f"{read_url}/api/read/shift/{booking_id}/eligible-carers")
-        c2, eligible_shifts = http_json("GET", f"{read_url}/api/read/carer/{eligible_id}/eligible-shifts")
-        c3, ineligible_shifts = http_json("GET", f"{read_url}/api/read/carer/{ineligible_id}/eligible-shifts")
-        if c1 == 200 and c2 == 200 and c3 == 200 and isinstance(carers, list) and isinstance(eligible_shifts, list) and isinstance(ineligible_shifts, list):
-            carer_ids = {c.get("carerId") for c in carers}
-            eligible_shift_ids = {s.get("bookingId") for s in eligible_shifts}
-            ineligible_shift_ids = {s.get("bookingId") for s in ineligible_shifts}
+        c1, rn_carers = http_json("GET", f"{read_url}/api/read/shift/{booking_id}/eligible-carers")
+        c2, hca_carers = http_json("GET", f"{read_url}/api/read/shift/{hca_control_id}/eligible-carers")
+        c3, rn_carer_shifts = http_json("GET", f"{read_url}/api/read/carer/{eligible_id}/eligible-shifts")
+        c4, hca_carer_shifts = http_json("GET", f"{read_url}/api/read/carer/{ineligible_id}/eligible-shifts")
+        if (
+            c1 == 200 and c2 == 200 and c3 == 200 and c4 == 200
+            and isinstance(rn_carers, list) and isinstance(hca_carers, list)
+            and isinstance(rn_carer_shifts, list) and isinstance(hca_carer_shifts, list)
+        ):
+            rn_carer_ids = {c.get("carerId") for c in rn_carers}
+            hca_carer_ids = {c.get("carerId") for c in hca_carers}
+            rn_shift_ids = {s.get("bookingId") for s in rn_carer_shifts}
+            hca_shift_ids = {s.get("bookingId") for s in hca_carer_shifts}
             if (
-                eligible_id in carer_ids
-                and ineligible_id not in carer_ids
-                and booking_id in eligible_shift_ids
-                and booking_id not in ineligible_shift_ids
+                # Positive RN match + exclusion from HCA control shift
+                eligible_id in rn_carer_ids
+                and booking_id in rn_shift_ids
+                and eligible_id not in hca_carer_ids
+                and hca_control_id not in rn_shift_ids
+                # Positive HCA projection proof via HCA control shift + confirmed exclusion from RN shift
+                and ineligible_id in hca_carer_ids
+                and hca_control_id in hca_shift_ids
+                and ineligible_id not in rn_carer_ids
+                and booking_id not in hca_shift_ids
             ):
                 matched = True
                 break
         time.sleep(0.5)
 
     if not matched:
-        return fail("Projection did not converge within bounded poll timeout (advisory view missing or pending).")
-    print("  [OK] Advisory projections match eligible RN carer and exclude ineligible HCA carer on both read endpoints")
+        return fail(
+            "Projections did not converge with positive evidence for both RN and HCA carers within poll timeout "
+            "(exclusion cannot be confirmed when a projection is missing or pending)."
+        )
+    print("  [OK] Positive projection convergence verified for both RN and HCA carers, with mutual grade exclusion")
 
-    # 5. Assign eligible carer through orchestrator and verify authoritative state + projection update
+    # 5. Assign eligible RN carer through orchestrator and verify authoritative state + projection update
     print("5. Assigning eligible carer via booking-orchestration-service...")
     assign_payload = {
         "bookingId": booking_id,

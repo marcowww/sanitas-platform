@@ -4,11 +4,15 @@ Phase 0 ongoing stack security and dependency hygiene checker.
 
 Checks:
   1. Gradle wrapper properties (parsed uncommented key/value pairs) and gradle-wrapper.jar SHA-256.
-  2. docker-compose.yml hygiene via YAML parsing: no floating ':latest' tags, every service image
-     pinned with explicit version tag + immutable 64-hex '@sha256:' digest, no network_mode: host,
-     and every published port (short or long syntax) bound strictly to 127.0.0.1.
+  2. docker-compose.yml security policy via YAML parsing:
+     - Explicit version tag + immutable 64-hex '@sha256:' digest on every service image (no ':latest').
+     - Every published port (short or long syntax) bound strictly to 127.0.0.1.
+     - No host namespace sharing (network_mode/pid/ipc: host).
+     - No privileged containers or dangerous capabilities (ALL, SYS_ADMIN, NET_ADMIN, SYS_PTRACE).
+     - Required security_opt 'no-new-privileges:true' on every service.
+     - No host Docker socket (/var/run/docker.sock) or host root (/) bind mounts.
   3. Optional (--osv): Resolves runtimeClasspath and testRuntimeClasspath across all Gradle
-     subprojects (including rich version constraints) and queries OSV.dev fail-closed.
+     subprojects (failing closed on Gradle FAILED nodes) and queries OSV.dev fail-closed.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import yaml
 EXPECTED_WRAPPER_JAR_SHA256 = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8"
 EXPECTED_DIST_SHA256 = "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
 EXPECTED_DIST_URL = r"https\://services.gradle.org/distributions/gradle-9.9.3-bin.zip"
+DANGEROUS_CAPABILITIES = {"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE"}
 MODULES = [
     "shared",
     "booking-service",
@@ -81,13 +86,8 @@ def check_gradle_wrapper(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def check_compose_hygiene(root: pathlib.Path) -> list[str]:
+def check_compose_data(data: object) -> list[str]:
     errors: list[str] = []
-    compose_path = root / "docker-compose.yml"
-    if not compose_path.is_file():
-        return [f"Missing {compose_path}"]
-
-    data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("services"), dict) or not data["services"]:
         return ["docker-compose.yml must define a non-empty 'services' mapping"]
 
@@ -96,8 +96,31 @@ def check_compose_hygiene(root: pathlib.Path) -> list[str]:
             errors.append(f"Service '{svc_name}' definition is not a mapping")
             continue
 
-        if svc.get("network_mode") == "host":
-            errors.append(f"Service '{svc_name}' uses prohibited network_mode: host")
+        for ns_key in ("network_mode", "pid", "ipc"):
+            if svc.get(ns_key) == "host":
+                errors.append(f"Service '{svc_name}' uses prohibited {ns_key}: host")
+
+        if svc.get("privileged") is True:
+            errors.append(f"Service '{svc_name}' must not set privileged: true")
+
+        cap_add = svc.get("cap_add") or []
+        if isinstance(cap_add, list):
+            for cap in cap_add:
+                if str(cap).upper().removeprefix("CAP_") in DANGEROUS_CAPABILITIES:
+                    errors.append(f"Service '{svc_name}' adds prohibited capability: {cap}")
+
+        security_opt = svc.get("security_opt") or []
+        if not isinstance(security_opt, list) or "no-new-privileges:true" not in security_opt:
+            errors.append(f"Service '{svc_name}' missing required security_opt 'no-new-privileges:true'")
+
+        volumes = svc.get("volumes") or []
+        if isinstance(volumes, list):
+            for vol in volumes:
+                src = vol.split(":", 1)[0].strip() if isinstance(vol, str) else (
+                    vol.get("source", "") if isinstance(vol, dict) else ""
+                )
+                if src == "/" or "docker.sock" in str(src):
+                    errors.append(f"Service '{svc_name}' mounts prohibited host path: {vol}")
 
         image = svc.get("image")
         if not isinstance(image, str) or not image.strip():
@@ -136,13 +159,45 @@ def check_compose_hygiene(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def resolve_gradle_coords(root: pathlib.Path) -> tuple[list[tuple[str, str]], list[str]]:
+def check_compose_hygiene(root: pathlib.Path) -> list[str]:
+    compose_path = root / "docker-compose.yml"
+    if not compose_path.is_file():
+        return [f"Missing {compose_path}"]
+    data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    return check_compose_data(data)
+
+
+def parse_gradle_dependency_output(mod: str, cfg: str, stdout: str) -> tuple[set[tuple[str, str]], list[str]]:
     coords: set[tuple[str, str]] = set()
     resolution_errors: list[str] = []
     # Supports standard pins, BOM-managed arrows, and Gradle rich constraints like `{strictly 1.15.0} -> 1.15.0`
     arrow_re = re.compile(r"[+\\]---\s+([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+)(?::[^\n]+?)?\s+->\s+([^\s(]+)")
     plain_re = re.compile(r"[+\\]---\s+([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+):([^\s({]+)")
     failed_re = re.compile(r"[+\\]---\s+.*\bFAILED\b")
+
+    for line in stdout.splitlines():
+        if failed_re.search(line):
+            resolution_errors.append(
+                f"Unresolved Gradle dependency in :{mod} ({cfg}): {line.strip()}"
+            )
+            continue
+        m_arrow = arrow_re.search(line)
+        if m_arrow:
+            ga, ver = m_arrow.group(1), m_arrow.group(2)
+            if ver != "(*)" and not ver.startswith("{"):
+                coords.add((ga, ver))
+            continue
+        m_plain = plain_re.search(line)
+        if m_plain:
+            ga, ver = m_plain.group(1), m_plain.group(2)
+            if ver != "(*)" and not ver.startswith("{"):
+                coords.add((ga, ver))
+    return coords, resolution_errors
+
+
+def resolve_gradle_coords(root: pathlib.Path) -> tuple[list[tuple[str, str]], list[str]]:
+    coords: set[tuple[str, str]] = set()
+    resolution_errors: list[str] = []
 
     for mod in MODULES:
         for cfg in ("runtimeClasspath", "testRuntimeClasspath"):
@@ -153,23 +208,9 @@ def resolve_gradle_coords(root: pathlib.Path) -> tuple[list[tuple[str, str]], li
                 text=True,
                 check=True,
             )
-            for line in proc.stdout.splitlines():
-                if failed_re.search(line):
-                    resolution_errors.append(
-                        f"Unresolved Gradle dependency in :{mod} ({cfg}): {line.strip()}"
-                    )
-                    continue
-                m_arrow = arrow_re.search(line)
-                if m_arrow:
-                    ga, ver = m_arrow.group(1), m_arrow.group(2)
-                    if ver != "(*)" and not ver.startswith("{"):
-                        coords.add((ga, ver))
-                    continue
-                m_plain = plain_re.search(line)
-                if m_plain:
-                    ga, ver = m_plain.group(1), m_plain.group(2)
-                    if ver != "(*)" and not ver.startswith("{"):
-                        coords.add((ga, ver))
+            mod_coords, mod_errors = parse_gradle_dependency_output(mod, cfg, proc.stdout)
+            coords.update(mod_coords)
+            resolution_errors.extend(mod_errors)
     return sorted(coords), resolution_errors
 
 
