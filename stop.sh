@@ -73,16 +73,20 @@ if [ "$MODE" = "all" ]; then
     echo -e "\n${BLUE}Stopping infrastructure services...${NC}"
     if docker compose version >/dev/null 2>&1; then
         docker compose down
+        compose_exit=$?
     elif command -v docker-compose >/dev/null 2>&1; then
         docker-compose down
+        compose_exit=$?
     else
-        echo -e "${YELLOW}⚠ Docker Compose not found; skipping infrastructure shutdown${NC}"
+        echo -e "${RED}✗ Docker Compose not found; cannot stop infrastructure services${NC}"
+        compose_exit=1
     fi
 
-    if [ $? -eq 0 ]; then
+    if [ $compose_exit -eq 0 ]; then
         echo -e "${GREEN}✓ Infrastructure services stopped${NC}"
     else
-        echo -e "${RED}✗ Failed to stop some infrastructure services${NC}"
+        echo -e "${RED}✗ Failed to stop infrastructure services${NC}"
+        exit 1
     fi
 
     # Clean up pid directory

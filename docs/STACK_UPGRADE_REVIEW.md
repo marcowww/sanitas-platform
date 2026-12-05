@@ -68,16 +68,34 @@ All Compose services bind published host ports strictly to `127.0.0.1`, set `sec
 
 ---
 
-## 3. Security Advisory Audit Summary (OSV.dev, 2026-12-05)
+## 3. Security Advisory Audit Summary (Checked 2026-12-05)
+
+### 3.1 Maven Dependency Audit (OSV.dev)
 
 - **Baseline (`Spring Boot 3.2.0` + pinned overrides):** `237` unique resolved Maven coordinates across `runtimeClasspath` and `testRuntimeClasspath` for all six modules; **`52` coordinates matched known OSV/GHSA advisories** (including Tomcat `10.1.16` with 39 advisories, Netty `4.1.101.Final` with 40+ advisories, Spring Framework `6.1.1`, Jackson `2.15.2`/`2.15.3`, Logback `1.4.11`, PostgreSQL `42.6.0`, Kafka `3.6.0`, ZooKeeper `3.8.3`, LZ4 `1.8.0`, Snappy `1.1.10.4`, WireMock `2.35.0`).
 - **Upgraded (`Spring Boot 4.1.3` + BOM alignment + 2 Kafka codec CVE constraints):**
   - Initial Spring Boot `4.1.3` scan reduced vulnerable coordinates from `52` to `2` (`at.yawk.lz4:lz4-java:1.11.2` and `org.xerial.snappy:snappy-java:1.1.10.7`, transitive from `kafka-clients:4.2.2`).
-  - Adding targeted Gradle constraints to `at.yawk.lz4:lz4-java:1.15.0` (fixes `CVE-2026-106449`, `CVE-2026-106450`, `CVE-2026-106451`) and `org.xerial.snappy:snappy-java:1.1.10.12` (fixes `CVE-2026-93451`, `CVE-2026-108106`, `CVE-2026-116590`) reduced known OSV advisories to **`0` across all resolved Maven coordinates**.
-- **Ongoing review mechanism added:**
-  - `.github/dependabot.yml` (weekly updates for Gradle, Docker Compose, and GitHub Actions).
-  - `.github/workflows/dependency-and-security-review.yml` (read-only `pull_request` + weekly schedule; all GitHub Actions pinned by immutable 40-char commit SHA with `persist-credentials: false`: Gradle wrapper validation, Java 25 build/tests, `scripts/check-stack-security.py --osv`, and Trivy `v0.36.0` Compose config scan failing closed on `HIGH`/`CRITICAL` findings).
-  - `scripts/check-stack-security.py` (repeatable local/CI verification of wrapper checksums, immutable image digests, `127.0.0.1` bindings, and OSV Maven advisories).
+  - Adding targeted Gradle constraints to `at.yawk.lz4:lz4-java:1.15.0` (fixes `CVE-2026-106449`, `CVE-2026-106450`, `CVE-2026-106451`) and `org.xerial.snappy:snappy-java:1.1.10.12` (fixes `CVE-2026-93451`, `CVE-2026-108106`, `CVE-2026-116590`) reduced known OSV advisories to **`0` across all 263 resolved Maven coordinates**.
+
+### 3.2 Container Image Vulnerability Scan (Trivy `0.69.3`, `--severity HIGH,CRITICAL --ignore-unfixed`, Checked 2026-12-05)
+
+All five unique pinned Compose images were scanned directly with `aquasec/trivy:0.69.3` (`--severity HIGH,CRITICAL --ignore-unfixed`):
+
+| Pinned Image | Fixed `HIGH` | Fixed `CRITICAL` | Unresolved Risk Notes |
+|---|---|---|---|
+| `apache/kafka:4.4.0@sha256:833b867a...` | 20 | 1 | Upstream Alpine 3.24.2 OS & bundled Kafka server JARs |
+| `redis:8.12.0-alpine@sha256:5af80107...` | 7 | 0 | Upstream Alpine OS packages |
+| `postgres:17.12-alpine@sha256:f9cf3e1f...` | 39 | 1 | Upstream Alpine OS packages |
+| `ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdf...` | 11 | 2 | Upstream Java/OS packages (optional local dev UI) |
+| `redis/redisinsight:3.10.2@sha256:2c468462...` | 36 | 1 | Upstream Node/OS packages + bundled TLS test fixture (`__fixtures__/localhost-only-tls.js`) |
+
+- **Mitigation & boundary:** All containers are strictly **localhost-only (`127.0.0.1`)** synthetic Phase 0 development dependencies with `no-new-privileges:true`. Dependabot (`docker-compose`) and the weekly CI `compose-image-vulnerability-review` job continuously track upstream image updates and surface CVEs visibly. Before Phase 1 pilot or any non-local deployment, replace local dev UIs (disable in production) and move to managed/hardened datastore images with patch SLAs.
+
+### 3.3 Ongoing Review Mechanism Added
+
+- `.github/dependabot.yml` (weekly updates for Gradle, Docker Compose, and GitHub Actions).
+- `.github/workflows/dependency-and-security-review.yml` (read-only `pull_request` + weekly schedule; all GitHub Actions pinned by immutable 40-char commit SHA with `persist-credentials: false`: blocking Java 25 build/tests, wrapper validation, `scripts/check-stack-security.py --osv`, and Trivy `v0.36.0` Compose config scan, plus a dedicated advisory Trivy image scan covering every pinned Compose image).
+- `scripts/check-stack-security.py` (repeatable local/CI verification of wrapper checksums, immutable image digests, `127.0.0.1` bindings, Gradle dependency resolution completeness, and OSV Maven advisories).
 
 ---
 
@@ -94,6 +112,10 @@ All Compose services bind published host ports strictly to `127.0.0.1`, set `sec
 ### 4.2 Database & Broker Migration and Data Preservation
 
 > **Safety warning:** Do **not** assume Kafka event replay or orchestrator compensation is safe for recovery (see `ROADMAP.md` RM-01, RM-05, RM-11). Handlers are not yet idempotent/ordered, and database writes are not atomic with Kafka publication.
+
+- **Pre-switch shutdown of legacy Compose stack (required):**
+  - Because `zookeeper` and `redis-commander` were removed/replaced in the upgraded `docker-compose.yml`, running `docker compose up -d` directly on top of a running legacy stack leaves them as orphaned containers holding ports `2181` and `9081` (blocking `redis-insight`).
+  - After verifying ownership and authorization on the target machine, stop the five Spring Boot services and run `docker compose down` **without `-v`** against the legacy Compose file (preserving legacy volumes) before pulling and starting the upgraded `docker-compose.yml`.
 
 - **Kafka (Confluent 7.4 ZooKeeper → Apache Kafka 4.4.0 KRaft):**
   - Direct in-place binary reuse of a ZooKeeper-backed Kafka 7.4 data directory by Kafka 4.4.0 is **not supported** (Apache Kafka 4.0 removed ZooKeeper).
@@ -138,7 +160,11 @@ All Compose services bind published host ports strictly to `127.0.0.1`, set `sec
     - `view-maintenance-service`: `EligibilityRulesEngineTest`, `BookingEventHandlerTest`, `SyntheticEventFlowIntegrationTest` (Spring Kafka 4 `JacksonJsonSerializer`/`JacksonJsonDeserializer` round-trip + eligible/ineligible matching + booking conflict resolution), `ViewMaintenanceContextTest` (`@SpringBootTest` property binding & auto-configuration)
     - `read-api-service`: `ReadApiControllerTest` (`@WebMvcTest` over Jackson 3), `ReadProjectionServiceTest` (direct Jackson 3 deserialization, sorting, filtering & error handling), `ReadApiContextTest` (`@SpringBootTest` Jackson 3 & Redis wiring)
     - `booking-orchestration-service`: `BookingOrchestrationIntegrationTest` (`@SpringBootTest` + WireMock 3 + Resilience4j 2.4.0 AOP covering happy path, availability failure with rollback preserving error reason, and failed-compensation manual-intervention error)
-  - Security & hygiene scan: `python3 scripts/check-stack-security.py --osv` verified wrapper checksums, immutable Compose image digests, `127.0.0.1` port bindings, and `0` OSV advisories across all resolved Maven coordinates.
+  - Security & hygiene scan: `python3 scripts/check-stack-security.py --osv` verified wrapper checksums, immutable Compose image digests, `127.0.0.1` port bindings, complete Gradle dependency resolution, and `0` OSV advisories across all 263 resolved Maven coordinates.
   - Script validation: `bash -n start.sh stop.sh` and `python3 -m py_compile scripts/check-stack-security.py scripts/verify-phase0-e2e.py` passed.
-- **Environment limitation (recorded honestly):**
-  - Live `docker compose up -d` and live-container execution of `scripts/verify-phase0-e2e.py` could **not** be run in this local session because the current user does not have permission to access `/var/run/docker.sock` (`permission denied`). Run `docker compose up -d`, `./start.sh`, and `python3 scripts/verify-phase0-e2e.py` on a Docker-enabled host to verify the live container stack before closing Phase 0.
+  - **Live Docker Compose + 5-service synthetic E2E verification (Docker Compose `5.6.1`, Temurin `25.0.5.1+2-LTS`):**
+    - `docker compose up -d --wait` pulled all 6 pinned immutable-digest images (`apache/kafka:4.4.0`, `redis:8.12.0-alpine`, `postgres:17.12-alpine` x2, `ghcr.io/kafbat/kafka-ui:v1.5.1`, `redis/redisinsight:3.10.2`) and passed all 4 core infrastructure healthchecks.
+    - All 5 Spring Boot `4.1.3` services booted to `UP` (`8001`–`8005`), both Dev UIs returned `HTTP 200` (`9080`, `9081`), and `ss -tln` confirmed all 11 listening sockets bound strictly to `127.0.0.1`.
+    - `python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30` **PASSED** all 6 checks end-to-end: service health, synthetic RN (eligible) & HCA (ineligible) carer creation, synthetic RN shift creation, Kafka 4 KRaft → Redis 8 advisory projection match & exclusion on both `/api/read/shift/{id}/eligible-carers` and `/api/read/carer/{id}/eligible-shifts`, orchestrated assignment verified on authoritative `booking-service` (`BOOKED`), `carer-service` availability block, and post-booking projection convergence, plus confirmed `HTTP 400` (`success=false`) conflicting-assignment rejection with unchanged authoritative state.
+    - Temporary containers and volumes were cleanly removed afterward (`docker compose down -v`).
+  - **Container image vulnerability scan:** Executed `aquasec/trivy:0.69.3 image --severity HIGH,CRITICAL --ignore-unfixed` against all 5 unique pinned Compose images (exact counts and unresolved Phase 0 local-only risk notes recorded in Section 3.2).

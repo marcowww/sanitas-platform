@@ -238,9 +238,11 @@ def main() -> int:
     # 6. Exercise conflicting / failed path and confirm authoritative state remains intact
     print("6. Exercising conflicting assignment failure path...")
     conflict_payload = dict(assign_payload, carerId=ineligible_id)
-    code, conflict_resp = http_json("POST", f"{orchestration_url}/api/booking-orchestration/assign-carer", conflict_payload)
-    if code == 200 or (isinstance(conflict_resp, dict) and conflict_resp.get("success") is True):
-        return fail(f"Conflicting assignment unexpectedly succeeded: {code} {conflict_resp}")
+    conflict_code, conflict_resp = http_json("POST", f"{orchestration_url}/api/booking-orchestration/assign-carer", conflict_payload)
+    if conflict_code != 400 or not isinstance(conflict_resp, dict) or conflict_resp.get("success") is not False:
+        return fail(
+            f"Expected confirmed HTTP 400 rejection with success=false for conflicting assignment, got ({conflict_code}): {conflict_resp}"
+        )
 
     code, post_conflict_booking = http_json("GET", f"{booking_url}/api/bookings/{booking_id}")
     if code != 200 or not isinstance(post_conflict_booking, dict) or post_conflict_booking.get("assignedCarerId") != eligible_id:
@@ -249,7 +251,7 @@ def main() -> int:
     code, ineligible_blocks = http_json("GET", f"{carer_url}/api/carers/{ineligible_id}/availability/blocks")
     if code != 200 or not isinstance(ineligible_blocks, list) or len(ineligible_blocks) != 0:
         return fail(f"Unexpected availability block created for failed assignment: {code} {ineligible_blocks}")
-    print(f"  [OK] Conflicting assignment rejected honestly ({code}) and authoritative state remained intact")
+    print(f"  [OK] Conflicting assignment rejected honestly (HTTP {conflict_code}, success=false) and authoritative state remained intact")
 
     print("\nPhase 0 synthetic end-to-end check PASSED.")
     return 0

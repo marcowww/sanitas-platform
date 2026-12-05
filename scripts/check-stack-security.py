@@ -136,11 +136,13 @@ def check_compose_hygiene(root: pathlib.Path) -> list[str]:
     return errors
 
 
-def resolve_gradle_coords(root: pathlib.Path) -> list[tuple[str, str]]:
+def resolve_gradle_coords(root: pathlib.Path) -> tuple[list[tuple[str, str]], list[str]]:
     coords: set[tuple[str, str]] = set()
+    resolution_errors: list[str] = []
     # Supports standard pins, BOM-managed arrows, and Gradle rich constraints like `{strictly 1.15.0} -> 1.15.0`
     arrow_re = re.compile(r"[+\\]---\s+([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+)(?::[^\n]+?)?\s+->\s+([^\s(]+)")
     plain_re = re.compile(r"[+\\]---\s+([a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+):([^\s({]+)")
+    failed_re = re.compile(r"[+\\]---\s+.*\bFAILED\b")
 
     for mod in MODULES:
         for cfg in ("runtimeClasspath", "testRuntimeClasspath"):
@@ -152,6 +154,11 @@ def resolve_gradle_coords(root: pathlib.Path) -> list[tuple[str, str]]:
                 check=True,
             )
             for line in proc.stdout.splitlines():
+                if failed_re.search(line):
+                    resolution_errors.append(
+                        f"Unresolved Gradle dependency in :{mod} ({cfg}): {line.strip()}"
+                    )
+                    continue
                 m_arrow = arrow_re.search(line)
                 if m_arrow:
                     ga, ver = m_arrow.group(1), m_arrow.group(2)
@@ -163,11 +170,13 @@ def resolve_gradle_coords(root: pathlib.Path) -> list[tuple[str, str]]:
                     ga, ver = m_plain.group(1), m_plain.group(2)
                     if ver != "(*)" and not ver.startswith("{"):
                         coords.add((ga, ver))
-    return sorted(coords)
+    return sorted(coords), resolution_errors
 
 
 def check_osv(root: pathlib.Path) -> list[str]:
-    coords = resolve_gradle_coords(root)
+    coords, resolution_errors = resolve_gradle_coords(root)
+    if resolution_errors:
+        return resolution_errors
     if not coords:
         return ["Gradle dependency resolution returned 0 Maven coordinates (refusing to fail open)"]
 

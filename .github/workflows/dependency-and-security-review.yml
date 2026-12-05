@@ -14,6 +14,8 @@ permissions:
 jobs:
   build-and-stack-security:
     runs-on: ubuntu-latest
+    outputs:
+      compose-images: ${{ steps.extract-images.outputs.list }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,10 +37,41 @@ jobs:
       - name: Verify wrapper checksums, Compose image pinning, localhost bindings, and OSV advisories
         run: python3 scripts/check-stack-security.py --osv
 
-      - name: Scan docker-compose.yml configuration with Trivy
+      - name: Extract unique pinned Compose images
+        id: extract-images
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib, yaml
+          data = yaml.safe_load(pathlib.Path("docker-compose.yml").read_text(encoding="utf-8"))
+          imgs = sorted({svc["image"].strip() for svc in data["services"].values() if "image" in svc})
+          print(f"list={json.dumps(imgs)}")
+          PY
+
+      - name: Scan docker-compose.yml configuration with Trivy (blocking)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: docker-compose.yml
           severity: HIGH,CRITICAL
+          exit-code: '1'
+
+  compose-image-vulnerability-review:
+    name: Compose Image Vulnerability Scan (Advisory — Phase 0 Local-Only)
+    needs: build-and-stack-security
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.build-and-stack-security.outputs.compose-images) }}
+    steps:
+      - name: Scan pinned Compose image with Trivy
+        # Advisory for Phase 0 localhost-only third-party dev images (see docs/STACK_UPGRADE_REVIEW.md
+        # Section 3.2 for current upstream base-image CVEs and Phase 1 hardening requirements).
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: '1'
