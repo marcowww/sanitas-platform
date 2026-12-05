@@ -1,7 +1,6 @@
 package com.healthcare.staffing.viewmaintenance.eventhandler;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.json.JsonMapper;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
@@ -42,7 +41,7 @@ class BookingEventHandlerTest {
 
         var original = new BookingModified(bookingId,
                 Map.of("hourlyRate", Map.of("old", new BigDecimal("25"), "new", new BigDecimal("27.1234567890123456789"))), "test");
-        var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        var mapper = JsonMapper.builder().build();
         var event = mapper.readValue(mapper.writeValueAsBytes(original), BookingModified.class);
         new BookingEventHandler(service, new EligibilityRulesEngine())
                 .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));

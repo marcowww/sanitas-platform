@@ -33,7 +33,7 @@ public class BookingEventHandler {
         this.eligibilityRulesEngine = eligibilityRulesEngine;
     }
 
-    @KafkaListener(topics = "booking-events", groupId = "view-maintenance-service")
+    @KafkaListener(topics = "booking-events", groupId = "${spring.kafka.consumer.group-id}")
     public void handleBookingEvent(ConsumerRecord<String, Object> record) {
         Object event = record.value();
         log.info("Received booking event: {} of type: {}", event, event.getClass().getSimpleName());

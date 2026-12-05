@@ -1,22 +1,23 @@
 server:
-  port: 8005
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8005}
   servlet:
     context-path: /
 
 spring:
   application:
     name: booking-orchestration-service
-  
+
   main:
     banner-mode: console
 
 # Service endpoints
 services:
   booking-service:
-    base-url: http://localhost:8001
+    base-url: ${BOOKING_SERVICE_URL:http://localhost:8001}
     timeout: 5000
   carer-service:
-    base-url: http://localhost:8002
+    base-url: ${CARER_SERVICE_URL:http://localhost:8002}
     timeout: 5000
 
 # Circuit Breaker Configuration
@@ -41,33 +42,27 @@ resilience4j:
         waitDurationInOpenState: 10s
         failureRateThreshold: 50
         eventConsumerBufferSize: 10
-  
+
+  # Automatic retries on non-idempotent mutating POST/PUT endpoints remain disabled
+  # (maxAttempts: 1) until RM-13 adds idempotency keys and 4xx/5xx error classification.
   retry:
     instances:
       booking-service:
-        maxAttempts: 3
+        maxAttempts: 1
         waitDuration: 1000ms
-        enableExponentialBackoff: true
-        exponentialBackoffMultiplier: 2
       carer-service:
-        maxAttempts: 3
+        maxAttempts: 1
         waitDuration: 1000ms
-        enableExponentialBackoff: true
-        exponentialBackoffMultiplier: 2
 
 # Management and monitoring
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,prometheus,circuitbreakers
+        include: health,info,metrics,circuitbreakers
   endpoint:
     health:
       show-details: always
-  metrics:
-    export:
-      prometheus:
-        enabled: true
 
 # Logging
 logging:

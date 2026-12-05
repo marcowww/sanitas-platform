@@ -1,30 +1,30 @@
 server:
-  port: 8001
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8001}
 
 spring:
   application:
     name: booking-service
-  
+
   datasource:
-    url: jdbc:postgresql://localhost:5432/booking_db
-    username: booking_user
-    password: booking_pass
+    url: ${BOOKING_DB_URL:jdbc:postgresql://localhost:5432/booking_db}
+    username: ${BOOKING_DB_USERNAME:booking_user}
+    password: ${BOOKING_DB_PASSWORD:booking_pass}
     driver-class-name: org.postgresql.Driver
-  
+
   jpa:
     hibernate:
       ddl-auto: update
     show-sql: false
     properties:
       hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: true
-  
+
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
       properties:
         spring.json.type.mapping: |
           BookingCreated:com.healthcare.staffing.shared.events.booking.BookingCreated,

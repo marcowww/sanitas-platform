@@ -1,8 +1,12 @@
+import io.spring.gradle.dependencymanagement.dsl.DependencyManagementExtension
+
 plugins {
     java
-    id("org.springframework.boot") version "3.2.0" apply false
-    id("io.spring.dependency-management") version "1.1.4" apply false
+    id("org.springframework.boot") version "4.1.3" apply false
+    id("io.spring.dependency-management") version "1.1.7" apply false
 }
+
+val springBootVersion = "4.1.3"
 
 allprojects {
     group = "com.healthcare.staffing"
@@ -15,37 +19,70 @@ allprojects {
 
 subprojects {
     apply(plugin = "java")
+    apply(plugin = "io.spring.dependency-management")
 
     java {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        toolchain {
+            languageVersion.set(JavaLanguageVersion.of(25))
+        }
+    }
+
+    configure<DependencyManagementExtension> {
+        imports {
+            mavenBom("org.springframework.boot:spring-boot-dependencies:$springBootVersion")
+        }
     }
 
     dependencies {
-        testImplementation("org.junit.jupiter:junit-jupiter:5.9.2")
-        testImplementation("org.mockito:mockito-core:5.1.1")
-        testImplementation("org.mockito:mockito-junit-jupiter:5.1.1")
+        testImplementation("org.junit.jupiter:junit-jupiter")
+        testImplementation("org.mockito:mockito-core")
+        testImplementation("org.mockito:mockito-junit-jupiter")
         testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     }
 
-    tasks.test {
+    tasks.withType<Test> {
         useJUnitPlatform()
     }
 }
 
-// Configure Spring Boot services
-configure(subprojects.filter { 
-    it.name in listOf("booking-service", "carer-service", "view-maintenance-service", "read-api-service") 
+// Configure all five Spring Boot services consistently
+configure(subprojects.filter {
+    it.name in listOf(
+        "booking-service",
+        "carer-service",
+        "view-maintenance-service",
+        "read-api-service",
+        "booking-orchestration-service"
+    )
 }) {
     apply(plugin = "org.springframework.boot")
-    apply(plugin = "io.spring.dependency-management")
 
     dependencies {
         implementation("org.springframework.boot:spring-boot-starter")
-        implementation("org.springframework.boot:spring-boot-starter-web")
+        implementation("org.springframework.boot:spring-boot-starter-webmvc")
         implementation("org.springframework.boot:spring-boot-starter-actuator")
-        implementation("org.springframework.kafka:spring-kafka")
         testImplementation("org.springframework.boot:spring-boot-starter-test")
-        testImplementation("org.springframework.kafka:spring-kafka-test")
+        testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+    }
+}
+
+// Configure Kafka only on services that produce or consume domain events
+configure(subprojects.filter {
+    it.name in listOf("booking-service", "carer-service", "view-maintenance-service")
+}) {
+    dependencies {
+        implementation("org.springframework.boot:spring-boot-starter-kafka")
+        testImplementation("org.springframework.boot:spring-boot-starter-kafka-test")
+        constraints {
+            // Remediate transitive CVEs in kafka-clients 4.2.2 compression codecs (checked 2026-12-05):
+            // CVE-2026-106449 / CVE-2026-106450 / CVE-2026-106451 (fixed >= 1.11.4)
+            implementation("at.yawk.lz4:lz4-java:1.15.0") {
+                because("Fixes GHSA-343h-94h5-c4wr, GHSA-gm45-99xc-r7wv, GHSA-mcr4-qmvw-px4g in kafka-clients transitive lz4-java 1.11.2")
+            }
+            // CVE-2026-93451 / CVE-2026-108106 / CVE-2026-116590 (fixed >= 1.1.10.9)
+            implementation("org.xerial.snappy:snappy-java:1.1.10.12") {
+                because("Fixes GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7 in kafka-clients transitive snappy-java 1.1.10.7")
+            }
+        }
     }
 }

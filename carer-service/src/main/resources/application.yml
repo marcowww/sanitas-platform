@@ -1,30 +1,30 @@
 server:
-  port: 8002
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8002}
 
 spring:
   application:
     name: carer-service
-  
+
   datasource:
-    url: jdbc:postgresql://localhost:5433/carer_db
-    username: carer_user
-    password: carer_pass
+    url: ${CARER_DB_URL:jdbc:postgresql://localhost:5433/carer_db}
+    username: ${CARER_DB_USERNAME:carer_user}
+    password: ${CARER_DB_PASSWORD:carer_pass}
     driver-class-name: org.postgresql.Driver
-  
+
   jpa:
     hibernate:
       ddl-auto: update
     show-sql: false
     properties:
       hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: true
-  
+
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
       properties:
         spring.json.type.mapping: |
           NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer,

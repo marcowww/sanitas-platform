@@ -5,8 +5,14 @@
 echo "🏥 Healthcare Staffing CQRS Platform"
 echo "=================================="
 
-# Set JAVA_HOME for consistency
-export JAVA_HOME=/opt/homebrew/Cellar/openjdk/24.0.2/libexec/openjdk.jdk/Contents/Home
+# Use caller's JAVA_HOME / PATH (requires JDK 25 LTS; do not hardcode a machine-specific path)
+if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker-compose)
+else
+    COMPOSE_CMD=()
+fi
 
 # Colors for output
 RED='\033[0;31m'
@@ -35,7 +41,7 @@ wait_for_service() {
     echo -e "${YELLOW}Waiting for $service_name to be ready...${NC}"
     
     while [ $attempt -le $max_attempts ]; do
-        if curl -s "$url" >/dev/null 2>&1; then
+        if curl -fsS "$url" >/dev/null 2>&1; then
             echo -e "${GREEN}✓ $service_name is ready${NC}"
             return 0
         fi
@@ -84,7 +90,7 @@ if ! command -v docker &> /dev/null; then
     exit 1
 fi
 
-if ! command -v docker-compose &> /dev/null; then
+if [ ${#COMPOSE_CMD[@]} -eq 0 ]; then
     echo -e "${RED}✗ Docker Compose is not installed${NC}"
     exit 1
 fi
@@ -95,11 +101,6 @@ if ! command -v java &> /dev/null; then
 fi
 
 echo -e "${GREEN}✓ All prerequisites are met${NC}"
-
-# Step 2: Start infrastructure
-echo -e "\n${BLUE}Step 2: Starting infrastructure services...${NC}"
-
-docker-compose up -d
 
 # Parse input argument
     TARGET="$1"
@@ -151,22 +152,22 @@ docker-compose up -d
             exit 1
         fi
 
-        if ! command -v docker-compose &> /dev/null; then
+        if [ ${#COMPOSE_CMD[@]} -eq 0 ]; then
             echo -e "${RED}✗ Docker Compose is not installed${NC}"
             exit 1
         fi
 
-        docker-compose up -d
+        "${COMPOSE_CMD[@]}" up -d
         if [ $? -ne 0 ]; then
             echo -e "${RED}✗ Failed to start infrastructure services${NC}"
             echo -e "${YELLOW}Checking what went wrong...${NC}"
-            docker-compose ps
+            "${COMPOSE_CMD[@]}" ps
             exit 1
         fi
 
         echo -e "${GREEN}✓ Infrastructure services started${NC}"
         echo -e "\n${BLUE}Container Status:${NC}"
-        docker-compose ps
+        "${COMPOSE_CMD[@]}" ps
 
         # Step 3: Wait for infrastructure to be ready
         echo -e "\n${BLUE}Step 3: Waiting for infrastructure to be ready...${NC}"
@@ -183,9 +184,9 @@ docker-compose up -d
         fi
 
         if curl -s "http://localhost:9081" >/dev/null 2>&1; then
-            echo -e "${GREEN}✓ Redis Commander is ready at http://localhost:9081${NC}"
+            echo -e "${GREEN}✓ Redis Insight is ready at http://localhost:9081${NC}"
         else
-            echo -e "${YELLOW}⚠ Redis Commander not accessible (this is optional)${NC}"
+            echo -e "${YELLOW}⚠ Redis Insight not accessible (this is optional)${NC}"
         fi
 
         echo -e "${GREEN}✓ Infrastructure is ready${NC}"
@@ -226,7 +227,7 @@ docker-compose up -d
         echo -e "  🔀 Booking Orchestration:  http://localhost:8005"
         echo -e "\n${BLUE}Development Tools:${NC}"
         echo -e "  📊 Kafka UI:               http://localhost:9080"
-        echo -e "  🔴 Redis Commander:        http://localhost:9081"
+        echo -e "  🔴 Redis Insight:          http://localhost:9081"
         echo -e "\n${BLUE}Health Checks:${NC}"
         echo -e "  curl http://localhost:8001/actuator/health"
         echo -e "  curl http://localhost:8002/actuator/health"

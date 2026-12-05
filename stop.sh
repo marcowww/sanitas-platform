@@ -71,7 +71,13 @@ if [ "$MODE" = "all" ]; then
 
     # Stop infrastructure
     echo -e "\n${BLUE}Stopping infrastructure services...${NC}"
-    docker-compose down
+    if docker compose version >/dev/null 2>&1; then
+        docker compose down
+    elif command -v docker-compose >/dev/null 2>&1; then
+        docker-compose down
+    else
+        echo -e "${YELLOW}⚠ Docker Compose not found; skipping infrastructure shutdown${NC}"
+    fi
 
     if [ $? -eq 0 ]; then
         echo -e "${GREEN}✓ Infrastructure services stopped${NC}"

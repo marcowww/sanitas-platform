@@ -1,6 +1,6 @@
 package com.healthcare.staffing.booking.controller;
 
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
