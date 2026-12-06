@@ -1,0 +1,74 @@
+name: Dependency, Build, and Security Review
+
+on:
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Weekly Monday 06:00 UTC vulnerability and stack review
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-stack-security:
+    runs-on: ubuntu-latest
+    outputs:
+      compose-images: ${{ steps.extract-images.outputs.list }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate Gradle wrapper integrity
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Set up Temurin Java 25 LTS
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Build and run tests on Java 25
+        run: ./gradlew build --no-daemon --max-workers=2
+
+      - name: Run stack security checker self-tests
+        run: python3 -m unittest scripts/test_check_stack_security.py
+
+      - name: Verify wrapper checksums, pinned Compose images, localhost bindings, and OSV advisories
+        run: python3 scripts/check-stack-security.py --osv
+
+      - name: Extract unique pinned Compose images
+        id: extract-images
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib, yaml
+          data = yaml.safe_load(pathlib.Path("docker-compose.yml").read_text(encoding="utf-8"))
+          imgs = sorted({svc["image"].strip() for svc in data["services"].values() if "image" in svc})
+          print(f"list={json.dumps(imgs)}")
+          PY
+
+  compose-image-vulnerability-review:
+    # Runs only on weekly schedule or manual dispatch during Phase 0 so upstream third-party
+    # dev-image CVEs provide visibility without slowing or breaking feature pull requests.
+    # Blocking production container image gates belong in Phase 1 / Phase 9 (RM-32, RM-35).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Weekly Compose Image Vulnerability Report (Advisory — Phase 0)
+    needs: build-and-stack-security
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJson(needs.build-and-stack-security.outputs.compose-images) }}
+    steps:
+      - name: Scan pinned Compose image with Trivy (advisory report)
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'

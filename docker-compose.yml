@@ -1,102 +1,146 @@
-services:
-  # Kafka Infrastructure
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.4.0
-    hostname: zookeeper
-    container_name: zookeeper
-    ports:
-      - "2181:2181"
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
+# Phase 0 local synthetic infrastructure (localhost-only, synthetic data only).
+# Container images are pinned by explicit version tag and immutable OCI digest
+# (verified 2026-12-05). All published host ports bind to 127.0.0.1 only.
+#
+# Breaking changes vs. the legacy Confluent 7.4 / PostgreSQL 15 / Redis 7 Compose file:
+#   - ZooKeeper has been removed; Apache Kafka 4.4.0 runs in single-node KRaft mode
+#     with a dedicated kafka_kraft_data volume.
+#   - PostgreSQL upgraded from 15-alpine to 17.12-alpine using versioned volumes
+#     (postgres_booking_17_data / postgres_carer_17_data); Redis upgraded to 8.12.0-alpine
+#     using a versioned volume (redis_8_data) so legacy volumes remain intact for rollback.
+#   - Unmaintained provectuslabs/kafka-ui:latest and rediscommander/redis-commander:latest
+#     were replaced with pinned Kafbat Kafka UI v1.5.1 and official Redis Insight 3.10.2.
 
+services:
+  # Apache Kafka 4.4.0 in single-node KRaft mode (ZooKeeper-free)
   kafka:
-    image: confluentinc/cp-kafka:7.4.0
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     hostname: kafka
     container_name: kafka
-    depends_on:
-      - zookeeper
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "9092:9092"
-      - "9101:9101"
+      - "127.0.0.1:9092:9092"
     environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093,PLAINTEXT_HOST://0.0.0.0:9092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_JMX_PORT: 9101
-      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+    volumes:
+      - kafka_kraft_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
-  # Redis for read projections
+  # Redis 8 for read projections (advisory cache)
   redis:
-    image: redis:7-alpine
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     hostname: redis
     container_name: redis
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: redis-server --appendonly yes
     volumes:
-      - redis_data:/data
+      - redis_8_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # PostgreSQL for write-side services
+  # PostgreSQL 17 for write-side booking service
   postgres-booking:
-    image: postgres:15-alpine
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     hostname: postgres-booking
     container_name: postgres-booking
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
-      POSTGRES_DB: booking_db
-      POSTGRES_USER: booking_user
-      POSTGRES_PASSWORD: booking_pass
+      POSTGRES_DB: ${BOOKING_DB_NAME:-booking_db}
+      POSTGRES_USER: ${BOOKING_DB_USERNAME:-booking_user}
+      POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass}
     volumes:
-      - postgres_booking_data:/var/lib/postgresql/data
+      - postgres_booking_17_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
+  # PostgreSQL 17 for write-side carer service
   postgres-carer:
-    image: postgres:15-alpine
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     hostname: postgres-carer
     container_name: postgres-carer
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     environment:
-      POSTGRES_DB: carer_db
-      POSTGRES_USER: carer_user
-      POSTGRES_PASSWORD: carer_pass
+      POSTGRES_DB: ${CARER_DB_NAME:-carer_db}
+      POSTGRES_USER: ${CARER_DB_USERNAME:-carer_user}
+      POSTGRES_PASSWORD: ${CARER_DB_PASSWORD:-carer_pass}
     volumes:
-      - postgres_carer_data:/var/lib/postgresql/data
+      - postgres_carer_17_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # Optional: Kafka UI for development
+  # Optional local dev tool: Kafbat Kafka UI (actively maintained successor to provectuslabs/kafka-ui)
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
     hostname: kafka-ui
     container_name: kafka-ui
+    security_opt:
+      - no-new-privileges:true
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     ports:
-      - "9080:8080"
+      - "127.0.0.1:9080:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
 
-  # Optional: Redis Commander for development
-  redis-commander:
-    image: rediscommander/redis-commander:latest
-    hostname: redis-commander
-    container_name: redis-commander
+  # Optional local dev tool: Official Redis Insight (replaces unmaintained redis-commander)
+  redis-insight:
+    image: redis/redisinsight:3.10.2@sha256:2c4684628233e6f3aee1d8279b54cd19f420afb64b8ce6d9cc477919c234373d
+    hostname: redis-insight
+    container_name: redis-insight
+    security_opt:
+      - no-new-privileges:true
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     ports:
-      - "9081:8081"
+      - "127.0.0.1:9081:5540"
     environment:
-      REDIS_HOSTS: local:redis:6379
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: 6379
+      RI_REDIS_ALIAS: local
 
 volumes:
-  redis_data:
-  postgres_booking_data:
-  postgres_carer_data:
+  kafka_kraft_data:
+  redis_8_data:
+  postgres_booking_17_data:
+  postgres_carer_17_data:

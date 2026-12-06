@@ -1,46 +1,24 @@
-plugins {
-    id("java")
-    id("org.springframework.boot") version "3.2.0"
-    id("io.spring.dependency-management") version "1.1.4"
-}
+val resilience4jVersion = "2.4.0"
 
-group = "com.healthcare.staffing"
-version = "1.0.0"
-
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}
-
-repositories {
-    mavenCentral()
+dependencyManagement {
+    imports {
+        mavenBom("io.github.resilience4j:resilience4j-bom:$resilience4jVersion")
+        mavenBom("org.springframework.cloud:spring-cloud-contract-dependencies:5.0.3")
+    }
 }
 
 dependencies {
-    implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-actuator")
-    implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("org.springframework.boot:spring-boot-starter-logging")
-    
-    // HTTP client for service calls
-    implementation("org.springframework.boot:spring-boot-starter-webflux")
-    
-    // Circuit breaker
-    implementation("io.github.resilience4j:resilience4j-spring-boot3:2.1.0")
-    implementation("io.github.resilience4j:resilience4j-circuitbreaker:2.1.0")
-    implementation("io.github.resilience4j:resilience4j-retry:2.1.0")
-    
-    // JSON processing
-    implementation("com.fasterxml.jackson.core:jackson-databind")
-    implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310")
-    
-    // Shared DTOs
     implementation(project(":shared"))
-    
-    testImplementation("org.springframework.boot:spring-boot-starter-test")
-    testImplementation("org.springframework.cloud:spring-cloud-contract-wiremock:4.0.4")
-}
+    implementation("org.springframework.boot:spring-boot-starter-validation")
+    implementation("org.springframework.boot:spring-boot-starter-aspectj")
 
-tasks.test {
-    useJUnitPlatform()
+    // HTTP client for service calls
+    implementation("org.springframework.boot:spring-boot-starter-webclient")
+
+    // Circuit breaker and retry (Spring Boot 4 integration; omitted from resilience4j-bom 2.4.0)
+    implementation("io.github.resilience4j:resilience4j-spring-boot4:$resilience4jVersion")
+    implementation("io.github.resilience4j:resilience4j-circuitbreaker")
+    implementation("io.github.resilience4j:resilience4j-retry")
+
+    testImplementation("org.springframework.cloud:spring-cloud-contract-wiremock")
 }

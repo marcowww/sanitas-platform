@@ -32,7 +32,7 @@ public class CarerEventHandler {
         this.eligibilityRulesEngine = eligibilityRulesEngine;
     }
 
-    @KafkaListener(topics = "carer-events", groupId = "view-maintenance-service")
+    @KafkaListener(topics = "carer-events", groupId = "${spring.kafka.consumer.group-id}")
     public void handleCarerEvent(ConsumerRecord<String, Object> record) {
         Object event = record.value();
         log.info("Received carer event: {} of type: {}", event, event.getClass().getSimpleName());

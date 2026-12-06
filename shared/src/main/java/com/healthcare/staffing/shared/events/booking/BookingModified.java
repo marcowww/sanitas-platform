@@ -1,6 +1,6 @@
 package com.healthcare.staffing.shared.events.booking;
 
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
 import jakarta.validation.constraints.NotNull;
 

@@ -1,6 +1,6 @@
 package com.healthcare.staffing.booking.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.healthcare.staffing.booking.controller.BookingController;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.repository.BookingRepository;
@@ -138,7 +138,7 @@ class BookingServiceTest {
 
     @Test
     void updateRequestPreservesDecimalPrecision() throws Exception {
-        var request = new ObjectMapper().readValue(
+        var request = JsonMapper.builder().build().readValue(
                 "{\"updates\":{\"hourlyRate\":27.1234567890123456789}}",
                 BookingController.UpdateBookingRequest.class);
         assertEquals(new BigDecimal("27.1234567890123456789"), request.getUpdates().get("hourlyRate"));

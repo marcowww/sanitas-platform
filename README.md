@@ -1,6 +1,6 @@
 # Healthcare Staffing CQRS Platform
 
-A **Command Query Responsibility Segregation (CQRS)** prototype for a healthcare staffing platform, built with **Java 17**, **Spring Boot**, **Kafka**, **Redis**, and **PostgreSQL**.
+A **Command Query Responsibility Segregation (CQRS)** prototype for a healthcare staffing platform, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 17**.
 
 ## 🏗️ Architecture Overview
 
@@ -99,34 +99,37 @@ The current implementation illustrates this design, but does not yet guarantee t
 
 ## 🔧 Technology Stack
 
-- **Java 17+**
-- **Spring Boot 3.2.0**
-- **Apache Kafka** (Event streaming)
-- **Redis** (Read projections)
-- **PostgreSQL** (Write-side persistence)
-- **Gradle** (Build tool)
-- **Docker Compose** (Local development)
+- **Java 25 LTS** (Temurin 25; enforced via Gradle Java Toolchain)
+- **Spring Boot 4.1.3** (Spring Framework 7, Jackson 3, Hibernate 7, Spring Kafka 4, Spring Data Redis 4)
+- **Resilience4j 2.4.0** (`resilience4j-spring-boot4` + AspectJ) & **Spring Cloud Contract WireMock 5.0.3**
+- **Apache Kafka 4.4.0** (KRaft mode — ZooKeeper-free)
+- **Redis 8.12** (Read projections)
+- **PostgreSQL 17.12** (Write-side persistence)
+- **Gradle 9.9.3** (Checksum-verified wrapper)
+- **Docker Compose** (Localhost-only `127.0.0.1` pinned images with immutable digests)
+
+See [docs/STACK_UPGRADE_REVIEW.md](docs/STACK_UPGRADE_REVIEW.md) for the full dependency inventory, security advisories checked, compatibility assessment, migration guide, and rollback steps.
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-- JDK 17 (recommended; Gradle 8.5 also supports running on Java 18–21)
+- **JDK 25 LTS** (Eclipse Temurin 25 recommended)
 - Network access on the first build to download the Gradle distribution and dependencies
-- Docker and Docker Compose for running the local infrastructure (not required for the existing unit tests)
+- Docker and Docker Compose (v2 `docker compose` or `docker-compose`) for running the local infrastructure (not required for the Gradle unit/integration test suite)
 
-The committed Gradle wrapper uses Gradle 8.5 and verifies the distribution's
+The committed Gradle wrapper uses **Gradle 9.9.3** and verifies the distribution's
 SHA-256 checksum. A separate Gradle installation is not required. On Windows,
 use `gradlew.bat` instead of `./gradlew`.
 
 ### 1. Start Infrastructure
 
 ```bash
-# Start Kafka, Redis, PostgreSQL
-docker-compose up -d
+# Start Kafka 4 (KRaft), Redis 8, PostgreSQL 17, Kafbat Kafka UI, and Redis Insight (localhost-only)
+docker compose up -d
 
-# Verify services are running
-docker-compose ps
+# Verify services are running and healthy
+docker compose ps
 ```
 
 ### 2. Build the Project
@@ -266,17 +269,17 @@ REDIS_PORT=6379
 
 | Service | Port | Purpose |
 |---------|------|---------|
-| booking-service | 8001 | Booking write operations |
-| carer-service | 8002 | Carer write operations |
-| view-maintenance-service | 8003 | Event processing |
-| read-api-service | 8004 | Read operations |
-| booking-orchestration-service | 8005 | Booking coordination |
-| Kafka | 9092 | Event streaming |
-| Kafka UI | 9080 | Development UI |
-| Redis | 6379 | Read projections |
-| Redis Commander | 9081 | Development UI |
-| PostgreSQL (Booking) | 5432 | Booking data |
-| PostgreSQL (Carer) | 5433 | Carer data |
+| booking-service | 127.0.0.1:8001 | Booking write operations |
+| carer-service | 127.0.0.1:8002 | Carer write operations |
+| view-maintenance-service | 127.0.0.1:8003 | Event processing |
+| read-api-service | 127.0.0.1:8004 | Read operations |
+| booking-orchestration-service | 127.0.0.1:8005 | Booking coordination |
+| Kafka | 127.0.0.1:9092 | Event streaming |
+| Kafka UI (Kafbat) | 127.0.0.1:9080 | Development UI |
+| Redis | 127.0.0.1:6379 | Read projections |
+| Redis Insight | 127.0.0.1:9081 | Development UI |
+| PostgreSQL (Booking) | 127.0.0.1:5432 | Booking data |
+| PostgreSQL (Carer) | 127.0.0.1:5433 | Carer data |
 
 ## 🎯 Eligibility Rules
 
@@ -293,11 +296,17 @@ These are illustrative rules, not an exhaustive or fixed eligibility policy. Add
 ## 🧪 Testing
 
 ```bash
-# Run all tests
-./gradlew test
+# Run all Gradle unit and integration tests
+./gradlew build
 
 # Run specific module tests
 ./gradlew :booking-service:test
+
+# Verify wrapper checksums, pinned Compose images/ports, and OSV dependency advisories
+python3 scripts/check-stack-security.py --osv
+
+# Run repeatable Phase 0 synthetic end-to-end check against running local services
+python3 scripts/verify-phase0-e2e.py
 ```
 
 Gradle writes test reports under each module's `build/reports/tests/test/`.
@@ -309,8 +318,8 @@ filesystem for the checkout and build outputs in that case.
 
 ### Development Tools
 
-- **Kafka UI**: http://localhost:9080 - Monitor Kafka topics and messages
-- **Redis Commander**: http://localhost:9081 - Inspect Redis data
+- **Kafka UI (Kafbat)**: http://localhost:9080 - Monitor Kafka topics and messages
+- **Redis Insight**: http://localhost:9081 - Inspect Redis data
 - **Spring Boot Actuator**: `/actuator/health`, `/actuator/metrics`
 
 ### Key Metrics

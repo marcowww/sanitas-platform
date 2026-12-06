@@ -3,6 +3,7 @@ package com.healthcare.staffing.orchestration.client;
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BlockAvailabilityRequest;
 import com.healthcare.staffing.orchestration.dto.UnblockAvailabilityRequest;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
@@ -62,7 +63,8 @@ public class CarerServiceClient {
         }
     }
     
-    @CircuitBreaker(name = "carer-service", fallbackMethod = "unblockAvailabilityFallback")
+    // Compensation/unblock path: intentionally NOT gated by the forward 'carer-service' circuit breaker
+    // so prior availability failures cannot block releasing a carer's slot.
     @Retry(name = "carer-service")
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
         logger.info("Calling carer service to unblock availability for carer {} for booking {}", carerId, bookingId);
@@ -90,14 +92,9 @@ public class CarerServiceClient {
         }
     }
     
-    // Fallback methods
+    // Fallback method (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime, 
-                                         LocalDateTime endTime, String blockedBy, Exception ex) {
-        logger.error("Carer service circuit breaker activated for carer {}: {}", carerId, ex.getMessage());
-        throw new CarerServiceException("Carer service is currently unavailable", ex);
-    }
-    
-    public void unblockAvailabilityFallback(UUID carerId, UUID bookingId, String unblockedBy, Exception ex) {
+                                         LocalDateTime endTime, String blockedBy, CallNotPermittedException ex) {
         logger.error("Carer service circuit breaker activated for carer {}: {}", carerId, ex.getMessage());
         throw new CarerServiceException("Carer service is currently unavailable", ex);
     }
