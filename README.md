@@ -394,7 +394,7 @@ This is not an atomic transaction: timeouts, concurrent requests or failed compe
 
 ## 📄 License
 
-This project is licensed under the MIT License.
+This project is licensed under the **Functional Source License, Version 1.1, MIT Future License (`FSL-1.1-MIT`)** — see [LICENSE](LICENSE) for full terms. Each version allows internal, educational, and non-competing use, prohibits competing commercial products or services, and converts to the MIT License two years after it is made available.
 
 ## 🤝 Contributing
 
