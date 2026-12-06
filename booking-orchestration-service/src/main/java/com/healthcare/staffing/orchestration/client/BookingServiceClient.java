@@ -61,7 +61,8 @@ public class BookingServiceClient {
         }
     }
     
-    @CircuitBreaker(name = "booking-service", fallbackMethod = "pulloutCarerFallback")
+    // Compensation path: intentionally NOT gated by the forward 'booking-service' circuit breaker
+    // so prior booking failures cannot short-circuit rollback and leave a booking stuck BOOKED.
     @Retry(name = "booking-service")
     public void pulloutCarer(UUID bookingId, UUID carerId, String reason, String pulloutBy) {
         logger.info("Calling booking service to pullout carer {} from booking {}", carerId, bookingId);
@@ -89,14 +90,9 @@ public class BookingServiceClient {
         }
     }
     
-    // Fallback methods (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
+    // Fallback method (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
     public void bookCarerFallback(UUID bookingId, UUID carerId, String bookedBy, CallNotPermittedException ex) {
         logger.error("Booking service circuit breaker activated for booking {}: {}", bookingId, ex.getMessage());
-        throw new BookingServiceException("Booking service is currently unavailable", ex);
-    }
-    
-    public void pulloutCarerFallback(UUID bookingId, UUID carerId, String reason, String pulloutBy, CallNotPermittedException ex) {
-        logger.error("Booking service circuit breaker activated for pullout booking {}: {}", bookingId, ex.getMessage());
         throw new BookingServiceException("Booking service is currently unavailable", ex);
     }
     

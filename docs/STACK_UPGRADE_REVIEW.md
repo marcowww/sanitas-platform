@@ -89,15 +89,22 @@ All five unique pinned Compose images were scanned directly with `aquasec/trivy:
 | `ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdf...` | 11 | 2 | Upstream Java/OS packages (optional local dev UI) |
 | `redis/redisinsight:3.10.2@sha256:2c468462...` | 36 | 1 | Upstream Node/OS packages + bundled TLS test fixture (`__fixtures__/localhost-only-tls.js`) |
 
-- **Mitigation & boundary:** All containers are strictly **localhost-only (`127.0.0.1`)** synthetic Phase 0 development dependencies with `no-new-privileges:true`. Known upstream third-party base-image CVEs (79 unique IDs + 1 Redis Insight localhost test fixture) are recorded in an expiring baseline (`.trivyignore.yaml`, expires `2027-03-05`), and the CI `compose-image-vulnerability-review` job runs **blocking (`exit-code: '1'`)** on every PR and weekly schedule so any **new** HIGH/CRITICAL CVE or secret fails CI. Before Phase 1 pilot or any non-local deployment, disable local dev UIs and move to managed/hardened datastore images with patch SLAs.
+- **Mitigation & boundary:** All containers are strictly **localhost-only (`127.0.0.1`)** synthetic Phase 0 development dependencies with `no-new-privileges:true`. Because Phase 0 is a local synthetic environment (not production), upstream third-party image CVEs are tracked via **weekly scheduled/manual advisory Trivy scans** plus Dependabot `docker-compose` updates rather than blocking feature PR pipelines with manual `.trivyignore` churn.
 
-### 3.3 Ongoing Review Mechanism Added
+### 3.3 Ongoing Review Mechanism Added (Fast Phase 0 PR Gate + Weekly Image Visibility)
 
 - `.github/dependabot.yml` (weekly updates for Gradle, Docker Compose, and GitHub Actions).
 - `.github/workflows/dependency-and-security-review.yml` (read-only `pull_request` + weekly schedule; all GitHub Actions pinned by immutable 40-char commit SHA with `persist-credentials: false`):
-  - Blocking Java 25 build/tests, Gradle wrapper validation, Compose security policy self-tests (`scripts/test_check_stack_security.py`), and `scripts/check-stack-security.py --osv` (wrapper checksums, Compose security policies, immutable digests, `127.0.0.1` ports, complete Gradle dependency resolution, and `0` Maven OSV advisories).
-  - Blocking matrix Trivy `v0.36.0` image vulnerability gate (`exit-code: '1'`) covering every unique pinned Compose image against the expiring `.trivyignore.yaml` baseline.
-- `scripts/check-stack-security.py` & `scripts/test_check_stack_security.py` (repeatable local/CI verification and negative-fixture unit tests proving unsafe Compose/Gradle inputs fail closed).
+  - **PR gate (fast & blocking):** Java 25 build/tests, Gradle wrapper validation, stack checker self-tests (`scripts/test_check_stack_security.py`), and `scripts/check-stack-security.py --osv` (wrapper checksums, pinned digests, `127.0.0.1` ports, complete Gradle dependency resolution, and `0` Maven OSV advisories).
+  - **Weekly / manual audit (advisory):** Matrix Trivy `v0.36.0` image scan covering every unique pinned Compose image without slowing or breaking Phase 0 PRs.
+- `scripts/check-stack-security.py` & `scripts/test_check_stack_security.py` (repeatable local/CI verification and negative-fixture unit tests).
+
+### 3.4 Deferred to Phase 1 (Pilot Safety Gate) & Phase 9 (Hardening) Security Backlog
+
+Recorded here so production-grade hardening stays tracked without hindering Phase 0 velocity:
+- **Blocking container image CVE gates, SBOM/VEX, and hardened/managed datastores** (replace local dev UIs and Alpine third-party images before any real-user pilot or external exposure — tracked under `RM-16`, `RM-32` / #65, `RM-35` / #67).
+- **Adversarial container/runtime confinement policies** (e.g., named-volume `driver_opts` host-bind inspection, read-only rootfs, seccomp/AppArmor, non-root UID enforcement — Phase 1/9 deployment hardening).
+- **Orchestrator resilience, idempotency keys, and durable saga recovery** (this PR keeps non-idempotent write retries disabled at `maxAttempts: 1`, narrows forward circuit-breaker fallbacks to `CallNotPermittedException`, and keeps compensating `pulloutCarer`/`unblockAvailability` unblocked by forward-path breaker trips; full saga/retry/error-classification redesign remains tracked under `RM-11` / #9, `RM-13`, `RM-28`).
 
 ---
 
@@ -169,4 +176,4 @@ All five unique pinned Compose images were scanned directly with `aquasec/trivy:
     - All 5 Spring Boot `4.1.3` services booted to `UP` (`8001`–`8005`), both Dev UIs returned `HTTP 200` (`9080`, `9081`), and `ss -tln` confirmed all 11 listening sockets bound strictly to `127.0.0.1`.
     - `python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30` **PASSED** all 6 checks end-to-end: service health, synthetic RN & HCA carers, synthetic RN shift + matching HCA control shift, positive Kafka 4 KRaft → Redis 8 projection convergence for BOTH carers with mutual grade exclusion on all four read queries (`/api/read/shift/{rn|hca}/eligible-carers` and `/api/read/carer/{rn|hca}/eligible-shifts`), orchestrated assignment verified on authoritative `booking-service` (`BOOKED`), `carer-service` availability block, and post-booking projection convergence, plus confirmed `HTTP 400` (`success=false`) conflicting-assignment rejection with unchanged authoritative state.
     - Temporary containers and volumes were cleanly removed afterward (`docker compose down -v`).
-  - **Blocking container image vulnerability gate:** Executed `aquasec/trivy:0.69.3 image --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1` against all 5 unique pinned Compose images — all 5 passed with exit code `0` against the expiring `2027-03-05` baseline (exact baseline counts documented in Section 3.2).
+  - **Container image vulnerability scan:** Executed `aquasec/trivy:0.69.3 image --severity HIGH,CRITICAL --ignore-unfixed` against all 5 unique pinned Compose images (exact counts recorded in Section 3.2; ongoing scanning runs on the weekly advisory CI schedule rather than blocking Phase 0 PRs).

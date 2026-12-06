@@ -37,3 +37,18 @@ target and authorization before any operation.
   targets.
 - Keep evidence minimal and redacted. Do not include real records or secrets in
   public artifacts, command output or agent handoffs.
+
+## Phase-appropriate security boundaries
+
+- Enforce **non-negotiable baseline hygiene** in every phase: synthetic data
+  only in dev/test, no committed secrets or real PII, localhost-only bindings
+  for local stacks, and human authorization before non-local or destructive
+  actions.
+- Defer **production-grade container and deployment hardening** (blocking
+  third-party base-image CVE gates, SBOM/VEX workflows, runtime confinement,
+  hardened/managed datastores, TLS/auth/secrets managers) to the **Phase 1
+  Pilot Safety Gate** and **Phase 9 Hardening** backlog (`RM-14`–`RM-19`,
+  `RM-32` / #65, `RM-35` / #67). Do not block Phase 0 PR pipelines on upstream
+  local-dev container advisories or adversarial production threat models; log
+  follow-up items in the backlog and follow
+  [sanitas-contributing](../sanitas-contributing/SKILL.md).

@@ -24,6 +24,25 @@ behavior from proposed features and unresolved decisions.
    destructive actions. Follow the owner's instructions for commits, pushes,
    pull requests and other external writes.
 
+## Phase-appropriate scope and CI speed
+
+- Match security controls and CI gates to the current roadmap phase (`ROADMAP.md`).
+  Keep pull-request pipelines fast and deterministic so development is not
+  hindered by premature production hardening.
+- In **Phase 0 (local synthetic slice)**, enforce fast PR checks (build, tests,
+  wrapper integrity, localhost-only bindings, pinned image tags/digests, Maven
+  dependency advisories, and zero real PII/secrets).
+- Do **not** add slow, flaky, or high-maintenance **production-grade security
+  gates** to Phase 0 PR workflows (for example, blocking third-party local
+  dev-container CVE gates requiring manual `.trivyignore` churn, or adversarial
+  production host-confinement scanners). Run upstream image scans on a weekly
+  advisory schedule instead.
+- When a review surfaces valid production-grade security or operational gaps
+  outside the current phase, **record them in the Phase 1 (Pilot Safety Gate) or
+  Phase 9 (Hardening) backlog** (`RM-14`–`RM-19`, `RM-32` / #65, `RM-35` / #67)
+  rather than expanding Phase 0 PR scope—while still fixing real functional
+  regressions introduced by the PR itself.
+
 ## Parallel work
 
 - Assign independent units with clear file ownership, boundaries, dependencies,

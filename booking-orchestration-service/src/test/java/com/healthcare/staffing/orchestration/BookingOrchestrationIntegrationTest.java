@@ -145,4 +145,73 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.error").value("Carer assignment failed and rollback failed. Manual intervention required."));
     }
+
+    @Test
+    void assignCarer_OpenForwardCircuitBreaker_DoesNotBlockPulloutCompensation() throws Exception {
+        // Trigger 3 failed forward bookings + 2 successful bookings to reach minimumNumberOfCalls=5
+        // with 60% failure rate (> 50% threshold), opening the forward 'booking-service' breaker right
+        // after the second success; when Phase 2 then fails, pullout compensation must still execute.
+        for (int i = 0; i < 3; i++) {
+            UUID failedBookingId = UUID.randomUUID();
+            UUID carerId = UUID.randomUUID();
+            wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + failedBookingId + "/book"))
+                    .willReturn(serverError().withBody("Already booked")));
+            mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "bookingId": "%s",
+                                      "carerId": "%s",
+                                      "bookedBy": "synthetic-admin",
+                                      "startTime": "2027-01-15T08:00:00",
+                                      "endTime": "2027-01-15T16:00:00"
+                                    }
+                                    """.formatted(failedBookingId, carerId)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        UUID okBookingId = UUID.randomUUID();
+        UUID okCarerId = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + okBookingId + "/book"))
+                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + okCarerId + "/availability/block"))
+                .willReturn(noContent()));
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin",
+                                  "startTime": "2027-01-15T08:00:00",
+                                  "endTime": "2027-01-15T16:00:00"
+                                }
+                                """.formatted(okBookingId, okCarerId)))
+                .andExpect(status().isOk());
+
+        UUID compensatedBookingId = UUID.randomUUID();
+        UUID compensatedCarerId = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/book"))
+                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + compensatedCarerId + "/availability/block"))
+                .willReturn(serverError().withBody("Overlapping block")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout"))
+                .willReturn(noContent()));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin",
+                                  "startTime": "2027-01-15T08:00:00",
+                                  "endTime": "2027-01-15T16:00:00"
+                                }
+                                """.formatted(compensatedBookingId, compensatedCarerId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("Overlapping block")));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout")));
+    }
 }

@@ -34,10 +34,10 @@ jobs:
       - name: Build and run tests on Java 25
         run: ./gradlew build --no-daemon --max-workers=2
 
-      - name: Run Compose security policy and stack checker self-tests
+      - name: Run stack security checker self-tests
         run: python3 -m unittest scripts/test_check_stack_security.py
 
-      - name: Verify wrapper checksums, Compose security policy, localhost bindings, and OSV advisories
+      - name: Verify wrapper checksums, pinned Compose images, localhost bindings, and OSV advisories
         run: python3 scripts/check-stack-security.py --osv
 
       - name: Extract unique pinned Compose images
@@ -51,7 +51,11 @@ jobs:
           PY
 
   compose-image-vulnerability-review:
-    name: Compose Image Vulnerability Gate
+    # Runs only on weekly schedule or manual dispatch during Phase 0 so upstream third-party
+    # dev-image CVEs provide visibility without slowing or breaking feature pull requests.
+    # Blocking production container image gates belong in Phase 1 / Phase 9 (RM-32, RM-35).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Weekly Compose Image Vulnerability Report (Advisory — Phase 0)
     needs: build-and-stack-security
     runs-on: ubuntu-latest
     strategy:
@@ -59,17 +63,12 @@ jobs:
       matrix:
         image: ${{ fromJson(needs.build-and-stack-security.outputs.compose-images) }}
     steps:
-      - name: Checkout repository for expiring .trivyignore.yaml baseline
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Scan pinned Compose image with Trivy (blocking on any new HIGH/CRITICAL CVE)
+      - name: Scan pinned Compose image with Trivy (advisory report)
+        continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ matrix.image }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          trivyignores: .trivyignore.yaml
-          exit-code: '1'
+          exit-code: '0'
