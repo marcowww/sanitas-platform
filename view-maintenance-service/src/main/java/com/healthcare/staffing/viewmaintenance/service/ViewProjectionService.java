@@ -1,18 +1,18 @@
 package com.healthcare.staffing.viewmaintenance.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 @Service
 public class ViewProjectionService {
@@ -27,7 +27,7 @@ public class ViewProjectionService {
     private static final String BOOKING_DATA_PREFIX = "BookingData:";
     
     // TTL for projections (24 hours)
-    private static final long PROJECTION_TTL_HOURS = 24;
+    private static final Duration PROJECTION_TTL = Duration.ofHours(24);
 
     @Autowired
     public ViewProjectionService(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper) {
@@ -42,8 +42,8 @@ public class ViewProjectionService {
         String key = AVAILABLE_SHIFTS_PREFIX + carerId.toString();
         try {
             String jsonValue = objectMapper.writeValueAsString(eligibleShifts);
-            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL_HOURS, TimeUnit.HOURS);
-        } catch (JsonProcessingException e) {
+            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize eligible shifts for carer: " + carerId, e);
         }
     }
@@ -55,8 +55,8 @@ public class ViewProjectionService {
         String key = ELIGIBLE_CARERS_PREFIX + bookingId.toString();
         try {
             String jsonValue = objectMapper.writeValueAsString(eligibleCarers);
-            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL_HOURS, TimeUnit.HOURS);
-        } catch (JsonProcessingException e) {
+            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize eligible carers for shift: " + bookingId, e);
         }
     }
@@ -74,7 +74,7 @@ public class ViewProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleShiftDto>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize available shifts for carer: " + carerId, e);
         }
     }
@@ -92,7 +92,7 @@ public class ViewProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleCarerDto>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize eligible carers for shift: " + bookingId, e);
         }
     }
@@ -104,8 +104,8 @@ public class ViewProjectionService {
         String key = CARER_DATA_PREFIX + carerId.toString();
         try {
             String jsonValue = objectMapper.writeValueAsString(carerData);
-            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL_HOURS, TimeUnit.HOURS);
-        } catch (JsonProcessingException e) {
+            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize carer data: " + carerId, e);
         }
     }
@@ -123,7 +123,7 @@ public class ViewProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, EligibilityRulesEngine.CarerProjection.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize carer data: " + carerId, e);
         }
     }
@@ -135,8 +135,8 @@ public class ViewProjectionService {
         String key = BOOKING_DATA_PREFIX + bookingId.toString();
         try {
             String jsonValue = objectMapper.writeValueAsString(bookingData);
-            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL_HOURS, TimeUnit.HOURS);
-        } catch (JsonProcessingException e) {
+            redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize booking data: " + bookingId, e);
         }
     }
@@ -154,7 +154,7 @@ public class ViewProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, EligibilityRulesEngine.BookingProjection.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize booking data: " + bookingId, e);
         }
     }

@@ -1,8 +1,8 @@
 package com.healthcare.staffing.readapi.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +41,7 @@ public class ReadProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleShiftDto>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize eligible shifts for carer: " + carerId, e);
         }
     }
@@ -59,7 +59,7 @@ public class ReadProjectionService {
         
         try {
             return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleCarerDto>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize eligible carers for shift: " + shiftId, e);
         }
     }

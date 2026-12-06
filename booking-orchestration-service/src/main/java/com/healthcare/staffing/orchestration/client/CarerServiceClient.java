@@ -3,6 +3,7 @@ package com.healthcare.staffing.orchestration.client;
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BlockAvailabilityRequest;
 import com.healthcare.staffing.orchestration.dto.UnblockAvailabilityRequest;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
@@ -90,14 +91,14 @@ public class CarerServiceClient {
         }
     }
     
-    // Fallback methods
+    // Fallback methods (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime, 
-                                         LocalDateTime endTime, String blockedBy, Exception ex) {
+                                         LocalDateTime endTime, String blockedBy, CallNotPermittedException ex) {
         logger.error("Carer service circuit breaker activated for carer {}: {}", carerId, ex.getMessage());
         throw new CarerServiceException("Carer service is currently unavailable", ex);
     }
     
-    public void unblockAvailabilityFallback(UUID carerId, UUID bookingId, String unblockedBy, Exception ex) {
+    public void unblockAvailabilityFallback(UUID carerId, UUID bookingId, String unblockedBy, CallNotPermittedException ex) {
         logger.error("Carer service circuit breaker activated for carer {}: {}", carerId, ex.getMessage());
         throw new CarerServiceException("Carer service is currently unavailable", ex);
     }

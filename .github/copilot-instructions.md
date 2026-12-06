@@ -23,11 +23,11 @@ This is a multi-module Java healthcare staffing platform with separate read and 
 - `booking-orchestration-service/`: Coordinates booking and carer operations over HTTP
 
 ## Key Technologies
-- Java 17+, Spring Boot 3.2, Gradle
-- Apache Kafka for event streaming
-- Redis for read projections
-- PostgreSQL for write-side persistence
-- Docker Compose for local development
+- Java 25 LTS, Spring Boot 4.1.3 (Jackson 3, Spring Kafka 4, Hibernate 7), Gradle 9.9.3
+- Apache Kafka 4 (KRaft mode) for event streaming
+- Redis 8 for read projections
+- PostgreSQL 17 for write-side persistence
+- Docker Compose (localhost-only, pinned immutable digests) for local development
 
 ## Code Guidelines
 These are goals for changes, not guarantees about all existing code.
@@ -46,7 +46,7 @@ These are goals for changes, not guarantees about all existing code.
 
 ## Development Workflow
 1. Inspect the target environment before starting infrastructure; the Compose configuration uses fixed container names and ports.
-2. Check build prerequisites. Use the repository's Gradle wrapper and Java 17.
+2. Check build prerequisites. Use the repository's Gradle wrapper (Gradle 9.9.3) and Java 25 LTS.
 3. Use synthetic data and isolated resources for local scenarios.
 4. Run relevant tests where possible and report exact results and limitations.
 
