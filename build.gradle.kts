@@ -6,7 +6,7 @@ plugins {
     id("io.spring.dependency-management") version "1.1.7" apply false
 }
 
-val springBootVersion = "4.1.3"
+val springBootVersion = "4.2.0"
 
 allprojects {
     group = "com.healthcare.staffing"
