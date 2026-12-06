@@ -16,6 +16,17 @@ HTTP response or a mocked publish call alone.
 - Use contract and integration tests when behavior depends on service
   boundaries, database transactions, Kafka, Redis or HTTP. Verify authoritative
   state and observable projections separately.
+- Minimum test expectations by change type:
+  - **Write services (`booking-service`, `carer-service`):** domain unit tests,
+    `@DataJpaTest` persistence/query tests, and `@WebMvcTest` API tests.
+  - **Events and projections (`shared`, `view-maintenance-service`,
+    `read-api-service`):** Jackson 3 / Spring Kafka 4 serializer round-trip,
+    event-handler/projection tests, and Spring Boot context wiring tests.
+  - **Orchestration (`booking-orchestration-service`):** WireMock integration
+    tests covering the happy path, Phase 2 failure with compensation, and
+    failed-compensation error surfacing.
+  - **Security, build or CI gates:** negative-fixture tests proving unsafe
+    inputs fail closed.
 - For event changes, test applicable duplicate deliveries, version gaps,
   retry/acknowledgement boundaries and recovery. For orchestration, test
   relevant partial failures, retries and failed compensation. Do not promise
@@ -24,13 +35,44 @@ HTTP response or a mocked publish call alone.
   isolated resources per test, including topics and consumer groups. Bound
   asynchronous polling; do not rely on fixed sleeps for correctness.
 
+## Sanitas and Spring Boot 4 test pitfalls
+
+- **Empty projection ≠ proven exclusion (`RM-23`):** `ReadProjectionService`
+  returns `[]` both when a carer is ineligible and when the Redis projection
+  key is missing. Never prove exclusion from an empty list alone; require
+  positive control evidence (e.g., matching a control shift) that the entity's
+  event was actually projected.
+- **`@DataJpaTest` datasource and L1 cache traps:** Add
+  `@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)`
+  when using H2 `MODE=PostgreSQL`, otherwise Spring replaces the URL with plain
+  H2. Call `TestEntityManager.clear()` after `saveAndFlush()` so `findById()`
+  executes a real SQL `SELECT` instead of returning the Hibernate L1 cache.
+- **Shared Spring test context hygiene:** Reset `CircuitBreakerRegistry` in
+  `@BeforeEach` for orchestration tests, and pin `spring.data.redis.host` /
+  `spring.data.redis.port` via `@TestPropertySource` when asserting defaults so
+  ambient env vars (`REDIS_HOST`, `REDIS_PORT`) do not break tests.
+- **Spring Boot 4 / Java 25 test APIs:** `@WebMvcTest` lives in
+  `org.springframework.boot.webmvc.test.autoconfigure`; use `@MockitoBean`
+  (not removed `@MockBean`); use WireMock 3's `WireMockExtension` +
+  `@DynamicPropertySource` (not removed `@AutoConfigureWireMock`); use
+  `tools.jackson.databind.json.JsonMapper` for Jackson 3 tests.
+- **Fail-closed verification scripts:** Treat HTTP status `0`, connection
+  errors, and timeouts as unconfirmed failures (never as rejections), and use
+  explicit `if ...: return 1` checks rather than Python `assert`.
+
 ## Running and reporting
 
-Check the actual environment and build prerequisites before choosing a command;
-do not report an unrun command as passing. Use the repository's Gradle wrapper
-for a focused module test, for example `./gradlew :booking-service:test`,
-choosing the affected module instead. Run broader checks when shared contracts
-or integration behavior require them.
+Check the actual environment and build prerequisites (Java 25 LTS and Gradle
+9.9.3 wrapper) before choosing a command; do not report an unrun command as
+passing. Common validation commands:
+
+- Focused module tests: `./gradlew :booking-service:test --no-daemon`
+- Full build and all module tests: `./gradlew build --no-daemon --max-workers=2`
+- Stack security & Compose policy checks:
+  `python3 -m unittest scripts/test_check_stack_security.py` and
+  `python3 scripts/check-stack-security.py --osv`
+- Repeatable Phase 0 live synthetic E2E (against running localhost services):
+  `python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30`
 
 For failures, record the revision, environment, minimal synthetic steps,
 expected and actual outcomes, relevant redacted errors, and the exact command
