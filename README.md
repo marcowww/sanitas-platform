@@ -291,23 +291,26 @@ The prototype evaluates these matching inputs:
 4. **Visa Status**: Placeholder facility restrictions are applied
 5. **Availability**: Booking events attempt to remove overlapping shifts from projections, but availability is not consistently applied in every recalculation
 
-These are illustrative rules, not an exhaustive or fixed eligibility policy. Additional requirements need an explicit data model, rule implementation and projection updates.
+These are illustrative rules, not an exhaustive or fixed eligibility policy. Additional requirements need an explicit data model, rule implementation and projection updates. See [docs/PHASE0_RUNBOOK.md](docs/PHASE0_RUNBOOK.md) for the exact Phase 0 mock rules, concurrency/recovery limitations, and end-to-end verification walkthrough.
 
 ## 🧪 Testing
 
 ```bash
 # Run all Gradle unit and integration tests
-./gradlew build
+./gradlew clean build --no-daemon --max-workers=2
 
 # Run specific module tests
 ./gradlew :booking-service:test
 
 # Verify wrapper checksums, pinned Compose images/ports, and OSV dependency advisories
+python3 -m unittest scripts/test_check_stack_security.py
 python3 scripts/check-stack-security.py --osv
 
 # Run repeatable Phase 0 synthetic end-to-end check against running local services
-python3 scripts/verify-phase0-e2e.py
+python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30
 ```
+
+For full Phase 0 setup, local network-isolation checks, safe teardown, and documented prototype limitations, see [docs/PHASE0_RUNBOOK.md](docs/PHASE0_RUNBOOK.md).
 
 Gradle writes test reports under each module's `build/reports/tests/test/`.
 On macOS network shares, Gradle file locking or Spring Boot's class scanning
