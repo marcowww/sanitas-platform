@@ -42,11 +42,14 @@ HTTP response or a mocked publish call alone.
   key is missing. Never prove exclusion from an empty list alone; require
   positive control evidence (e.g., matching a control shift) that the entity's
   event was actually projected.
-- **`@DataJpaTest` datasource and L1 cache traps:** Add
+- **`@DataJpaTest` datasource, Flyway, and L1 cache traps:** Add
   `@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)`
-  when using H2 `MODE=PostgreSQL`, otherwise Spring replaces the URL with plain
-  H2. Call `TestEntityManager.clear()` after `saveAndFlush()` so `findById()`
-  executes a real SQL `SELECT` instead of returning the Hibernate L1 cache.
+  and `@ImportAutoConfiguration(FlywayAutoConfiguration.class)` with
+  `spring.flyway.enabled=true` and `spring.jpa.hibernate.ddl-auto=validate`
+  when using H2 `MODE=PostgreSQL` so tests run against the real Flyway SQL
+  migrations rather than `create-drop` or plain H2. Call
+  `TestEntityManager.clear()` after `saveAndFlush()` so `findById()` executes a
+  real SQL `SELECT` instead of returning the Hibernate L1 cache.
 - **Shared Spring test context hygiene:** Reset `CircuitBreakerRegistry` in
   `@BeforeEach` for orchestration tests, and pin `spring.data.redis.host` /
   `spring.data.redis.port` via `@TestPropertySource` when asserting defaults so
