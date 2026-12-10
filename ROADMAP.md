@@ -64,30 +64,33 @@ agency marketplace are deferred, not prerequisites for provider-led staffing.
 
 | Phase | Goal and representative work | Exit criteria |
 |---|---|---|
-| 0: Local synthetic slice | One provider publishes a single shift; a professional is matched, invited and accepts (PF-07, PF-10 – PF-14). Use a minimal interface or existing API tooling; add a small product interface (PF-45) as useful. Keep today's booking/shift terminology until migration is justified. | A repeatable synthetic scenario exercises the real services end to end, including an ineligible or failed path. Errors and unknown outcomes are visible; known concurrency and recovery limits are documented. No real staffing use. |
-| 1: Pilot readiness gate | Make the chosen workflow safe enough for a controlled real-user pilot: authentication, scoped authorization, privacy, validation, audit, secure deployment, assignment correctness and recovery (PF-33 – PF-35; RM-01 – RM-21, RM-23 – RM-27 and relevant operational work). Replace mock eligibility decisions needed by the pilot. | The gate below is met and evidenced for the exposed workflow before real data or external access. Remaining work outside the pilot is explicitly disabled or documented. |
-| 2: Usable provider and professional flow | Deliver a small usable interface (PF-45) and the pilot's single-shift invitations, feed, rates and worked hours (selected parts of PF-07, PF-10 – PF-15, PF-19 and PF-29). Add facility and booking/shift structure and migration (PF-01 – PF-06) when required, not as a prerequisite to the synthetic slice. | An authorised provider and professional can complete the agreed pilot workflow, see its status and resolve errors; tested eligibility and operational policies are appropriate to that pilot. |
-| 3: More ways to fill shifts | Add applications (PF-46) and direct claims (PF-36), then booking-level invitations and partial acceptance where useful (PF-16 – PF-18). | Applications require a provider decision; claims and invitation accepts assign only after authoritative checks. Concurrent attempts cannot produce conflicting assignments. |
-| 4: Organisation boundaries | Support independently operated and shared instances with organisation isolation (PF-47); deepen eligibility and UK-specific rules (PF-20 – PF-25, PF-51) as needed. | Access is tested across organisations, including direct service paths and projections; rules state their jurisdiction and limitations. |
-| 5: Shared directory and verification | Add jointly controlled professional listings (PF-48), verification records and hybrid trust policy (PF-49, PF-52). | Sharing choices, provenance, expiry, withdrawal and trust decisions are defined and tested within an instance; providers can assess evidence against their own requirements. |
-| 6: Connected instances | Connect independent instances by opt-in (PF-50), after identity, trust, privacy and operational responsibilities are agreed. | Cross-instance access, update and withdrawal behaviour, failures and recovery are tested; a standalone instance remains usable without the network. |
-| Later | Notifications, richer operations, booking-level capabilities and other deferred items as demand and capacity justify. | No dates or implementation commitments. |
+| 0: Local synthetic end-to-end slice | Prove the existing 5-service CQRS and orchestration model locally with synthetic data: green reproducible Gradle build, verified local network isolation, create a synthetic carer and shift, observe eligible and ineligible projections, and assign through the orchestrator. No invitations or new domain aggregates yet. | `./gradlew build` is green, and a repeatable synthetic scenario exercises the existing services end to end, including an ineligible or failed path. Errors and unknown outcomes are visible; known concurrency and recovery limits are documented. No real staffing use. |
+| 1: Pilot readiness and safety gate | Make the chosen workflow safe enough for a controlled real-user pilot: authentication, scoped authorization, privacy, validation, audit, secure deployment, assignment correctness and recovery (PF-33 – PF-35; RM-01 – RM-21, RM-23 – RM-28, RM-30, RM-33). Replace mock eligibility decisions needed by the pilot and record service-boundary decisions (ADR) before Phase 2. | The gate below is met and evidenced for the exposed workflow before real data or external access. Remaining work outside the pilot is explicitly disabled or documented. |
+| 2: Usable provider and professional flow | Deliver a small usable interface (PF-45) and the pilot's single-shift invitations (PF-11 – PF-15, PF-19) and worked hours (PF-29) on today's single-shift `Booking` model (using its existing `hourlyRate` and basic lookup). | An authorised provider and professional can complete the agreed single-shift pilot workflow, see its status and resolve errors; tested eligibility and operational policies are appropriate to that pilot. |
+| 3: Facilities, grouped bookings and shift feeds | Introduce the Facility entity (PF-01), grouped Booking/Shift split and richer shift attributes (PF-02 – PF-04), controlled vocabularies (PF-05), API/event versioning and migration (PF-06), scalable Redis access patterns (RM-22), and extended advisory feeds and assigned shift views (PF-07 – PF-10). | Facilities, grouped bookings and scalable paginated feeds operate end to end with versioned contracts and tested migrations; advisory reads never act as write authority. |
+| 4: Applications, direct claims and booking-level invitations | Add shift applications (PF-46), permitted direct claims (PF-36), booking-level invitations with per-shift partial acceptance (PF-16 – PF-17) and invitation projections/status views (PF-18). | Applications require a provider decision; claims and invitation accepts assign only after authoritative checks. Concurrent attempts cannot produce conflicting assignments. |
+| 5: Organisation boundaries and UK eligibility depth | Support independently operated and shared instances with organisation isolation (PF-47); deepen jurisdiction-aware eligibility starting with reviewed UK requirements, compliance evidence, facility rules, availability, rest limits and real distance (PF-20 – PF-25, PF-51). | Access is tested across organisations, including direct service paths and projections; rules state their jurisdiction, authority and limitations. |
+| 6: Shared directory and verification | Add jointly controlled professional listings (PF-48), shared verification records and hybrid trust governance (PF-49, PF-52). | Sharing choices, provenance, expiry, withdrawal and trust decisions are defined and tested within an instance; providers can assess evidence against their own requirements. |
+| 7: Connected instances | Connect independent instances by opt-in (PF-50), after identity, trust, privacy and operational responsibilities are agreed. | Cross-instance access, update and withdrawal behaviour, failures and recovery are tested; a standalone instance remains usable without the network. |
+| 8: Notifications and operational insights | Publish stable outbound notification events for a future consumer (PF-26); add no-show and late cancellation handling (PF-30), operational views and metrics (PF-31 – PF-32), and production metrics, probes, graceful shutdown and lag/DLQ monitoring (RM-29, RM-31). | Outbound notification contracts, operational visibility and service health/lag monitoring are tested and documented. |
+| 9: Deployment, testing and codebase hardening | Deliver Dockerfiles, CI/CD and deployment manifests (RM-32), dependency hygiene (RM-35), codebase and JPA maintainability improvements (RM-36 – RM-39), expanded test coverage and quality gates (RM-40), repository hygiene (RM-41), and a microservice onboarding/extraction blueprint. | Reproducible containerised builds, automated quality gates, maintainable service conventions and a documented service-addition blueprint are in place. |
 
 **First slice, in small steps:**
 
-1. Make a fresh local setup reproducible and verify network isolation
-   (RM-34, RM-16). Use isolated synthetic data and do not reset shared
-   infrastructure.
-2. Create one synthetic professional and one shift through the existing write
-   services; observe the eligible-shift and eligible-carer reads. Show missing,
-   pending or failed results where detectable; do not claim freshness unless
-   it can be verified.
-3. Add the smallest single-shift invitation and accept path using the current
-   model. Exercise it through the real services; show errors or an unknown
-   outcome rather than reporting a success that cannot be confirmed.
+1. Make a fresh local build green and reproducible and verify local network
+   isolation (RM-34, RM-16, including fixing the baseline test compile error).
+   Use isolated synthetic data and do not reset shared infrastructure.
+2. Create synthetic professionals (eligible and ineligible) and a shift through
+   the existing write services; observe the eligible-shift and eligible-carer
+   reads. Show missing, pending or failed results where detectable; do not
+   claim freshness unless it can be verified.
+3. Assign the eligible professional through `booking-orchestration-service`
+   using the current single-shift `Booking` model; observe the write-side
+   outcome and resulting projection updates. Show errors or an unknown outcome
+   rather than reporting a success that cannot be confirmed.
 4. Provide a repeatable end-to-end check for one successful path and at least
    one ineligible or failed path. Document the mock rules, concurrency and
-   recovery limitations. Defer the full feed, grouped bookings and
+   recovery limitations. Defer invitations, the full feed, grouped bookings and
    cross-instance features.
 
 **Local-only boundary.** Phase 0 uses synthetic records only. Bind all
@@ -139,19 +142,30 @@ specification, not a production interface or proof of pilot readiness.
 | PF-09 | TODO | My shifts | `GET /carers/{id}/shifts?status=BOOKED` lists the carer's assigned upcoming shifts. | Carer | PF-02 |
 | PF-10 | PARTIAL | Eligible carers per shift | `GET /shifts/{id}/eligible-carers`, evolved from the existing read endpoint: paginated, filtered, versioned. The advisory list aims to show eligible carers but can be stale; commands must revalidate. The local slice can use the basic existing lookup. | Facility manager | Full list: PF-02, RM-22, RM-23 |
 
-### C. Invitations
+### C. Invitations (advanced targeted outreach)
+
+Invitations are a future workflow built on top of core shift matching,
+availability and notifications: when a care home books a shift and a preferred
+carer does not appear in the default matching list (for example, because they
+marked themselves unavailable that day or fall outside a soft preference), the
+care home can invite that specific carer directly instead of going to another
+agency or calling for a manual phone override. The carer receives a notification
+(typically on their phone), reviews the shift, and decides whether to accept.
 
 | ID | Status | Feature | Description | Persona | Depends on |
 |---|---|---|---|---|---|
-| PF-11 | TODO | Invitations | Define an owning boundary for `Invitation` and `InvitationItem` (one item per shift); a separate service is not assumed. Item states: `PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`. The local slice can begin with a single-shift subset. | Facility manager, carer | Pilot: RM-01, RM-09 |
-| PF-12 | TODO | Invite a carer to a shift | `POST /shifts/{id}/invitations` with `{carerId, message, expiresAt}`. Validates eligibility on the write side as well as in the candidate list. | Facility manager | PF-11; candidate lookup: PF-10 |
-| PF-13 | TODO | Carer invitation inbox | `GET /carers/{id}/invitations?status=` and `GET /carers/{id}/invitations/{invId}` with items and shift details. The local slice may read its minimal invitation state without the full projection. | Carer | PF-11; full projected inbox: PF-18 |
-| PF-14 | TODO | Respond to invitation | `POST /carers/{id}/invitations/{invId}/responses` with per-item `ACCEPT` or `DECLINE` and an optional reason. Accept revalidates and assigns through a safe assignment path. Per-item results; proposed `409` reason codes: `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`. | Carer | PF-11; pilot: RM-09 – RM-13 |
+| PF-11 | TODO | Invitations | Define an owning boundary for `Invitation` and `InvitationItem` (one item per shift); a separate service is not assumed. Item states: `PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`. | Facility manager, carer | RM-01, RM-09, ADR #78 |
+| PF-12 | TODO | Invite a carer to a shift | `POST /shifts/{id}/invitations` with `{carerId, message, expiresAt}`. Validates hard compliance and shift state on the write side while supporting targeted invitations for preferred carers (see PF-53, Q-16). | Facility manager | PF-11; candidate lookup: PF-10 |
+| PF-13 | TODO | Carer invitation inbox | `GET /carers/{id}/invitations?status=` and `GET /carers/{id}/invitations/{invId}` with items and shift details. | Carer | PF-11; full projected inbox: PF-18 |
+| PF-14 | TODO | Respond to invitation | `POST /carers/{id}/invitations/{invId}/responses` with per-item `ACCEPT` or `DECLINE` and an optional reason. Accept revalidates and assigns through a safe assignment path. Per-item results; proposed `409` reason codes: `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`. | Carer | PF-11; RM-09 – RM-13 |
 | PF-15 | TODO | Withdraw, expiry and superseding | Facility can withdraw an invitation (whole or specific shifts). A scheduled job expires overdue items. When one carer accepts, other pending items on that shift become `SUPERSEDED`. | Facility manager | PF-14 |
 | PF-16 | TODO | Invite to a booking (group) | `POST /bookings/{id}/invitations` with `{carerId, shiftIds?, message, expiresAt}`. Omitting `shiftIds` means all shifts the carer is eligible for. Carer accepts or declines each shift separately. | Facility manager, carer | PF-12, PF-14 |
 | PF-17 | TODO | Booking-level eligible carers | `GET /bookings/{id}/eligible-carers` shows each carer with how many of the booking's shifts they can cover. | Facility manager | PF-10, PF-02 |
 | PF-18 | TODO | Invitation projections and status views | `PendingInvitationsPerCarer`, `InvitationsPerBooking` and per-shift views; `GET /bookings/{id}/invitations` and `GET /shifts/{id}/invitations`. | Facility manager, carer | PF-11, RM-22 |
 | PF-19 | TODO | Idempotency on commands | `Idempotency-Key` header on invite, respond and withdraw; applications and claims also need safe retries. | All | RM-13; event processing also needs RM-05 |
+| PF-53 | TODO | Targeted invite for unavailable or non-matching preferred carers | Allow a care home to invite a specific preferred carer who is absent from the default matching list (e.g. marked unavailable that day or outside soft preferences), replacing manual agency overrides while enforcing hard legal/clinical compliance and non-overlapping booked shifts (Q-16). | Facility manager, carer | PF-11, PF-12, PF-23, Q-16 |
+| PF-54 | TODO | Preferred carer lookup with exclusion reasons and review context | Let care homes find familiar/preferred carers outside the default available list with clear soft-exclusion reasons (e.g. declared unavailable, distance preference), and display full shift and override context when the carer reviews the invitation. | Facility manager, carer | PF-10, PF-13, PF-23, PF-53 |
+| PF-55 | TODO | Mobile/push invitation alerts for carers | Deliver timely push/SMS/email alerts to an invited carer's phone (consuming PF-26 events) so carers who are off-app or marked unavailable can review and accept shifts without manual phone chasing. | Carer | PF-11, PF-26, PF-27 |
 
 ### D. Eligibility depth
 
@@ -242,7 +256,7 @@ concept or renaming existing contracts.
 
 ### 4.2 Rules
 
-1. **Only eligible carers can be invited.** The facility can choose from an advisory eligible-carer list, and the invite command rechecks on the authoritative side because the read model is eventually consistent.
+1. **Invitations enforce hard compliance while allowing targeted soft-override outreach.** A facility may invite from the advisory matching list or target a preferred carer who is absent due to a soft factor such as declared unavailability or distance preference (PF-53, Q-16). Hard legal/clinical compliance and non-overlapping booked shifts are still checked authoritatively on the write side.
 2. **Assignments revalidate.** Invitation acceptance, application acceptance and claims check current eligibility, availability and shift state on the authoritative side. They must prevent conflicting assignments and recover from incomplete cross-service work; the current orchestrator does not yet guarantee this.
 3. **One assignment wins.** Several invitations may be pending on one shift. Once a carer is assigned, other pending invitations become `SUPERSEDED`. Interactions with applications, claims, holds and overlapping shifts need explicit policies (Q-10).
 4. **Idempotency.** Invite, respond, withdraw, apply and claim require safe retry semantics; the proposed command API uses an `Idempotency-Key`.
@@ -438,3 +452,4 @@ Quick wins: RM-02, RM-03, RM-07.
 | Q-13 | OPEN | How do instances establish identity, discover peers, exchange only authorised data, and handle updates, revocation and disconnection? | Opt-in connection; mechanism unset |
 | Q-14 | OPEN | What is the smallest UK pilot's supported eligibility policy, and who reviews the legal and professional requirements and exceptions? | UK first; no production rule set assumed |
 | Q-15 | OPEN | Which product interface and accessibility requirements are essential for the first pilot? | A small usable web interface; scope unset |
+| Q-16 | OPEN | Which non-match reasons may a targeted preferred-carer invitation override (e.g. declared unavailability, distance preference) versus non-overridable hard blockers (e.g. right to work, mandatory clinical qualification, overlapping booked shift)? | Soft preferences/unavailability invitable; hard compliance and booked overlaps never bypassed |
