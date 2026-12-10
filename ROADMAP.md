@@ -154,7 +154,7 @@ agency or calling for a manual phone override. The carer receives a notification
 
 | ID | Status | Feature | Description | Persona | Depends on |
 |---|---|---|---|---|---|
-| PF-11 | TODO | Invitations | Define an owning boundary for `Invitation` and `InvitationItem` (one item per shift); a separate service is not assumed. Item states: `PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`. | Facility manager, carer | RM-01, RM-09, ADR #78 |
+| PF-11 | TODO | Invitations | Dedicated `invitation-service` (`invitation_db`, Phase 2; decided in [ADR-0001](docs/adr/0001-service-boundaries-and-auth.md)) owning `Invitation` and `InvitationItem` (one item per shift). Item states: `PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`. | Facility manager, carer | RM-01, RM-09, ADR #78 (done) |
 | PF-12 | TODO | Invite a carer to a shift | `POST /shifts/{id}/invitations` with `{carerId, message, expiresAt}`. Validates hard compliance and shift state on the write side while supporting targeted invitations for preferred carers (see PF-53, Q-16). | Facility manager | PF-11; candidate lookup: PF-10 |
 | PF-13 | TODO | Carer invitation inbox | `GET /carers/{id}/invitations?status=` and `GET /carers/{id}/invitations/{invId}` with items and shift details. | Carer | PF-11; full projected inbox: PF-18 |
 | PF-14 | TODO | Respond to invitation | `POST /carers/{id}/invitations/{invId}/responses` with per-item `ACCEPT` or `DECLINE` and an optional reason. Accept revalidates and assigns through a safe assignment path. Per-item results; proposed `409` reason codes: `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`. | Carer | PF-11; RM-09 – RM-13 |
@@ -297,10 +297,12 @@ once their open questions are resolved.
 - **New events:** `InvitationCreated`, `InvitationItemAccepted`, `InvitationItemDeclined`, `InvitationItemExpired`, `InvitationItemWithdrawn`, `InvitationItemSuperseded`.
 - **Renamed events:** `BookingBooked`, `BookingPullout` and related events become `Shift*`; `BookingCreated` splits into `BookingCreated` and `ShiftCreated`. This breaks the current contract and requires versioning (PF-06, RM-21).
 - **Projections:** `AvailableShiftsPerCarer` (gains an `invited` flag), `PendingInvitationsPerCarer`, `InvitationsPerBooking`, and an `EligibleCarersPerBooking` aggregate.
-- **Ownership:** an invitation boundary owns its state. Whether it warrants a
-  separate service is undecided. Assignment needs a safe cross-service path;
-  the current orchestrator's best-effort compensation is not sufficient for
-  the pilot gate.
+- **Ownership:** `invitation-service` (Phase 2, isolated `invitation_db`; see
+  [ADR-0001](docs/adr/0001-service-boundaries-and-auth.md)) owns invitation state,
+  delegates assignment on `ACCEPT` to `booking-orchestration-service`, and
+  consumes `BookingBooked`/`ShiftBooked` events to supersede competing items.
+  Assignment needs a safe cross-service path; the current orchestrator's
+  best-effort compensation is not sufficient for the pilot gate.
 
 ## 5. Feature-to-foundation dependencies
 
@@ -435,6 +437,8 @@ Quick wins: RM-02, RM-03, RM-07.
 | D-12 | Organisations administer professional profiles with professional involvement in listing and sharing controls; a shared directory is in scope. Exact approval and withdrawal rules remain open. | PF-48 |
 | D-13 | Trusted organisations record and share verifications. A network baseline and provider-specific choices form a hybrid trust model; Sanitas itself is not the verifier. | PF-49, PF-52 |
 | D-14 | Build a local synthetic end-to-end slice first; authentication, authorisation, secure deployment and assignment reliability are gates before real-user or externally reachable use. | section 2 |
+| D-15 | Use a **phased multi-service architecture** with strict database-per-service isolation and just-in-time module creation ([ADR-0001](docs/adr/0001-service-boundaries-and-auth.md)): harden the existing 5 services in Phase 1 (`orchestration_db` added for `#9`), then introduce `invitation-service` (Phase 2), `organisation-service` owning `Organisation` + `Facility` (Phase 3), `compliance-service` + `shared-eligibility` pure rule library (Phase 5), `directory-service` isolated from private `carer_db` (Phase 6–7), and `notification-service` async consumer (Phase 8). Obtain owner confirmation when adding each new Gradle module at phase start. | #78, PF-01, PF-11, PF-20, PF-27, PF-47, PF-48 |
+| D-16 | All HTTP services act as **vendor-neutral OIDC JWT Resource Servers** enforcing RBAC and resource scoping at owning boundaries, with **Dual-JWT service-to-service auth** (forwarded `User JWT` + cached OAuth2 `client_credentials` `M2M JWT`) blocking both direct-service bypass and confused-deputy escalation ([ADR-0001](docs/adr/0001-service-boundaries-and-auth.md)). PR CI stays container-free; local Phase 1 dev uses a `local`-only Spring Authorization Server, switching via `OIDC_ISSUER_URI` to **Keycloak** (or external OIDC) at the Phase 1 Pilot Gate / Phase 2 UI. | #78, RM-14 (#11), PF-33 (#25), PF-34 (#26) |
 
 ## Open questions
 

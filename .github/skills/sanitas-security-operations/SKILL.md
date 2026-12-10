@@ -5,7 +5,9 @@ description: Use when handling Sanitas personal data, credentials, logs, local t
 
 # Privacy and safe operations
 
-Read [AGENTS.md](../../../AGENTS.md). Treat carer and facility data, event
+Read [AGENTS.md](../../../AGENTS.md) and
+[ADR 0001: Service Boundaries & Auth](../../../docs/adr/0001-service-boundaries-and-auth.md).
+Treat carer and facility data, event
 payloads, credentials and logs as potentially sensitive. Inspect the actual
 target and authorization before any operation.
 
