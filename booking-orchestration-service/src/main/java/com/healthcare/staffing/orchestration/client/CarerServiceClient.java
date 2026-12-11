@@ -38,7 +38,7 @@ public class CarerServiceClient {
     @Retry(name = "carer-service")
     public void blockAvailability(UUID carerId, UUID bookingId, LocalDateTime startTime, 
                                  LocalDateTime endTime, String blockedBy) {
-        logger.info("Calling carer service to block availability for carer {} for booking {}", carerId, bookingId);
+        logger.info("Calling carer service to block availability");
         
         BlockAvailabilityRequest request = new BlockAvailabilityRequest(bookingId, startTime, endTime, blockedBy);
         
@@ -52,14 +52,13 @@ public class CarerServiceClient {
                 .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
                 .block();
                 
-            logger.info("Successfully blocked availability for carer {} for booking {}", carerId, bookingId);
+            logger.info("Successfully blocked availability");
         } catch (WebClientResponseException e) {
-            logger.error("Carer service returned error {} for carer {}: {}", 
-                e.getStatusCode(), carerId, e.getResponseBodyAsString());
-            throw new CarerServiceException("Failed to block carer availability: " + e.getResponseBodyAsString(), e);
+            logger.error("Carer service returned HTTP status {}", e.getStatusCode().value());
+            throw new CarerServiceException("Carer service rejected availability block", e);
         } catch (Exception e) {
-            logger.error("Error calling carer service for carer {}: {}", carerId, e.getMessage());
-            throw new CarerServiceException("Failed to block carer availability: " + e.getMessage(), e);
+            logger.error("Error calling carer service; exception type: {}", e.getClass().getSimpleName());
+            throw new CarerServiceException("Carer service request failed", e);
         }
     }
     
@@ -67,7 +66,7 @@ public class CarerServiceClient {
     // so prior availability failures cannot block releasing a carer's slot.
     @Retry(name = "carer-service")
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
-        logger.info("Calling carer service to unblock availability for carer {} for booking {}", carerId, bookingId);
+        logger.info("Calling carer service to unblock availability");
         
         UnblockAvailabilityRequest request = new UnblockAvailabilityRequest(bookingId, unblockedBy);
         
@@ -81,21 +80,20 @@ public class CarerServiceClient {
                 .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
                 .block();
                 
-            logger.info("Successfully unblocked availability for carer {} for booking {}", carerId, bookingId);
+            logger.info("Successfully unblocked availability");
         } catch (WebClientResponseException e) {
-            logger.error("Carer service returned error {} for carer {}: {}", 
-                e.getStatusCode(), carerId, e.getResponseBodyAsString());
-            throw new CarerServiceException("Failed to unblock carer availability: " + e.getResponseBodyAsString(), e);
+            logger.error("Carer service returned HTTP status {}", e.getStatusCode().value());
+            throw new CarerServiceException("Carer service rejected availability unblock", e);
         } catch (Exception e) {
-            logger.error("Error calling carer service for carer {}: {}", carerId, e.getMessage());
-            throw new CarerServiceException("Failed to unblock carer availability: " + e.getMessage(), e);
+            logger.error("Error calling carer service; exception type: {}", e.getClass().getSimpleName());
+            throw new CarerServiceException("Carer service request failed", e);
         }
     }
     
     // Fallback method (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime, 
                                          LocalDateTime endTime, String blockedBy, CallNotPermittedException ex) {
-        logger.error("Carer service circuit breaker activated for carer {}: {}", carerId, ex.getMessage());
+        logger.error("Carer service circuit breaker activated");
         throw new CarerServiceException("Carer service is currently unavailable", ex);
     }
     

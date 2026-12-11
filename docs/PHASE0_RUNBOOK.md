@@ -146,7 +146,7 @@ All items below remain intentionally deferred to **Phase 1 (Pilot Readiness & Sa
 
 ### Security & Privacy (`RM-14`–`RM-19`)
 - **No auth/authz (`RM-14`):** All HTTP endpoints are unauthenticated inside the Phase 0 `127.0.0.1` boundary; `bookedBy` / `cancelledBy` / `pulloutBy` are caller-supplied strings.
-- **Personal data in events, Redis, and logs (`RM-15`, `RM-30`):** Carer fields (email, phone, visa status) are replicated to Kafka/Redis and logged in event handlers. Use **synthetic records only** until Phase 1 privacy controls are implemented.
+- **Personal data in events and Redis (`RM-15`, `RM-30`):** Carer fields (email, phone, visa status) are replicated to Kafka/Redis. Application logs omit event payloads, personal fields and domain identifiers, but logs are not yet structured, correlated or traced. Use **synthetic records only** until Phase 1 privacy controls are implemented.
 
 ---
 

@@ -7,7 +7,10 @@ import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -16,9 +19,34 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.*;
 
+@ExtendWith(OutputCaptureExtension.class)
 class BookingEventHandlerTest {
+    @Test
+    void doesNotLogBookingEventData(CapturedOutput output) {
+        UUID bookingId = UUID.randomUUID();
+        var event = new com.healthcare.staffing.shared.events.booking.BookingCreated(
+                bookingId, UUID.randomUUID(), "SHIFT_PRIVATE_MARKER",
+                java.time.LocalDateTime.of(2026, 12, 10, 9, 0),
+                java.time.LocalDateTime.of(2026, 12, 10, 17, 0),
+                "GRADE_PRIVATE_MARKER", new BigDecimal("25"),
+                "LOCATION_PRIVATE_MARKER", "REQUIREMENTS_PRIVATE_MARKER",
+                List.of("QUALIFICATION_PRIVATE_MARKER"));
+        var service = mock(ViewProjectionService.class);
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+
+        assertFalse(output.getOut().contains(bookingId.toString()));
+        assertFalse(output.getOut().contains("SHIFT_PRIVATE_MARKER"));
+        assertFalse(output.getOut().contains("GRADE_PRIVATE_MARKER"));
+        assertFalse(output.getOut().contains("LOCATION_PRIVATE_MARKER"));
+        assertFalse(output.getOut().contains("REQUIREMENTS_PRIVATE_MARKER"));
+        assertFalse(output.getOut().contains("QUALIFICATION_PRIVATE_MARKER"));
+    }
+
     @Test
     void updatesRateInStoredBookingAndExistingEligibleShiftAfterJsonRoundTrip() throws Exception {
         UUID bookingId = UUID.randomUUID();

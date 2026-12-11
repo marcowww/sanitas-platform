@@ -36,7 +36,7 @@ public class BookingEventHandler {
     @KafkaListener(topics = "booking-events", groupId = "${spring.kafka.consumer.group-id}")
     public void handleBookingEvent(ConsumerRecord<String, Object> record) {
         Object event = record.value();
-        log.info("Received booking event: {} of type: {}", event, event.getClass().getSimpleName());
+        log.info("Received booking event of type: {}", event.getClass().getSimpleName());
         
         if (event instanceof BookingCreated) {
             handleBookingCreated((BookingCreated) event);
@@ -54,7 +54,7 @@ public class BookingEventHandler {
     }
 
     private void handleBookingCreated(BookingCreated event) {
-        log.info("Processing BookingCreated event for bookingId: {}", event.getBookingId());
+        log.info("Processing BookingCreated event");
         
         // Create booking projection data
         EligibilityRulesEngine.BookingProjection bookingProjection = 
@@ -73,11 +73,11 @@ public class BookingEventHandler {
         
         // Store booking data
         viewProjectionService.storeBookingData(event.getBookingId(), bookingProjection);
-        log.info("Stored booking data for bookingId: {}", event.getBookingId());
+        log.info("Stored booking projection");
         
         // Find all eligible carers for this new booking
         updateEligibilityProjectionsForNewBooking(event.getBookingId(), bookingProjection);
-        log.info("Updated eligibility projections for new booking: {}", event.getBookingId());
+        log.info("Updated eligibility projections for new booking");
     }
 
     private void handleBookingModified(BookingModified event) {
@@ -106,23 +106,16 @@ public class BookingEventHandler {
     }
 
     private void handleBookingBooked(BookingBooked event) {
-        log.info("=== PROCESSING BOOKING BOOKED EVENT ===");
-        log.info("Event received - BookingId: {}, CarerId: {}, Timestamp: {}", 
-                event.getBookingId(), event.getCarerId(), java.time.LocalDateTime.now());
+        log.info("Processing BookingBooked event");
         
         // Get the booking details to check time overlap
         EligibilityRulesEngine.BookingProjection bookedBooking = 
             viewProjectionService.getBookingData(event.getBookingId());
         
         if (bookedBooking == null) {
-            log.warn("Booking data not found for booked booking: {} - Event processing aborted", 
-                    event.getBookingId());
+            log.warn("Booking data not found for booked booking; event processing aborted");
             return;
         }
-        
-        log.info("Booking details - Shift: '{}', Grade: '{}', Location: '{}', Time: {} to {}", 
-                bookedBooking.getShift(), bookedBooking.getGrade(), bookedBooking.getLocation(),
-                bookedBooking.getStartTime(), bookedBooking.getEndTime());
         
         // Count eligible carers before processing
         List<EligibleCarerDto> originalEligibleCarers = 
@@ -134,19 +127,19 @@ public class BookingEventHandler {
             viewProjectionService.getAvailableShiftsForCarer(event.getCarerId());
         int carerOriginalShiftCount = carerOriginalShifts.size();
         
-        log.info("Before processing - Eligible carers for this booking: {}, Available shifts for assigned carer: {}", 
+        log.info("Processing booking projection with {} eligible carers and {} available shifts",
                 originalEligibleCount, carerOriginalShiftCount);
         
         // 1. Remove this booking from all carer availability lists except the assigned carer
-        log.info("Step 1: Removing booking from other carers' availability lists...");
+        log.info("Removing booking from other carer availability projections");
         removeBookingFromCarerProjectionsExcept(event.getBookingId(), event.getCarerId());
         
         // 2. Update the booking status to show it's no longer available
-        log.info("Step 2: Updating booking status to 'BOOKED'...");
+        log.info("Updating booking projection status");
         updateBookingStatusInProjections(event.getBookingId(), "BOOKED");
         
         // 3. CRITICAL: Remove the assigned carer from all OTHER bookings that overlap in time
-        log.info("Step 3: Resolving time conflicts for assigned carer...");
+        log.info("Resolving availability conflicts");
         int conflictingBookingsRemoved = removeCarerFromConflictingBookings(event.getCarerId(), bookedBooking);
         
         // Post-processing metrics
@@ -158,15 +151,8 @@ public class BookingEventHandler {
         int carersRemoved = originalEligibleCount - remainingEligibleCarers.size();
         int shiftsRemovedFromCarer = carerOriginalShiftCount - carerRemainingShifts.size();
         
-        log.info("=== BOOKING ASSIGNMENT COMPLETED ===");
-        log.info("Summary - BookingId: {}, CarerId: {}", event.getBookingId(), event.getCarerId());
-        log.info("  • Carers removed from this shift: {} (from {} to {})", 
-                carersRemoved, originalEligibleCount, remainingEligibleCarers.size());
-        log.info("  • Conflicting bookings removed from carer: {}", conflictingBookingsRemoved);
-        log.info("  • Carer's remaining available shifts: {} (was {})", 
-                carerRemainingShifts.size(), carerOriginalShiftCount);
-        log.info("  • Shifts removed from carer due to conflicts: {}", shiftsRemovedFromCarer);
-        log.info("==========================================");
+        log.info("Booking projection processing completed; removed carers: {}, resolved conflicts: {}, remaining shifts: {}",
+                carersRemoved, conflictingBookingsRemoved, carerRemainingShifts.size());
     }
 
     private void handleBookingPullout(BookingPullout event) {
@@ -184,8 +170,7 @@ public class BookingEventHandler {
             // 2. CRITICAL: Restore the carer's eligibility for other bookings that were previously conflicting
             restoreCarerEligibilityAfterPullout(event.getCarerId(), bookingProjection);
             
-            log.info("Processed carer pullout and restored eligibility for carer: {} from booking: {}", 
-                    event.getCarerId(), event.getBookingId());
+            log.info("Processed carer pullout and restored eligibility");
         }
     }
 
@@ -307,8 +292,8 @@ public class BookingEventHandler {
             }
         }
         
-        log.debug("Removed booking {} from {} eligible carers (excluding assigned carer {})", 
-                 bookingId, eligibleCarers.size() - 1, exceptCarerId);
+        log.debug("Removed booking from eligible-carer projections; affected carers: {}",
+                eligibleCarers.size() - 1);
     }
 
     private void updateBookingStatusInProjections(UUID bookingId, String status) {
@@ -330,8 +315,7 @@ public class BookingEventHandler {
             viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
         }
         
-        log.debug("Updated booking {} status to '{}' for {} eligible carers", 
-                 bookingId, status, eligibleCarers.size());
+        log.debug("Updated booking projection status for {} eligible carers", eligibleCarers.size());
     }
 
     private void addBookingToCarerAvailableShifts(UUID carerId, 
@@ -380,13 +364,12 @@ public class BookingEventHandler {
                 removeBookingFromCarerAvailableShifts(carerId, bookingId);
                 
                 conflictsResolved++;
-                log.info("Removed carer {} from conflicting booking {} due to time overlap", 
-                        carerId, bookingId);
+                log.info("Removed carer from a conflicting booking");
             }
         }
         
-        log.debug("Checked {} available shifts for carer {} to resolve time conflicts with booking {} - {} conflicts resolved", 
-                 carerAvailableShifts.size(), carerId, bookedBooking.getBookingId(), conflictsResolved);
+        log.debug("Checked {} available shifts; resolved conflicts: {}",
+                carerAvailableShifts.size(), conflictsResolved);
         
         return conflictsResolved;
     }
@@ -434,7 +417,7 @@ public class BookingEventHandler {
         // Get carer data
         EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
         if (carer == null) {
-            log.warn("Carer data not found for pullout restoration: {}", carerId);
+            log.warn("Carer data not found for pullout restoration");
             return;
         }
         
@@ -484,8 +467,7 @@ public class BookingEventHandler {
                             viewProjectionService.updateAvailableShiftsForCarer(carerId, carerShifts);
                         }
                         
-                        log.info("Restored carer {} eligibility for previously conflicting booking {}", 
-                                carerId, bookingId);
+                        log.info("Restored carer eligibility for a previously conflicting booking");
                     }
                 }
             }

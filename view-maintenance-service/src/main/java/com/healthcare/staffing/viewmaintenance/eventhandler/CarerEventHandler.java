@@ -35,7 +35,7 @@ public class CarerEventHandler {
     @KafkaListener(topics = "carer-events", groupId = "${spring.kafka.consumer.group-id}")
     public void handleCarerEvent(ConsumerRecord<String, Object> record) {
         Object event = record.value();
-        log.info("Received carer event: {} of type: {}", event, event.getClass().getSimpleName());
+        log.info("Received carer event of type: {}", event.getClass().getSimpleName());
         
         if (event instanceof NewCarer) {
             handleNewCarer((NewCarer) event);
@@ -47,7 +47,7 @@ public class CarerEventHandler {
     }
 
     private void handleNewCarer(NewCarer event) {
-        log.info("Processing NewCarer event for carerId: {}", event.getCarerId());
+        log.info("Processing NewCarer event");
         
         // Create carer projection data
         EligibilityRulesEngine.CarerProjection carerProjection = 
@@ -66,22 +66,22 @@ public class CarerEventHandler {
         
         // Store carer data
         viewProjectionService.storeCarerData(event.getCarerId(), carerProjection);
-        log.info("Stored carer data for carerId: {}", event.getCarerId());
+        log.info("Stored carer projection");
         
         // Find all eligible shifts for this new carer
         updateEligibilityProjectionsForNewCarer(event.getCarerId(), carerProjection);
-        log.info("Updated eligibility projections for new carer: {}", event.getCarerId());
+        log.info("Updated eligibility projections for new carer");
     }
 
     private void handleCarerUpdated(CarerUpdated event) {
-        log.info("Processing CarerUpdated event for carerId: {}", event.getCarerId());
+        log.info("Processing CarerUpdated event");
         
         // Get existing carer data
         EligibilityRulesEngine.CarerProjection existingCarer = 
             viewProjectionService.getCarerData(event.getCarerId());
         
         if (existingCarer == null) {
-            log.warn("Carer not found for CarerUpdated event: {}", event.getCarerId());
+            log.warn("Carer not found for CarerUpdated event");
             return; // Carer not found, might be a race condition
         }
         
@@ -92,9 +92,9 @@ public class CarerEventHandler {
         if (significantChange) {
             viewProjectionService.storeCarerData(event.getCarerId(), existingCarer);
             updateEligibilityProjectionsForModifiedCarer(event.getCarerId(), existingCarer);
-            log.info("Updated carer data and eligibility projections for carerId: {}", event.getCarerId());
+            log.info("Updated carer data and eligibility projections");
         } else {
-            log.info("No significant changes for carerId: {}", event.getCarerId());
+            log.info("No significant eligibility changes for carer");
         }
     }
 
