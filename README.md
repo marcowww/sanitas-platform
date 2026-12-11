@@ -281,6 +281,14 @@ REDIS_PORT=6379
 | PostgreSQL (Booking) | 127.0.0.1:5432 | Booking data |
 | PostgreSQL (Carer) | 127.0.0.1:5433 | Carer data |
 
+### Database Schema Migrations (Flyway)
+
+`booking-service` (`booking_db`) and `carer-service` (`carer_db`) manage their isolated PostgreSQL schemas with **Flyway 12.4** (`src/main/resources/db/migration/V*.sql`) and run Hibernate with `spring.jpa.hibernate.ddl-auto: validate`:
+
+- **Fresh databases:** Flyway applies `V1` (baseline tables) followed by `V2+` (`NOT NULL`, `CHECK`, `UNIQUE`, `FOREIGN KEY` constraints, and query indexes).
+- **Pre-existing `ddl-auto: update` databases:** With `spring.flyway.baseline-on-migrate: true` and `baseline-version: 1`, Flyway automatically baselines non-empty schemas at version `1` and applies `V2+` in place without dropping data.
+- **Operational note:** If a pre-existing database contains legacy rows violating `V2` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate `(carer_id, booking_id)` availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the `V2` DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup.
+
 ## 🎯 Eligibility Rules
 
 The prototype evaluates these matching inputs:

@@ -12,30 +12,31 @@ public class CarerAvailabilityBlock {
     
     @Id
     @GeneratedValue(strategy = GenerationType.AUTO)
+    @Column(name = "id", nullable = false)
     private UUID id;
     
     @NotNull
-    @Column(name = "carer_id")
+    @Column(name = "carer_id", nullable = false)
     private UUID carerId;
     
     @NotNull
-    @Column(name = "booking_id")
+    @Column(name = "booking_id", nullable = false)
     private UUID bookingId;
     
     @NotNull
-    @Column(name = "start_time")
+    @Column(name = "start_time", nullable = false)
     private LocalDateTime startTime;
     
     @NotNull
-    @Column(name = "end_time")
+    @Column(name = "end_time", nullable = false)
     private LocalDateTime endTime;
     
     @NotNull
-    @Column(name = "blocked_by")
+    @Column(name = "blocked_by", nullable = false)
     private String blockedBy;
     
     @NotNull
-    @Column(name = "created_at")
+    @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
     // Constructors

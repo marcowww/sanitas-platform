@@ -13,42 +13,43 @@ import java.util.UUID;
 public class Booking {
     
     @Id
+    @Column(name = "id", nullable = false)
     private UUID id;
     
     @NotNull
-    @Column(name = "facility_id")
+    @Column(name = "facility_id", nullable = false)
     private UUID facilityId;
     
     @NotNull
-    @Column(name = "shift_type")
+    @Column(name = "shift_type", nullable = false)
     private String shift;
     
     @NotNull
-    @Column(name = "start_time")
+    @Column(name = "start_time", nullable = false)
     private LocalDateTime startTime;
     
     @NotNull
-    @Column(name = "end_time") 
+    @Column(name = "end_time", nullable = false) 
     private LocalDateTime endTime;
     
     @NotNull
-    @Column(name = "grade")
+    @Column(name = "grade", nullable = false)
     private String grade;
     
     @NotNull
-    @Column(name = "hourly_rate")
+    @Column(name = "hourly_rate", nullable = false, precision = 38, scale = 2)
     private BigDecimal hourlyRate;
     
     @NotNull
-    @Column(name = "location")
+    @Column(name = "location", nullable = false)
     private String location;
     
     @Column(name = "special_requirements")
     private String specialRequirements;
     
     @ElementCollection
-    @CollectionTable(name = "booking_qualifications", joinColumns = @JoinColumn(name = "booking_id"))
-    @Column(name = "qualification")
+    @CollectionTable(name = "booking_qualifications", joinColumns = @JoinColumn(name = "booking_id", nullable = false))
+    @Column(name = "qualification", nullable = false)
     private List<String> requiredQualifications;
     
     @Column(name = "assigned_carer_id")
@@ -56,11 +57,11 @@ public class Booking {
     
     @NotNull
     @Enumerated(EnumType.STRING)
-    @Column(name = "status")
+    @Column(name = "status", nullable = false)
     private BookingStatus status = BookingStatus.OPEN;
     
     @NotNull
-    @Column(name = "created_at")
+    @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
     
     @Column(name = "updated_at")

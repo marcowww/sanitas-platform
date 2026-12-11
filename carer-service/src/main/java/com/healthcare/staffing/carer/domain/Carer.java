@@ -12,39 +12,40 @@ import java.util.UUID;
 public class Carer {
     
     @Id
+    @Column(name = "id", nullable = false)
     private UUID id;
     
     @NotNull
-    @Column(name = "first_name")
+    @Column(name = "first_name", nullable = false)
     private String firstName;
     
     @NotNull
-    @Column(name = "last_name")
+    @Column(name = "last_name", nullable = false)
     private String lastName;
     
     @NotNull
-    @Column(name = "email", unique = true)
+    @Column(name = "email", nullable = false, unique = true)
     private String email;
     
     @NotNull
-    @Column(name = "phone")
+    @Column(name = "phone", nullable = false)
     private String phone;
     
     @NotNull
-    @Column(name = "location")
+    @Column(name = "location", nullable = false)
     private String location;
     
     @NotNull
-    @Column(name = "grade")
+    @Column(name = "grade", nullable = false)
     private String grade;
     
     @ElementCollection
-    @CollectionTable(name = "carer_qualifications", joinColumns = @JoinColumn(name = "carer_id"))
-    @Column(name = "qualification")
+    @CollectionTable(name = "carer_qualifications", joinColumns = @JoinColumn(name = "carer_id", nullable = false))
+    @Column(name = "qualification", nullable = false)
     private List<String> qualifications;
     
     @NotNull
-    @Column(name = "visa_status")
+    @Column(name = "visa_status", nullable = false)
     private String visaStatus;
     
     @Column(name = "max_travel_distance")
@@ -52,11 +53,11 @@ public class Carer {
     
     @NotNull
     @Enumerated(EnumType.STRING)
-    @Column(name = "status")
+    @Column(name = "status", nullable = false)
     private CarerStatus status = CarerStatus.ACTIVE;
     
     @NotNull
-    @Column(name = "created_at")
+    @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
     
     @Column(name = "updated_at")
