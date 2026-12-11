@@ -36,7 +36,7 @@ public class BookingServiceClient {
     @CircuitBreaker(name = "booking-service", fallbackMethod = "bookCarerFallback")
     @Retry(name = "booking-service")
     public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
-        logger.info("Calling booking service to book carer {} for booking {}", carerId, bookingId);
+        logger.info("Calling booking service to book carer");
         
         BookCarerRequest request = new BookCarerRequest(carerId, bookedBy);
         
@@ -50,14 +50,13 @@ public class BookingServiceClient {
                 .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
                 .block();
                 
-            logger.info("Successfully booked carer {} for booking {}", carerId, bookingId);
+            logger.info("Successfully booked carer");
         } catch (WebClientResponseException e) {
-            logger.error("Booking service returned error {} for booking {}: {}", 
-                e.getStatusCode(), bookingId, e.getResponseBodyAsString());
-            throw new BookingServiceException("Failed to book carer: " + e.getResponseBodyAsString(), e);
+            logger.error("Booking service returned HTTP status {}", e.getStatusCode().value());
+            throw new BookingServiceException("Booking service rejected carer assignment", e);
         } catch (Exception e) {
-            logger.error("Error calling booking service for booking {}: {}", bookingId, e.getMessage());
-            throw new BookingServiceException("Failed to book carer: " + e.getMessage(), e);
+            logger.error("Error calling booking service; exception type: {}", e.getClass().getSimpleName());
+            throw new BookingServiceException("Booking service request failed", e);
         }
     }
     
@@ -65,7 +64,7 @@ public class BookingServiceClient {
     // so prior booking failures cannot short-circuit rollback and leave a booking stuck BOOKED.
     @Retry(name = "booking-service")
     public void pulloutCarer(UUID bookingId, UUID carerId, String reason, String pulloutBy) {
-        logger.info("Calling booking service to pullout carer {} from booking {}", carerId, bookingId);
+        logger.info("Calling booking service to pull out carer");
         
         PulloutCarerRequest request = new PulloutCarerRequest(carerId, reason, pulloutBy);
         
@@ -79,20 +78,19 @@ public class BookingServiceClient {
                 .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
                 .block();
                 
-            logger.info("Successfully pulled out carer {} from booking {}", carerId, bookingId);
+            logger.info("Successfully pulled out carer");
         } catch (WebClientResponseException e) {
-            logger.error("Booking service returned error {} for booking {}: {}", 
-                e.getStatusCode(), bookingId, e.getResponseBodyAsString());
-            throw new BookingServiceException("Failed to pullout carer: " + e.getResponseBodyAsString(), e);
+            logger.error("Booking service returned HTTP status {}", e.getStatusCode().value());
+            throw new BookingServiceException("Booking service rejected carer pullout", e);
         } catch (Exception e) {
-            logger.error("Error calling booking service for booking {}: {}", bookingId, e.getMessage());
-            throw new BookingServiceException("Failed to pullout carer: " + e.getMessage(), e);
+            logger.error("Error calling booking service; exception type: {}", e.getClass().getSimpleName());
+            throw new BookingServiceException("Booking service request failed", e);
         }
     }
     
     // Fallback method (narrowed to CallNotPermittedException so downstream domain errors propagate intact)
     public void bookCarerFallback(UUID bookingId, UUID carerId, String bookedBy, CallNotPermittedException ex) {
-        logger.error("Booking service circuit breaker activated for booking {}: {}", bookingId, ex.getMessage());
+        logger.error("Booking service circuit breaker activated");
         throw new BookingServiceException("Booking service is currently unavailable", ex);
     }
     

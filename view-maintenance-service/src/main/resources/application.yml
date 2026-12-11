@@ -40,5 +40,5 @@ management:
 
 logging:
   level:
-    com.healthcare.staffing: DEBUG
+    com.healthcare.staffing: INFO
     org.springframework.kafka: INFO

@@ -31,33 +31,30 @@ public class BookingOrchestrationService {
      */
     public void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy, 
                                    LocalDateTime startTime, LocalDateTime endTime) {
-        logger.info("Starting carer assignment orchestration - Booking: {}, Carer: {}, BookedBy: {}", 
-            bookingId, carerId, bookedBy);
+        logger.info("Starting carer assignment orchestration");
         
         try {
             // Phase 1: Book the carer in the booking service
-            logger.info("Phase 1: Booking carer {} in booking service for booking {}", carerId, bookingId);
+            logger.info("Booking carer in booking service");
             bookingServiceClient.bookCarer(bookingId, carerId, bookedBy);
             
             try {
                 // Phase 2: Block carer availability
-                logger.info("Phase 2: Blocking availability for carer {} for booking {}", carerId, bookingId);
+                logger.info("Blocking carer availability");
                 carerServiceClient.blockAvailability(carerId, bookingId, startTime, endTime, bookedBy);
                 
-                logger.info("Successfully completed carer assignment orchestration - Booking: {}, Carer: {}", 
-                    bookingId, carerId);
+                logger.info("Successfully completed carer assignment orchestration");
                     
             } catch (CarerServiceClient.CarerServiceException e) {
                 // Phase 2 failed - rollback phase 1
-                logger.error("Phase 2 failed, initiating rollback for booking {}: {}", bookingId, e.getMessage());
+                logger.error("Carer availability update failed; initiating booking rollback");
                 
                 try {
-                    logger.info("Rolling back booking assignment for booking {}", bookingId);
+                    logger.info("Rolling back booking assignment");
                     bookingServiceClient.pulloutCarer(bookingId, carerId, "System rollback", "SYSTEM");
-                    logger.info("Successfully rolled back booking assignment for booking {}", bookingId);
+                    logger.info("Successfully rolled back booking assignment");
                 } catch (Exception rollbackException) {
-                    logger.error("CRITICAL: Rollback failed for booking {}. Manual intervention required: {}", 
-                        bookingId, rollbackException.getMessage());
+                    logger.error("Critical: booking rollback failed; manual intervention required");
                     throw new OrchestrationException(
                         "Carer assignment failed and rollback failed. Manual intervention required.", 
                         rollbackException);
@@ -68,7 +65,7 @@ public class BookingOrchestrationService {
             
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1 failed - no rollback needed
-            logger.error("Phase 1 failed for booking {}: {}", bookingId, e.getMessage());
+            logger.error("Booking service rejected carer assignment");
             throw new OrchestrationException("Booking not available: " + e.getMessage(), e);
         }
     }
@@ -78,34 +75,30 @@ public class BookingOrchestrationService {
      * This method implements the two-phase operation for pullout.
      */
     public void removeCarerFromBooking(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
-        logger.info("Starting carer removal orchestration - Booking: {}, Carer: {}, Reason: {}", 
-            bookingId, carerId, pulloutReason);
+        logger.info("Starting carer removal orchestration");
         
         try {
             // Phase 1: Remove carer from booking service
-            logger.info("Phase 1: Removing carer {} from booking service for booking {}", carerId, bookingId);
+            logger.info("Removing carer from booking service");
             bookingServiceClient.pulloutCarer(bookingId, carerId, pulloutReason, pulloutBy);
             
             try {
                 // Phase 2: Unblock carer availability
-                logger.info("Phase 2: Unblocking availability for carer {} for booking {}", carerId, bookingId);
+                logger.info("Unblocking carer availability");
                 carerServiceClient.unblockAvailability(carerId, bookingId, pulloutBy);
                 
-                logger.info("Successfully completed carer removal orchestration - Booking: {}, Carer: {}", 
-                    bookingId, carerId);
+                logger.info("Successfully completed carer removal orchestration");
                     
             } catch (CarerServiceClient.CarerServiceException e) {
                 // Phase 2 failed - rollback phase 1
-                logger.error("Phase 2 failed during removal, initiating rollback for booking {}: {}", 
-                    bookingId, e.getMessage());
+                logger.error("Carer availability unblock failed; initiating booking rollback");
                 
                 try {
-                    logger.info("Rolling back carer removal for booking {}", bookingId);
+                    logger.info("Rolling back carer removal");
                     bookingServiceClient.bookCarer(bookingId, carerId, pulloutBy);
-                    logger.info("Successfully rolled back carer removal for booking {}", bookingId);
+                    logger.info("Successfully rolled back carer removal");
                 } catch (Exception rollbackException) {
-                    logger.error("CRITICAL: Rollback failed for booking removal {}. Manual intervention required: {}", 
-                        bookingId, rollbackException.getMessage());
+                    logger.error("Critical: booking removal rollback failed; manual intervention required");
                     throw new OrchestrationException(
                         "Carer removal failed and rollback failed. Manual intervention required.", 
                         rollbackException);
@@ -116,7 +109,7 @@ public class BookingOrchestrationService {
             
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1 failed - no rollback needed
-            logger.error("Phase 1 failed during removal for booking {}: {}", bookingId, e.getMessage());
+            logger.error("Booking service rejected carer removal");
             throw new OrchestrationException("Failed to remove carer from booking: " + e.getMessage(), e);
         }
     }
