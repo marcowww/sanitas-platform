@@ -88,7 +88,7 @@ What `scripts/verify-phase0-e2e.py` proves end to end (fail-closed, localhost-on
    - `booking-service` authoritative state is `status=BOOKED` with `assignedCarerId` set to the `RN` carer,
    - `carer-service` created the authoritative availability block for that booking, and
    - `read-api-service` converges to show `status=BOOKED` in the carer's projection.
-5. **Conflicting / failed assignment path:** Attempts to assign the second (`HCA`) carer to the already-booked `RN` shift through `booking-orchestration-service`, requires confirmed `HTTP 400` with `success=false`, and verifies the authoritative booking remains assigned to the original `RN` carer with zero availability blocks created for the rejected carer.
+5. **Conflicting / failed assignment path:** Attempts to assign the second (`HCA`) carer to the already-booked `RN` shift through `booking-orchestration-service`, requires confirmed `HTTP 409 Conflict` RFC 9457 `ProblemDetail` (`status=409`, `detail`), and verifies the authoritative booking remains assigned to the original `RN` carer with zero availability blocks created for the rejected carer.
 
 ### 2.6 Safe Teardown
 

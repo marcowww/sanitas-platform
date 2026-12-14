@@ -18,8 +18,8 @@ Exercises the 5 localhost-only Sanitas services using synthetic data only:
      booking-orchestration-service and checks authoritative booking state,
      carer availability block, and post-booking projection update.
   6. Exercises a conflicting assignment failure path (re-assigning the already-
-     booked shift), requires confirmed HTTP 400 + success=false, and verifies
-     authoritative state remains intact.
+     booked shift), requires confirmed HTTP 409 Conflict RFC 9457 ProblemDetail,
+     and verifies authoritative state remains intact.
 
 Does NOT touch real personal data, non-local hosts, proxies, redirects, or
 destructive resets.
@@ -271,9 +271,14 @@ def main() -> int:
     print("6. Exercising conflicting assignment failure path...")
     conflict_payload = dict(assign_payload, carerId=ineligible_id)
     conflict_code, conflict_resp = http_json("POST", f"{orchestration_url}/api/booking-orchestration/assign-carer", conflict_payload)
-    if conflict_code != 400 or not isinstance(conflict_resp, dict) or conflict_resp.get("success") is not False:
+    if (
+        conflict_code != 409
+        or not isinstance(conflict_resp, dict)
+        or conflict_resp.get("status") != 409
+        or not conflict_resp.get("detail")
+    ):
         return fail(
-            f"Expected confirmed HTTP 400 rejection with success=false for conflicting assignment, got ({conflict_code}): {conflict_resp}"
+            f"Expected confirmed HTTP 409 Conflict ProblemDetail for conflicting assignment, got ({conflict_code}): {conflict_resp}"
         )
 
     code, post_conflict_booking = http_json("GET", f"{booking_url}/api/bookings/{booking_id}")
@@ -283,7 +288,7 @@ def main() -> int:
     code, ineligible_blocks = http_json("GET", f"{carer_url}/api/carers/{ineligible_id}/availability/blocks")
     if code != 200 or not isinstance(ineligible_blocks, list) or len(ineligible_blocks) != 0:
         return fail(f"Unexpected availability block created for failed assignment: {code} {ineligible_blocks}")
-    print(f"  [OK] Conflicting assignment rejected honestly (HTTP {conflict_code}, success=false) and authoritative state remained intact")
+    print(f"  [OK] Conflicting assignment rejected honestly (HTTP {conflict_code} ProblemDetail) and authoritative state remained intact")
 
     print("\nPhase 0 synthetic end-to-end check PASSED.")
     return 0
