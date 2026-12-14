@@ -1,6 +1,6 @@
 # Sanitas Platform
 
-An open-source healthcare staffing platform using **Command Query Responsibility Segregation (CQRS)** and event-driven microservices, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 17**.
+An open-source healthcare staffing platform using **Command Query Responsibility Segregation (CQRS)** and event-driven microservices, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 18**.
 
 ## 🎯 Mission
 
@@ -166,7 +166,7 @@ The current implementation illustrates this design, but does not yet guarantee t
 - **Resilience4j 2.4.0** (`resilience4j-spring-boot4` + AspectJ) & **Spring Cloud Contract WireMock 5.0.3**
 - **Apache Kafka 4.4.0** (KRaft mode — ZooKeeper-free)
 - **Redis 8.12** (Read projections)
-- **PostgreSQL 17.12** (Write-side persistence)
+- **PostgreSQL 18.7** (Write-side persistence)
 - **Gradle 9.9.3** (Checksum-verified wrapper)
 - **Docker Compose** (Localhost-only `127.0.0.1` pinned images with immutable digests)
 
@@ -187,7 +187,7 @@ use `gradlew.bat` instead of `./gradlew`.
 ### 1. Start Infrastructure
 
 ```bash
-# Start Kafka 4 (KRaft), Redis 8, PostgreSQL 17, Kafbat Kafka UI, and Redis Insight (localhost-only)
+# Start Kafka 4 (KRaft), Redis 8, PostgreSQL 18, Kafbat Kafka UI, and Redis Insight (localhost-only)
 docker compose up -d
 
 # Verify services are running and healthy

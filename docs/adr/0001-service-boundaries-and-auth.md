@@ -9,7 +9,7 @@
 
 ## 1. Context
 
-Sanitas currently comprises five Spring Boot 4.1.3 microservices (`booking-service`, `carer-service`, `booking-orchestration-service`, `view-maintenance-service`, `read-api-service`) plus one `shared` library module on Java 25 LTS, Apache Kafka 4 (KRaft), Redis 8, and PostgreSQL 17.
+Sanitas currently comprises five Spring Boot 4.1.3 microservices (`booking-service`, `carer-service`, `booking-orchestration-service`, `view-maintenance-service`, `read-api-service`) plus one `shared` library module on Java 25 LTS, Apache Kafka 4 (KRaft), Redis 8, and PostgreSQL 18.
 
 Before implementing the **Phase 1 Pilot Readiness & Safety Gate** (schema migrations `#15`, durable sagas `#9`, baseline authentication `#11`, ownership scoping `#25`, audit trail `#26`, event versioning `#29`, and outbox `#1`) and **Phase 2** (`PF-11` Invitations and `PF-45` Web UI), we need binding architectural decisions on:
 

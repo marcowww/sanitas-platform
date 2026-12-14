@@ -44,7 +44,7 @@ python3 scripts/check-stack-security.py --osv
 
 ### 2.3 Start Localhost-Only Infrastructure & Services
 
-Start the pinned Compose infrastructure (`apache/kafka:4.4.0` KRaft, `redis:8.12.0-alpine`, `postgres:17.12-alpine` ×2, Kafbat Kafka UI, and Redis Insight):
+Start the pinned Compose infrastructure (`apache/kafka:4.4.0` KRaft, `redis:8.12.1-alpine`, `postgres:18.7-alpine` ×2, Kafbat Kafka UI, and Redis Insight):
 
 ```bash
 docker compose up -d --wait

@@ -26,7 +26,7 @@ This is a multi-module Java healthcare staffing platform with separate read and 
 - Java 25 LTS, Spring Boot 4.1.3 (Jackson 3, Spring Kafka 4, Hibernate 7), Gradle 9.9.3
 - Apache Kafka 4 (KRaft mode) for event streaming
 - Redis 8 for read projections
-- PostgreSQL 17 for write-side persistence
+- PostgreSQL 18 for write-side persistence
 - Docker Compose (localhost-only, pinned immutable digests) for local development
 
 ## Code Guidelines

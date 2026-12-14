@@ -46,7 +46,7 @@ Sanitas consists of five Spring Boot microservices plus one shared library modul
 | JUnit / Mockito / H2 | `5.9.2` / `5.1.1` / `2.2.220` (pinned overrides) | Outdated overrides over BOM | **`6.0.3`** / **`5.23.0`** / **`2.4.240`** (Boot BOM) | Managed by Spring Boot 4.1.3 BOM | Spring Boot 4.1.3 BOM |
 | Embedded Tomcat / Netty / Logback | `10.1.16` / `4.1.101.Final` / `1.4.11` | **80+ combined GHSAs** | **`11.0.27`** / **`4.2.20.Final`** / **`1.5.38`** (Boot BOM) | Zero OSV advisories as of 2026-12-05 | Spring Boot 4.1.3 BOM |
 
-### 2.2 Container Images (`docker-compose.yml`, Checked 2026-12-05)
+### 2.2 Container Images (`docker-compose.yml`, Updated `2026-12-14`)
 
 All Compose services bind published host ports strictly to `127.0.0.1`, set `security_opt: [no-new-privileges:true]`, and pin both an explicit version tag and an immutable multi-arch OCI manifest digest. All four core infrastructure services (`kafka`, `redis`, `postgres-booking`, `postgres-carer`) declare container healthchecks:
 
@@ -54,16 +54,16 @@ All Compose services bind published host ports strictly to `127.0.0.1`, set `sec
 |---|---|---|---|---|
 | ZooKeeper | `confluentinc/cp-zookeeper:7.4.0` | EOL; ZooKeeper removed in Kafka 4.0 and Confluent 8.0 | **Removed** | Replaced by Apache Kafka 4.4.0 KRaft mode (owner approved) |
 | Kafka | `confluentinc/cp-kafka:7.4.0` | EOL; ZooKeeper-dependent; published on `0.0.0.0:9092,9101` | `apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f` | Official upstream Apache Kafka 4.4.0 KRaft; bound to `127.0.0.1:9092` |
-| Redis | `redis:7-alpine` | Floating major tag; published on `0.0.0.0:6379` | `redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483` | Active Redis 8 stable line; bound to `127.0.0.1:6379` |
-| PostgreSQL (Booking & Carer) | `postgres:15-alpine` | Floating major tag; PG 15 EOL Nov 2027; published on `0.0.0.0` | `postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73` | Supported through **Nov 2029**; keeps standard `/var/lib/postgresql/data` mount layout (PG 18 changes PGDATA mount semantics and is deferred until evaluated) |
+| Redis | `redis:7-alpine` | Floating major tag; published on `0.0.0.0:6379` | `redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434` | Active Redis 8 stable line; bound to `127.0.0.1:6379` |
+| PostgreSQL (Booking & Carer) | `postgres:15-alpine` | Floating major tag; PG 15 EOL Nov 2027; published on `0.0.0.0` | `postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58` | Latest PostgreSQL 18.x release, supported through **Nov 2030**, officially supported by Flyway `12.4.0` (Spring Boot `4.1.3` BOM); uses PG 18 `/var/lib/postgresql` mount layout with versioned volumes (`postgres_*_18_data`) |
 | Kafka UI | `provectuslabs/kafka-ui:latest` | Unmaintained since Apr 2024; floating `:latest` | `ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1` | Actively maintained community successor; bound to `127.0.0.1:9080` |
 | Redis UI | `rediscommander/redis-commander:latest` | Stale Docker Hub image; floating `:latest` | `redis/redisinsight:3.10.2@sha256:2c4684628233e6f3aee1d8279b54cd19f420afb64b8ce6d9cc477919c234373d` | Official actively maintained Redis GUI; mapped to `127.0.0.1:9081 -> 5540` |
 
 ### 2.3 Deferred Upgrades & Documented Trade-offs
 
 - **Spring Boot `4.2.0` (deferred in favor of `4.1.3`):** `4.2.0` is an initial `.0` release (Nov 19, 2026) whereas `4.1.3` is a stabilized patch release supported through July 31, 2027 with aligned Spring Cloud Contract `5.0.3` and Resilience4j `2.4.0`. Re-evaluate moving to `4.2.x` after `4.2.2+` matures.
-- **PostgreSQL `18.7-alpine` (deferred in favor of `17.12-alpine`):** PostgreSQL 18 Docker images changed the required volume mount point from `/var/lib/postgresql/data` to `/var/lib/postgresql`. PostgreSQL 17.12 is supported through Nov 2029 and provides a lower-risk upgrade for Phase 0.
-- **Database schema migrations (`RM-24`) & dev credentials (`RM-16` / #12):** Spring Boot 4 modularized Flyway auto-configuration into `spring-boot-starter-flyway`; because no SQL migrations exist yet, the unused `flyway-core` jars were removed rather than shipping dormant runtime dependencies. Add `spring-boot-starter-flyway` and `flyway-database-postgresql` (both managed by the Spring Boot 4.1.3 BOM at `12.4.0`) together with SQL migrations and coordinated `ddl-auto` settings in `RM-24`. Compose environment variables now support overriding dev credentials without hardcoding them in commands.
+- **PostgreSQL `19.0-alpine` (deferred in favor of `18.7-alpine`):** Flyway `12.4.0` (managed by the Spring Boot `4.1.3` BOM) currently declares PostgreSQL major-version support up through PostgreSQL `18` (`recommendFlywayUpgradeIfNecessaryForMajorVersion("18")`). `.github/dependabot.yml` tracks `postgres` `18.x` patch releases while ignoring `>= 19.0.0` until the Spring Boot BOM ships a Flyway release that officially supports PostgreSQL 19.
+- **Database schema migrations (`RM-24`, completed in `#15`):** Spring Boot 4 modularized Flyway auto-configuration into `spring-boot-starter-flyway`; `RM-24` added BOM-managed `spring-boot-starter-flyway` + `flyway-database-postgresql` (`12.4.0`), `V1`/`V2` SQL migrations, and `ddl-auto: validate` for `booking-service` and `carer-service`. Compose environment variables support overriding dev credentials without hardcoding them in commands (`RM-16` / `#12` handles production profile and secret hardening).
 - **Orchestrator retries & error classification (`RM-13`):** Enabling `spring-boot-starter-aspectj` activated Resilience4j AOP annotations. To prevent unsafe retries against non-idempotent POST/PUT write endpoints and preserve downstream domain error messages, `maxAttempts` is set to `1` and circuit-breaker fallbacks are narrowed to `CallNotPermittedException` until `RM-13` adds idempotency keys and 4xx/5xx error classification.
 
 ---
@@ -116,7 +116,7 @@ Recorded here so production-grade hardening stays tracked without hindering Phas
 - **Kafka Event Serialization:** Producers and consumers migrated from Spring Kafka 3 `JsonSerializer`/`JsonDeserializer` (Jackson 2) to Spring Kafka 4 `JacksonJsonSerializer`/`JacksonJsonDeserializer` (Jackson 3), preserving the existing `spring.json.type.mapping` aliases (`BookingCreated`, `BookingModified`, `BookingCancelled`, `BookingBooked`, `BookingPullout`, `NewCarer`, `CarerUpdated`), `spring.json.trusted.packages`, and `@JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")`.
 - **HTTP Orchestration:** `booking-orchestration-service` migrated from `spring-boot-starter-webflux` + `resilience4j-spring-boot3` to `spring-boot-starter-webclient` + `resilience4j-spring-boot4:2.4.0` + `spring-boot-starter-aspectj`. WireMock contract tests migrated to `spring-cloud-contract-dependencies:5.0.3` with WireMock 3's JUnit `WireMockExtension` (`@AutoConfigureWireMock` was removed in Spring Cloud Contract 5).
 - **Redis Projections:** Migrated `spring.redis.*` to `spring.data.redis.*` (mandatory in Spring Boot 4) and replaced deprecated `TimeUnit` TTL overloads with `Duration.ofHours(24)`. Redis key names (`AvailableShiftsPerCarer:*`, `EligibleCarersPerShift:*`, `CarerData:*`, `BookingData:*`) and JSON payload structures remain compatible with Redis 8.
-- **PostgreSQL & Hibernate 7:** Removed explicit `org.hibernate.dialect.PostgreSQLDialect` property (Hibernate 7 auto-detects PostgreSQL). Existing schema definitions remain compatible with PostgreSQL 17.
+- **PostgreSQL & Hibernate 7:** Removed explicit `org.hibernate.dialect.PostgreSQLDialect` property (Hibernate 7 auto-detects PostgreSQL). Flyway `12.4.0` (`V1`/`V2` migrations) and Hibernate `ddl-auto: validate` are verified against PostgreSQL `18.7-alpine`.
 
 ### 4.2 Database & Broker Migration and Data Preservation
 
@@ -130,10 +130,10 @@ Recorded here so production-grade hardening stays tracked without hindering Phas
   - Direct in-place binary reuse of a ZooKeeper-backed Kafka 7.4 data directory by Kafka 4.4.0 is **not supported** (Apache Kafka 4.0 removed ZooKeeper).
   - For Phase 0 local synthetic data, `docker-compose.yml` uses a dedicated `kafka_kraft_data` volume so legacy ZooKeeper volumes are never mutated in place.
   - If upgrading a persistent environment with retained data, an intermediate bridge cluster on Kafka 3.9.x / Confluent 7.9.x is required to perform ZooKeeper-to-KRaft metadata migration before moving to Kafka 4.x.
-- **PostgreSQL (`15-alpine` → `17.12-alpine`):**
-  - PostgreSQL major versions cannot mount older `PGDATA` directories directly.
-  - `docker-compose.yml` uses fresh versioned volumes (`postgres_booking_17_data`, `postgres_carer_17_data`) so existing PostgreSQL 15 volumes (`postgres_booking_data`, `postgres_carer_data`) remain untouched until explicitly retired.
-  - To preserve data across the major upgrade, export before switching Compose versions (`pg_dump --format=custom` against PostgreSQL 15), start PostgreSQL 17, and import (`pg_restore`) into the new databases.
+- **PostgreSQL (`15-alpine` / `17.12-alpine` → `18.7-alpine`):**
+  - PostgreSQL major versions cannot mount older `PGDATA` directories directly, and official PostgreSQL 18 images mount persistent volumes at `/var/lib/postgresql` (storing the cluster in `/var/lib/postgresql/18/docker`) rather than `/var/lib/postgresql/data`.
+  - `docker-compose.yml` uses fresh versioned volumes (`postgres_booking_18_data`, `postgres_carer_18_data`) mounted at `/var/lib/postgresql` so any prior PostgreSQL 15/17 volumes (`postgres_*_data`, `postgres_*_17_data`) remain untouched until explicitly retired.
+  - To preserve data across a major upgrade, export before switching Compose versions (`pg_dump --format=custom`), start PostgreSQL 18, and import (`pg_restore`) into the new databases.
 - **Redis (`7-alpine` → `8.12.0-alpine`):**
   - Redis projections are advisory derived data with a 24h TTL (`RM-08`). `docker-compose.yml` uses a fresh versioned volume (`redis_8_data`) so Redis 8 RDB v12 files never overwrite legacy Redis 7 `redis_data` volumes, keeping rollback clean. Before upgrading a stateful Redis instance, back up the AOF/RDB files or recreate synthetic data after startup rather than relying on unverified Kafka replay.
 
@@ -143,7 +143,7 @@ Recorded here so production-grade hardening stays tracked without hindering Phas
 - **Rollback procedure:**
   1. Stop the five Spring Boot services (`./stop.sh` or stop individual processes).
   2. Check out the pre-upgrade commit (`3d263c5`) using Java 17 (`JAVA_HOME` pointing to JDK 17).
-  3. Bring up the previous `docker-compose.yml`; because the upgraded Compose file uses separate volume names (`kafka_kraft_data`, `redis_8_data`, `postgres_booking_17_data`, `postgres_carer_17_data`), legacy Redis 7 and PostgreSQL 15 volumes remain intact unless manually deleted.
+  3. Bring up the previous `docker-compose.yml`; because the upgraded Compose file uses separate volume names (`kafka_kraft_data`, `redis_8_data`, `postgres_booking_18_data`, `postgres_carer_18_data`), legacy Redis 7 and PostgreSQL 15/17 volumes remain intact unless manually deleted.
   4. Never run `scripts/cleanup-datastores.sh` during rollback unless explicitly authorized on confirmed disposable local containers.
 
 ---

@@ -14,6 +14,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Flyway 12.4.0 (Spring Boot 4.1.3 BOM) declares PostgreSQL support up to major version 18.
+      # Re-enable major 19+ updates once the BOM Flyway version officially supports PostgreSQL 19.
+      - dependency-name: "postgres"
+        versions: [">= 19.0.0"]
     labels:
       - "dependencies"
       - "docker"
