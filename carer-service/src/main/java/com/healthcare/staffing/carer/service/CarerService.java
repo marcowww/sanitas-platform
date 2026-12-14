@@ -4,6 +4,9 @@ import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.domain.CarerAvailabilityBlock;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -57,8 +60,11 @@ public class CarerService {
     }
 
     public Carer updateCarer(UUID carerId, Map<String, Object> updates, String updateReason) {
+        if (updates == null) {
+            throw new DomainValidationException("updates must not be null");
+        }
         Carer carer = carerRepository.findById(carerId)
-            .orElseThrow(() -> new RuntimeException("Carer not found: " + carerId));
+            .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
         
         Map<String, Object> changedFields = new HashMap<>();
         
@@ -151,7 +157,7 @@ public class CarerService {
 
     public Carer getCarer(UUID carerId) {
         return carerRepository.findById(carerId)
-            .orElseThrow(() -> new RuntimeException("Carer not found: " + carerId));
+            .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
     }
 
     public List<Carer> getAllCarers() {
@@ -163,14 +169,14 @@ public class CarerService {
                                   UUID bookingId, String blockedBy) {
         // Verify carer exists
         carerRepository.findById(carerId)
-            .orElseThrow(() -> new RuntimeException("Carer not found: " + carerId));
+            .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
 
         // Check for overlapping blocks
         List<CarerAvailabilityBlock> overlapping = availabilityBlockRepository
             .findOverlappingBlocks(carerId, startTime, endTime);
         
         if (!overlapping.isEmpty()) {
-            throw new RuntimeException("Carer has overlapping availability blocks during this time");
+            throw new DomainConflictException("Carer has overlapping availability blocks during this time");
         }
 
         // Create new block
@@ -183,14 +189,14 @@ public class CarerService {
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
         // Verify carer exists
         carerRepository.findById(carerId)
-            .orElseThrow(() -> new RuntimeException("Carer not found: " + carerId));
+            .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
 
         // Find and remove the block
         Optional<CarerAvailabilityBlock> blockOpt = availabilityBlockRepository
             .findByCarerIdAndBookingId(carerId, bookingId);
         
         if (blockOpt.isEmpty()) {
-            throw new RuntimeException("No availability block found for carer " + carerId + " and booking " + bookingId);
+            throw new ResourceNotFoundException("No availability block found for carer " + carerId + " and booking " + bookingId);
         }
 
         availabilityBlockRepository.delete(blockOpt.get());

@@ -3,6 +3,8 @@ package com.healthcare.staffing.carer.service;
 import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -60,8 +62,11 @@ class CarerServiceIntegrationTest {
         carerService.blockAvailability(carer.getId(), start, end, bookingId, "synthetic-admin");
         assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
 
-        RuntimeException overlap = assertThrows(RuntimeException.class, () ->
+        DomainConflictException overlap = assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID(), "synthetic-admin"));
         assertTrue(overlap.getMessage().contains("overlapping"));
+
+        assertThrows(ResourceNotFoundException.class, () ->
+                carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "synthetic-admin"));
     }
 }

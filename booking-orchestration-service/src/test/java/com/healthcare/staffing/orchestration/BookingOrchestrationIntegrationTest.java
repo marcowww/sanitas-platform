@@ -1,6 +1,7 @@
 package com.healthcare.staffing.orchestration;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -23,10 +24,13 @@ import java.util.UUID;
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -92,14 +96,66 @@ class BookingOrchestrationIntegrationTest {
     }
 
     @Test
-    void assignCarer_AvailabilityConflict_TriggersPulloutCompensationAndPreservesErrorReason() throws Exception {
+    void assignCarer_ValidationFailure_ReturnsProblemDetailWithFieldErrors() throws Exception {
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(CorrelationIds.HEADER_NAME, "corr-orch-400")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string(CorrelationIds.HEADER_NAME, "corr-orch-400"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.title").value("Validation Failed"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.correlationId").value("corr-orch-400"))
+                .andExpect(jsonPath("$.errors", hasSize(greaterThanOrEqualTo(4))));
+    }
+
+    @Test
+    void assignCarer_BookingNotFound_ReturnsProblemDetailNotFound() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(aResponse()
+                        .withStatus(404)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":404,\"detail\":\"Booking not found: " + bookingId + "\"}")));
+
+        String payload = """
+                {
+                  "bookingId": "%s",
+                  "carerId": "%s",
+                  "bookedBy": "synthetic-admin",
+                  "startTime": "2027-01-15T08:00:00",
+                  "endTime": "2027-01-15T16:00:00"
+                }
+                """.formatted(bookingId, carerId);
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(CorrelationIds.HEADER_NAME, "corr-orch-404")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_NOT_FOUND))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.detail", containsString("Booking not found: " + bookingId)))
+                .andExpect(jsonPath("$.correlationId").value("corr-orch-404"));
+    }
+
+    @Test
+    void assignCarer_AvailabilityConflict_TriggersPulloutCompensationAndReturnsConflictProblemDetail() throws Exception {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
-                .willReturn(serverError().withBody("Carer has overlapping availability blocks during this time")));
+                .willReturn(aResponse()
+                        .withStatus(409)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Carer has overlapping availability blocks during this time\"}")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(noContent()));
 
@@ -116,9 +172,12 @@ class BookingOrchestrationIntegrationTest {
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.error", containsString("overlapping availability blocks")));
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail", containsString("overlapping availability blocks")))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
@@ -126,7 +185,7 @@ class BookingOrchestrationIntegrationTest {
     }
 
     @Test
-    void assignCarer_CompensationAlsoFails_SurfacesManualInterventionError() throws Exception {
+    void assignCarer_CompensationAlsoFails_SurfacesUnknownOutcomeProblemDetail() throws Exception {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
@@ -150,13 +209,17 @@ class BookingOrchestrationIntegrationTest {
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.error").value("Carer assignment failed and rollback failed. Manual intervention required."));
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_ROLLBACK_FAILED))
+                .andExpect(jsonPath("$.title").value("Manual Intervention Required"))
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.outcome").value("UNKNOWN"))
+                .andExpect(jsonPath("$.detail").value("Carer assignment failed and rollback failed. Manual intervention required."));
     }
 
     @Test
-    void assignCarer_OpenForwardCircuitBreaker_DoesNotBlockPulloutCompensation() throws Exception {
+    void assignCarer_OpenForwardCircuitBreaker_ReturnsServiceUnavailableAndDoesNotBlockPulloutCompensation() throws Exception {
         // Trigger 3 failed forward bookings + 2 successful bookings to reach minimumNumberOfCalls=5
         // with 60% failure rate (> 50% threshold), opening the forward 'booking-service' breaker right
         // after the second success; when Phase 2 then fails, pullout compensation must still execute.
@@ -176,7 +239,7 @@ class BookingOrchestrationIntegrationTest {
                                       "endTime": "2027-01-15T16:00:00"
                                     }
                                     """.formatted(failedBookingId, carerId)))
-                    .andExpect(status().isBadRequest());
+                    .andExpect(status().isBadGateway());
         }
 
         UUID okBookingId = UUID.randomUUID();
@@ -203,7 +266,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + compensatedCarerId + "/availability/block"))
-                .willReturn(serverError().withBody("Overlapping block")));
+                .willReturn(aResponse().withStatus(409).withBody("Overlapping block")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout"))
                 .willReturn(noContent()));
 
@@ -218,10 +281,27 @@ class BookingOrchestrationIntegrationTest {
                                   "endTime": "2027-01-15T16:00:00"
                                 }
                                 """.formatted(compensatedBookingId, compensatedCarerId)))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error", containsString("Overlapping block")));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail", containsString("Overlapping block")));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout")));
+
+        // Next forward call hits the open circuit breaker and returns 503 Service Unavailable
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin",
+                                  "startTime": "2027-01-15T08:00:00",
+                                  "endTime": "2027-01-15T16:00:00"
+                                }
+                                """.formatted(UUID.randomUUID(), UUID.randomUUID())))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE))
+                .andExpect(jsonPath("$.status").value(503));
     }
 
     @Test
@@ -233,7 +313,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
-                .willReturn(serverError().withBody(
+                .willReturn(aResponse().withStatus(409).withBody(
                         "Overlap for secret.carer@example.test (+447700900555) on overlapping availability blocks")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(noContent()));
@@ -252,11 +332,13 @@ class BookingOrchestrationIntegrationTest {
                         .header(CorrelationIds.HEADER_NAME, correlationId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(header().string(CorrelationIds.HEADER_NAME, correlationId))
-                .andExpect(jsonPath("$.error", containsString("overlapping availability blocks")))
-                .andExpect(jsonPath("$.error", not(containsString("secret.carer@example.test"))))
-                .andExpect(jsonPath("$.error", not(containsString("447700900555"))));
+                .andExpect(jsonPath("$.correlationId").value(correlationId))
+                .andExpect(jsonPath("$.detail", containsString("overlapping availability blocks")))
+                .andExpect(jsonPath("$.detail", not(containsString("secret.carer@example.test"))))
+                .andExpect(jsonPath("$.detail", not(containsString("447700900555"))));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo(correlationId)));

@@ -4,6 +4,9 @@ import tools.jackson.databind.json.JsonMapper;
 import com.healthcare.staffing.booking.controller.BookingController;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.repository.BookingRepository;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -155,5 +158,42 @@ class BookingServiceTest {
         assertEquals(new BigDecimal("25"), booking.getHourlyRate());
         verify(bookingRepository, never()).save(any());
         verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void getBookingThrowsResourceNotFoundExceptionWhenMissing() {
+        UUID missingId = UUID.randomUUID();
+        when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class, () -> bookingService.getBooking(missingId));
+    }
+
+    @Test
+    void bookCarerThrowsDomainConflictExceptionWhenNotOpen() {
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
+        verify(bookingRepository, never()).save(any());
+    }
+
+    @Test
+    void pulloutCarerThrowsDomainConflictExceptionWhenCarerNotAssigned() {
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(UUID.randomUUID());
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.pulloutCarer(booking.getId(), UUID.randomUUID(), "reason", "admin"));
+        verify(bookingRepository, never()).save(any());
+    }
+
+    @Test
+    void updateBookingRejectsNullUpdatesMap() {
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.updateBooking(UUID.randomUUID(), null, "test"));
     }
 }

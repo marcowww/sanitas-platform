@@ -3,6 +3,7 @@ package com.healthcare.staffing.readapi.controller;
 import com.healthcare.staffing.readapi.service.ReadProjectionService;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -33,6 +34,7 @@ public class ReadApiController {
         List<EligibleShiftDto> eligibleShifts;
         
         if (maxDistance != null) {
+            validateMaxDistance(maxDistance);
             eligibleShifts = readProjectionService.getEligibleShiftsForCarerWithinDistance(carerId, maxDistance);
         } else if (sortByDistance) {
             eligibleShifts = readProjectionService.getEligibleShiftsForCarerSortedByDistance(carerId);
@@ -55,6 +57,7 @@ public class ReadApiController {
         List<EligibleCarerDto> eligibleCarers;
         
         if (maxDistance != null) {
+            validateMaxDistance(maxDistance);
             eligibleCarers = readProjectionService.getEligibleCarersForShiftWithinDistance(shiftId, maxDistance);
         } else if (sortByDistance) {
             eligibleCarers = readProjectionService.getEligibleCarersForShiftSortedByDistance(shiftId);
@@ -128,6 +131,12 @@ public class ReadApiController {
     @GetMapping("/health")
     public ResponseEntity<HealthResponse> health() {
         return ResponseEntity.ok(new HealthResponse("Read API Service is healthy", System.currentTimeMillis()));
+    }
+
+    private static void validateMaxDistance(Double maxDistance) {
+        if (!Double.isFinite(maxDistance) || maxDistance < 0.0) {
+            throw new DomainValidationException("maxDistance must be a finite non-negative number");
+        }
     }
 
     // Response DTOs

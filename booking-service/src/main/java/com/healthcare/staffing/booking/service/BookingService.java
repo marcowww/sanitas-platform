@@ -2,6 +2,9 @@ package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.repository.BookingRepository;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.*;
 import com.healthcare.staffing.shared.util.DecimalValues;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,8 +57,11 @@ public class BookingService {
     }
 
     public Booking updateBooking(UUID bookingId, Map<String, Object> updates, String modificationReason) {
+        if (updates == null) {
+            throw new DomainValidationException("updates must not be null");
+        }
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
         Map<String, Object> changedFields = new HashMap<>();
         
@@ -138,7 +144,7 @@ public class BookingService {
 
     public void cancelBooking(UUID bookingId, String cancellationReason, String cancelledBy) {
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
         booking.setStatus(Booking.BookingStatus.CANCELLED);
         bookingRepository.save(booking);
@@ -150,10 +156,10 @@ public class BookingService {
 
     public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
         if (booking.getStatus() != Booking.BookingStatus.OPEN) {
-            throw new RuntimeException("Booking is not available for assignment");
+            throw new DomainConflictException("Booking is not available for assignment");
         }
         
         booking.setAssignedCarerId(carerId);
@@ -167,10 +173,10 @@ public class BookingService {
 
     public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
         if (!carerId.equals(booking.getAssignedCarerId())) {
-            throw new RuntimeException("Carer is not assigned to this booking");
+            throw new DomainConflictException("Carer is not assigned to this booking");
         }
         
         booking.setAssignedCarerId(null);
@@ -184,7 +190,7 @@ public class BookingService {
 
     public Booking getBooking(UUID bookingId) {
         return bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new RuntimeException("Booking not found: " + bookingId));
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
     }
 
     public List<Booking> getAllBookings() {
