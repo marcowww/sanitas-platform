@@ -33,6 +33,25 @@ class CheckStackSecurityTest(unittest.TestCase):
         self.assertEqual([], MOD.check_gradle_wrapper(root))
         self.assertEqual([], MOD.check_compose_hygiene(root))
 
+    def test_gradle_wrapper_invariants_accept_official_releases_and_reject_unsafe_config(self) -> None:
+        valid_994 = {
+            "distributionUrl": r"https\://services.gradle.org/distributions/gradle-9.9.4-bin.zip",
+            "distributionSha256Sum": "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b",
+            "validateDistributionUrl": "true",
+        }
+        self.assertEqual([], MOD.check_gradle_wrapper_properties(valid_994))
+
+        unsafe = {
+            "distributionUrl": r"http\://evil.example/gradle-9.9.4-bin.zip",
+            "distributionSha256Sum": "not-a-sha256",
+            "validateDistributionUrl": "false",
+        }
+        errs = MOD.check_gradle_wrapper_properties(unsafe)
+        self.assertEqual(3, len(errs))
+        self.assertTrue(any("official HTTPS Gradle release" in e for e in errs))
+        self.assertTrue(any("distributionSha256Sum" in e for e in errs))
+        self.assertTrue(any("validateDistributionUrl=true" in e for e in errs))
+
     def test_rejects_floating_latest_and_unpinned_image(self) -> None:
         errs = MOD.check_compose_data({"services": {"app": valid_service(image="redis:latest")}})
         self.assertTrue(any("floating ':latest'" in e for e in errs))

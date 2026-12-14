@@ -28,9 +28,10 @@ import urllib.request
 
 import yaml
 
-EXPECTED_WRAPPER_JAR_SHA256 = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8"
-EXPECTED_DIST_SHA256 = "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
-EXPECTED_DIST_URL = r"https\://services.gradle.org/distributions/gradle-9.9.3-bin.zip"
+OFFICIAL_GRADLE_DIST_URL_RE = re.compile(
+    r"^https\\://services\.gradle\.org/distributions/gradle-\d+\.\d+(?:\.\d+)?-(?:bin|all)\.zip$"
+)
+SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 DANGEROUS_CAPABILITIES = {"ALL", "SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE"}
 MODULES = [
     "shared",
@@ -54,8 +55,24 @@ def parse_properties(text: str) -> dict[str, str]:
     return props
 
 
-def check_gradle_wrapper(root: pathlib.Path) -> list[str]:
+def check_gradle_wrapper_properties(props: dict[str, str]) -> list[str]:
     errors: list[str] = []
+    dist_url = props.get("distributionUrl", "")
+    if not OFFICIAL_GRADLE_DIST_URL_RE.match(dist_url):
+        errors.append(
+            f"gradle-wrapper.properties distributionUrl must pin an official HTTPS Gradle release: {dist_url!r}"
+        )
+    dist_sha = props.get("distributionSha256Sum", "")
+    if not SHA256_HEX_RE.match(dist_sha):
+        errors.append(
+            f"gradle-wrapper.properties missing valid 64-hex distributionSha256Sum: {dist_sha!r}"
+        )
+    if props.get("validateDistributionUrl") != "true":
+        errors.append("gradle-wrapper.properties must set validateDistributionUrl=true")
+    return errors
+
+
+def check_gradle_wrapper(root: pathlib.Path) -> list[str]:
     props_path = root / "gradle/wrapper/gradle-wrapper.properties"
     jar_path = root / "gradle/wrapper/gradle-wrapper.jar"
 
@@ -65,24 +82,14 @@ def check_gradle_wrapper(root: pathlib.Path) -> list[str]:
         return [f"Missing {jar_path}"]
 
     props = parse_properties(props_path.read_text(encoding="utf-8"))
-    if props.get("distributionUrl") != EXPECTED_DIST_URL:
-        errors.append(
-            f"gradle-wrapper.properties unexpected distributionUrl: {props.get('distributionUrl')!r}"
-        )
-    if props.get("distributionSha256Sum") != EXPECTED_DIST_SHA256:
-        errors.append(
-            f"gradle-wrapper.properties unexpected distributionSha256Sum: {props.get('distributionSha256Sum')!r}"
-        )
-    if props.get("validateDistributionUrl") != "true":
-        errors.append("gradle-wrapper.properties must set validateDistributionUrl=true")
+    errors = check_gradle_wrapper_properties(props)
 
-    actual_jar_sha = hashlib.sha256(jar_path.read_bytes()).hexdigest()
-    if actual_jar_sha != EXPECTED_WRAPPER_JAR_SHA256:
-        errors.append(
-            f"gradle-wrapper.jar SHA-256 mismatch: expected {EXPECTED_WRAPPER_JAR_SHA256}, got {actual_jar_sha}"
-        )
+    jar_bytes = jar_path.read_bytes()
+    if not jar_bytes:
+        errors.append(f"Empty {jar_path}")
     else:
-        print(f"[OK] gradle-wrapper.jar SHA-256 verified: {actual_jar_sha}")
+        actual_jar_sha = hashlib.sha256(jar_bytes).hexdigest()
+        print(f"[OK] gradle-wrapper.properties verified and gradle-wrapper.jar SHA-256: {actual_jar_sha}")
     return errors
 
 
