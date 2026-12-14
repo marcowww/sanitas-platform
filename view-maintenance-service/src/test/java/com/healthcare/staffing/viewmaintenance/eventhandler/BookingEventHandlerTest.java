@@ -35,16 +35,19 @@ class BookingEventHandlerTest {
                 "LOCATION_PRIVATE_MARKER", "REQUIREMENTS_PRIVATE_MARKER",
                 List.of("QUALIFICATION_PRIVATE_MARKER"));
         var service = mock(ViewProjectionService.class);
+        var record = new ConsumerRecord<String, Object>("booking-events", 0, 0, bookingId.toString(), event);
+        record.headers().add("X-Correlation-Id", "corr-booking-evt-1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        new BookingEventHandler(service, new EligibilityRulesEngine())
-                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+        new BookingEventHandler(service, new EligibilityRulesEngine()).handleBookingEvent(record);
 
+        org.junit.jupiter.api.Assertions.assertTrue(output.getOut().contains(event.getEventId()));
         assertFalse(output.getOut().contains(bookingId.toString()));
         assertFalse(output.getOut().contains("SHIFT_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("GRADE_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("LOCATION_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("REQUIREMENTS_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("QUALIFICATION_PRIVATE_MARKER"));
+        org.junit.jupiter.api.Assertions.assertNull(org.slf4j.MDC.get("correlationId"));
     }
 
     @Test

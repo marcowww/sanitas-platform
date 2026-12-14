@@ -42,3 +42,5 @@ logging:
   level:
     com.healthcare.staffing: INFO
     org.springframework.kafka: INFO
+  pattern:
+    level: "%5p [corr=%X{correlationId:-}]"

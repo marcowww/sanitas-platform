@@ -34,4 +34,9 @@ public abstract class BookingEvent {
     public String getEventType() { return eventType; }
     public LocalDateTime getTimestamp() { return timestamp; }
     public String getEventId() { return eventId; }
+
+    @Override
+    public String toString() {
+        return eventType + "[eventId=" + eventId + "]";
+    }
 }

@@ -3,15 +3,18 @@ package com.healthcare.staffing.viewmaintenance.eventhandler;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.DecimalValues;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,21 +38,30 @@ public class BookingEventHandler {
 
     @KafkaListener(topics = "booking-events", groupId = "${spring.kafka.consumer.group-id}")
     public void handleBookingEvent(ConsumerRecord<String, Object> record) {
-        Object event = record.value();
-        log.info("Received booking event of type: {}", event.getClass().getSimpleName());
-        
-        if (event instanceof BookingCreated) {
-            handleBookingCreated((BookingCreated) event);
-        } else if (event instanceof BookingModified) {
-            handleBookingModified((BookingModified) event);
-        } else if (event instanceof BookingCancelled) {
-            handleBookingCancelled((BookingCancelled) event);
-        } else if (event instanceof BookingBooked) {
-            handleBookingBooked((BookingBooked) event);
-        } else if (event instanceof BookingPullout) {
-            handleBookingPullout((BookingPullout) event);
-        } else {
-            log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
+        Header correlationHeader = record.headers().lastHeader(CorrelationIds.HEADER_NAME);
+        String correlationId = CorrelationIds.normalizeOrGenerate(
+                correlationHeader != null ? correlationHeader.value() : null);
+        MDC.put(CorrelationIds.MDC_KEY, correlationId);
+        try {
+            Object event = record.value();
+            String eventId = (event instanceof BookingEvent bookingEvent) ? bookingEvent.getEventId() : "unknown";
+            log.info("Received booking event type={} eventId={}", event.getClass().getSimpleName(), eventId);
+
+            if (event instanceof BookingCreated) {
+                handleBookingCreated((BookingCreated) event);
+            } else if (event instanceof BookingModified) {
+                handleBookingModified((BookingModified) event);
+            } else if (event instanceof BookingCancelled) {
+                handleBookingCancelled((BookingCancelled) event);
+            } else if (event instanceof BookingBooked) {
+                handleBookingBooked((BookingBooked) event);
+            } else if (event instanceof BookingPullout) {
+                handleBookingPullout((BookingPullout) event);
+            } else {
+                log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
+            }
+        } finally {
+            MDC.remove(CorrelationIds.MDC_KEY);
         }
     }
 

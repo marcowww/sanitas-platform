@@ -25,10 +25,12 @@ class CarerEventHandlerTest {
                 "GRADE_PRIVATE_MARKER", List.of("QUALIFICATION_PRIVATE_MARKER"),
                 "VISA_STATUS_PRIVATE_MARKER", 20);
         var service = mock(ViewProjectionService.class);
+        var record = new ConsumerRecord<String, Object>("carer-events", 0, 0, carerId.toString(), event);
+        record.headers().add("X-Correlation-Id", "corr-carer-evt-1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        new CarerEventHandler(service, new EligibilityRulesEngine())
-                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), event));
+        new CarerEventHandler(service, new EligibilityRulesEngine()).handleCarerEvent(record);
 
+        org.junit.jupiter.api.Assertions.assertTrue(output.getOut().contains(event.getEventId()));
         assertFalse(output.getOut().contains(carerId.toString()));
         assertFalse(output.getOut().contains("FIRST_NAME_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("LAST_NAME_PRIVATE_MARKER"));
@@ -38,5 +40,6 @@ class CarerEventHandlerTest {
         assertFalse(output.getOut().contains("GRADE_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("QUALIFICATION_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("VISA_STATUS_PRIVATE_MARKER"));
+        org.junit.jupiter.api.Assertions.assertNull(org.slf4j.MDC.get("correlationId"));
     }
 }

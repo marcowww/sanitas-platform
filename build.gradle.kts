@@ -38,6 +38,20 @@ subprojects {
         testImplementation("org.mockito:mockito-core")
         testImplementation("org.mockito:mockito-junit-jupiter")
         testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+        constraints {
+            // Remediate transitive CVEs in kafka-clients 4.2.2 compression codecs across all modules/test classpaths:
+            // CVE-2026-106449 / CVE-2026-106450 / CVE-2026-106451 (fixed >= 1.11.4)
+            implementation("at.yawk.lz4:lz4-java:1.15.0") {
+                because("Fixes GHSA-343h-94h5-c4wr, GHSA-gm45-99xc-r7wv, GHSA-mcr4-qmvw-px4g in kafka-clients transitive lz4-java 1.11.2")
+            }
+            testImplementation("at.yawk.lz4:lz4-java:1.15.0")
+            // CVE-2026-93451 / CVE-2026-108106 / CVE-2026-116590 (fixed >= 1.1.10.9)
+            implementation("org.xerial.snappy:snappy-java:1.1.10.12") {
+                because("Fixes GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7 in kafka-clients transitive snappy-java 1.1.10.7")
+            }
+            testImplementation("org.xerial.snappy:snappy-java:1.1.10.12")
+        }
     }
 
     tasks.withType<Test> {
@@ -73,16 +87,5 @@ configure(subprojects.filter {
     dependencies {
         implementation("org.springframework.boot:spring-boot-starter-kafka")
         testImplementation("org.springframework.boot:spring-boot-starter-kafka-test")
-        constraints {
-            // Remediate transitive CVEs in kafka-clients 4.2.2 compression codecs (checked 2026-12-05):
-            // CVE-2026-106449 / CVE-2026-106450 / CVE-2026-106451 (fixed >= 1.11.4)
-            implementation("at.yawk.lz4:lz4-java:1.15.0") {
-                because("Fixes GHSA-343h-94h5-c4wr, GHSA-gm45-99xc-r7wv, GHSA-mcr4-qmvw-px4g in kafka-clients transitive lz4-java 1.11.2")
-            }
-            // CVE-2026-93451 / CVE-2026-108106 / CVE-2026-116590 (fixed >= 1.1.10.9)
-            implementation("org.xerial.snappy:snappy-java:1.1.10.12") {
-                because("Fixes GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7 in kafka-clients transitive snappy-java 1.1.10.7")
-            }
-        }
     }
 }
