@@ -67,8 +67,7 @@ management:
 # Logging
 logging:
   level:
-    com.healthcare.staffing.orchestration: DEBUG
-    io.github.resilience4j: DEBUG
+    com.healthcare.staffing.orchestration: INFO
+    io.github.resilience4j: INFO
   pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
-    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+    level: "%5p [corr=%X{correlationId:-}]"

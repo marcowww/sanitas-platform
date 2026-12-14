@@ -32,6 +32,7 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
       properties:
+        interceptor.classes: com.healthcare.staffing.shared.logging.CorrelationIdKafkaProducerInterceptor
         spring.json.type.mapping: |
           NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer,
           CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated
@@ -47,5 +48,7 @@ management:
 
 logging:
   level:
-    com.healthcare.staffing: DEBUG
+    com.healthcare.staffing: INFO
     org.springframework.kafka: INFO
+  pattern:
+    level: "%5p [corr=%X{correlationId:-}]"

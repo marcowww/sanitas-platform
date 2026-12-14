@@ -29,8 +29,7 @@ public class BookingOrchestrationController {
     
     @PostMapping("/assign-carer")
     public ResponseEntity<Map<String, Object>> assignCarer(@Valid @RequestBody AssignCarerRequest request) {
-        logger.info("Received carer assignment request - Booking: {}, Carer: {}", 
-            request.getBookingId(), request.getCarerId());
+        logger.info("Received carer assignment request");
         
         Map<String, Object> response = new HashMap<>();
         
@@ -48,14 +47,12 @@ public class BookingOrchestrationController {
             response.put("bookingId", request.getBookingId());
             response.put("carerId", request.getCarerId());
             
-            logger.info("Successfully assigned carer {} to booking {}", 
-                request.getCarerId(), request.getBookingId());
+            logger.info("Successfully completed carer assignment");
             
             return ResponseEntity.ok(response);
             
         } catch (BookingOrchestrationService.OrchestrationException e) {
-            logger.error("Failed to assign carer {} to booking {}: {}", 
-                request.getCarerId(), request.getBookingId(), e.getMessage());
+            logger.error("Carer assignment failed");
             
             response.put("success", false);
             response.put("error", e.getMessage());
@@ -64,8 +61,8 @@ public class BookingOrchestrationController {
             
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
         } catch (Exception e) {
-            logger.error("Unexpected error during carer assignment for booking {}: {}", 
-                request.getBookingId(), e.getMessage(), e);
+            logger.error("Unexpected error during carer assignment; exception type: {}",
+                    e.getClass().getSimpleName());
             
             response.put("success", false);
             response.put("error", "Internal server error occurred");
@@ -78,8 +75,7 @@ public class BookingOrchestrationController {
     
     @PostMapping("/remove-carer")
     public ResponseEntity<Map<String, Object>> removeCarer(@Valid @RequestBody RemoveCarerRequest request) {
-        logger.info("Received carer removal request - Booking: {}, Carer: {}", 
-            request.getBookingId(), request.getCarerId());
+        logger.info("Received carer removal request");
         
         Map<String, Object> response = new HashMap<>();
         
@@ -96,14 +92,12 @@ public class BookingOrchestrationController {
             response.put("bookingId", request.getBookingId());
             response.put("carerId", request.getCarerId());
             
-            logger.info("Successfully removed carer {} from booking {}", 
-                request.getCarerId(), request.getBookingId());
+            logger.info("Successfully completed carer removal");
             
             return ResponseEntity.ok(response);
             
         } catch (BookingOrchestrationService.OrchestrationException e) {
-            logger.error("Failed to remove carer {} from booking {}: {}", 
-                request.getCarerId(), request.getBookingId(), e.getMessage());
+            logger.error("Carer removal failed");
             
             response.put("success", false);
             response.put("error", e.getMessage());
@@ -112,8 +106,8 @@ public class BookingOrchestrationController {
             
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
         } catch (Exception e) {
-            logger.error("Unexpected error during carer removal for booking {}: {}", 
-                request.getBookingId(), e.getMessage(), e);
+            logger.error("Unexpected error during carer removal; exception type: {}",
+                    e.getClass().getSimpleName());
             
             response.put("success", false);
             response.put("error", "Internal server error occurred");

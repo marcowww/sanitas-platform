@@ -23,4 +23,6 @@ management:
 
 logging:
   level:
-    com.healthcare.staffing: DEBUG
+    com.healthcare.staffing: INFO
+  pattern:
+    level: "%5p [corr=%X{correlationId:-}]"
