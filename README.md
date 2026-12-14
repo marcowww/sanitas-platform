@@ -1,6 +1,14 @@
-# Healthcare Staffing CQRS Platform
+# Sanitas Platform
 
-A **Command Query Responsibility Segregation (CQRS)** prototype for a healthcare staffing platform, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 17**.
+An open-source healthcare staffing platform using **Command Query Responsibility Segregation (CQRS)** and event-driven microservices, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 17**.
+
+## 🎯 Mission
+
+**Sanitas** is open-source, provider-led healthcare staffing software built to help care providers connect open shifts directly with qualified, available healthcare professionals — with the aim of widening access to care and reducing staffing friction and agency overhead.
+
+Providers publish shifts, discover eligible professionals, and fill shifts through invitations (including targeted outreach to preferred carers), applications, or permitted direct claims, while recording published rates and confirmed worked hours. Professionals manage their availability and directory visibility, review opportunities, and track assignments through reusable APIs and open-source web interfaces.
+
+Sanitas is designed around an internationally reusable core (addressing UK healthcare rules first) that supports a single organisation running its own instance, multiple organisations sharing an instance with strict tenancy isolation, and — eventually — independent instances opting in to connect their professional directories and share third-party verification records. Patient records, clinical decisions, invoicing, payroll, and payments sit intentionally outside the product boundary. See [ROADMAP.md](ROADMAP.md) for the full product roadmap and phase plan.
 
 ## 🏗️ Architecture Overview
 
@@ -32,6 +40,60 @@ The relationship can change even when the booking itself does not. A carer movin
 The reverse is also true. A booking's requirements, location or time can change, affecting the set of carers who match it and each affected carer's list of shifts. For example, a shift might require a children's services qualification, or a patient's circumstances might introduce a preference for a woman carer where applicable. These are examples of changing requirements, not fixed rules that define the architecture.
 
 The intended design is to recalculate or adjust affected projections whenever relevant facts change, in either direction. A change to one record can therefore update many read views. Processing is asynchronous: a successful write can be visible in the write model before its effects appear in the read API. Queries may temporarily return stale results, so an authoritative command must still enforce its own invariants.
+
+### Target Complete Architecture
+
+Beyond the current five-service prototype, the complete platform follows a **phased, domain-aligned multi-service architecture** with strict database-per-service isolation, transactional-outbox Kafka events, and advisory CQRS read projections ([ADR 0001](docs/adr/0001-service-boundaries-and-auth.md), [ROADMAP.md](ROADMAP.md)). Building on the hardened core (`booking-service` evolving into grouped bookings and shifts, `carer-service` for organisation-private records and availability, `booking-orchestration-service` for durable, concurrency-safe cross-service assignment sagas, `view-maintenance-service`, and `read-api-service`), the full architecture adds dedicated services as each roadmap phase lands: **`invitation-service`** for targeted shift outreach and expiry, **`organisation-service`** for organisations and facilities, **`compliance-service`** paired with a shared deterministic eligibility rule library (so advisory feeds and write-side revalidation run identical rules), **`directory-service`** keeping opt-in shared listings, verifications, and cross-instance federation physically isolated from organisation-private carer databases, and **`notification-service`** for asynchronous push/SMS/email alerts. Every HTTP service enforces tenancy and role boundaries as a standard **OIDC JWT** resource server (backed by Keycloak or an external identity provider for pilot and production) with **Dual-JWT service-to-service authorization** preventing direct-service bypass, served to users through open-source provider and professional web interfaces. *(Services beyond the current five modules represent the decided target architecture and are not yet implemented.)*
+
+```mermaid
+flowchart TB
+  Clients["Provider and Professional Web UI / API Clients"]
+  IdP["OIDC Identity Provider (Keycloak or External OIDC)"]
+
+  Clients -->|OIDC Login and JWT| IdP
+  Clients -->|User JWT Commands| Orch
+  Clients -->|User JWT Commands| Inv
+  Clients -->|User JWT Queries| ReadAPI
+
+  subgraph Core["Core Write and Orchestration Services (PostgreSQL per Service)"]
+    Orch["booking-orchestration-service (orchestration_db)"]
+    Booking["booking-service (booking_db)"]
+    Carer["carer-service (carer_db, org-private)"]
+  end
+
+  subgraph Planned["Phased Domain Services (PostgreSQL per Service)"]
+    Inv["invitation-service (Phase 2, invitation_db)"]
+    Org["organisation-service (Phase 3, organisation_db)"]
+    Comp["compliance-service (Phase 5, compliance_db)"]
+    Dir["directory-service (Phase 6-7, directory_db, isolated)"]
+  end
+
+  Inv -->|Dual-JWT Accept| Orch
+  Orch -->|Dual-JWT Book or Pullout| Booking
+  Orch -->|Dual-JWT Block or Unblock| Carer
+  Orch -.->|Shift-Time Compliance Check| Comp
+
+  Kafka["Apache Kafka 4 KRaft (Versioned Outbox Events)"]
+  Booking -->|Outbox Events| Kafka
+  Carer -->|Outbox Events| Kafka
+  Inv -->|Outbox Events| Kafka
+  Org -->|Outbox Events| Kafka
+  Comp -->|Outbox Events| Kafka
+  Dir -->|Outbox Events| Kafka
+  Kafka -.->|Supersede Competing Invites| Inv
+
+  subgraph ReadAndAsync["CQRS Advisory Read Side and Async Consumers"]
+    ViewMaint["view-maintenance-service"]
+    Redis[("Redis 8 Advisory Projections")]
+    ReadAPI["read-api-service"]
+    Notify["notification-service (Phase 8, notification_db)"]
+  end
+
+  Kafka --> ViewMaint
+  ViewMaint --> Redis
+  ReadAPI --> Redis
+  Kafka --> Notify
+```
 
 ### Prototype scope
 
