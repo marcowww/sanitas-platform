@@ -2,9 +2,11 @@ package com.healthcare.staffing.orchestration.service;
 
 import com.healthcare.staffing.orchestration.client.BookingServiceClient;
 import com.healthcare.staffing.orchestration.client.CarerServiceClient;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -56,17 +58,19 @@ public class BookingOrchestrationService {
                 } catch (Exception rollbackException) {
                     logger.error("Critical: booking rollback failed for bookingId={}; manual intervention required", bookingId);
                     throw new OrchestrationException(
-                        "Carer assignment failed and rollback failed. Manual intervention required.", 
+                        "Carer assignment failed and rollback failed. Manual intervention required.",
+                        HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                        true,
                         rollbackException);
                 }
                 
-                throw new OrchestrationException("Carer not available: " + e.getMessage(), e);
+                throw new OrchestrationException("Carer not available: " + e.getMessage(), e.getStatusCode(), e);
             }
             
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1 failed - no rollback needed
             logger.error("Booking service rejected carer assignment for bookingId={}", bookingId);
-            throw new OrchestrationException("Booking not available: " + e.getMessage(), e);
+            throw new OrchestrationException("Booking not available: " + e.getMessage(), e.getStatusCode(), e);
         }
     }
     
@@ -100,23 +104,29 @@ public class BookingOrchestrationService {
                 } catch (Exception rollbackException) {
                     logger.error("Critical: booking removal rollback failed for bookingId={}; manual intervention required", bookingId);
                     throw new OrchestrationException(
-                        "Carer removal failed and rollback failed. Manual intervention required.", 
+                        "Carer removal failed and rollback failed. Manual intervention required.",
+                        HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                        true,
                         rollbackException);
                 }
                 
-                throw new OrchestrationException("Failed to unblock carer availability: " + e.getMessage(), e);
+                throw new OrchestrationException("Failed to unblock carer availability: " + e.getMessage(), e.getStatusCode(), e);
             }
             
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1 failed - no rollback needed
             logger.error("Booking service rejected carer removal for bookingId={}", bookingId);
-            throw new OrchestrationException("Failed to remove carer from booking: " + e.getMessage(), e);
+            throw new OrchestrationException("Failed to remove carer from booking: " + e.getMessage(), e.getStatusCode(), e);
         }
     }
     
-    public static class OrchestrationException extends RuntimeException {
-        public OrchestrationException(String message, Throwable cause) {
-            super(message, cause);
+    public static class OrchestrationException extends DownstreamServiceException {
+        public OrchestrationException(String message, int statusCode, Throwable cause) {
+            super(message, statusCode, cause);
+        }
+
+        public OrchestrationException(String message, int statusCode, boolean unknownOutcome, Throwable cause) {
+            super(message, statusCode, unknownOutcome, cause);
         }
     }
 }

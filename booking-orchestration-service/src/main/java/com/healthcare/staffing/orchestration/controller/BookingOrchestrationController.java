@@ -6,7 +6,6 @@ import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -31,91 +30,45 @@ public class BookingOrchestrationController {
     public ResponseEntity<Map<String, Object>> assignCarer(@Valid @RequestBody AssignCarerRequest request) {
         logger.info("Received carer assignment request");
         
-        Map<String, Object> response = new HashMap<>();
+        orchestrationService.assignCarerToBooking(
+            request.getBookingId(),
+            request.getCarerId(),
+            request.getBookedBy(),
+            request.getStartTime(),
+            request.getEndTime()
+        );
         
-        try {
-            orchestrationService.assignCarerToBooking(
-                request.getBookingId(),
-                request.getCarerId(),
-                request.getBookedBy(),
-                request.getStartTime(),
-                request.getEndTime()
-            );
-            
-            response.put("success", true);
-            response.put("message", "Carer successfully assigned to booking");
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            logger.info("Successfully completed carer assignment");
-            
-            return ResponseEntity.ok(response);
-            
-        } catch (BookingOrchestrationService.OrchestrationException e) {
-            logger.error("Carer assignment failed");
-            
-            response.put("success", false);
-            response.put("error", e.getMessage());
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
-        } catch (Exception e) {
-            logger.error("Unexpected error during carer assignment; exception type: {}",
-                    e.getClass().getSimpleName());
-            
-            response.put("success", false);
-            response.put("error", "Internal server error occurred");
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
-        }
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
+        response.put("message", "Carer successfully assigned to booking");
+        response.put("bookingId", request.getBookingId());
+        response.put("carerId", request.getCarerId());
+        
+        logger.info("Successfully completed carer assignment");
+        
+        return ResponseEntity.ok(response);
     }
     
     @PostMapping("/remove-carer")
     public ResponseEntity<Map<String, Object>> removeCarer(@Valid @RequestBody RemoveCarerRequest request) {
         logger.info("Received carer removal request");
         
-        Map<String, Object> response = new HashMap<>();
+        orchestrationService.removeCarerFromBooking(
+            request.getBookingId(),
+            request.getCarerId(),
+            request.getPulloutReason(),
+            request.getPulloutBy()
+        );
         
-        try {
-            orchestrationService.removeCarerFromBooking(
-                request.getBookingId(),
-                request.getCarerId(),
-                request.getPulloutReason(),
-                request.getPulloutBy()
-            );
-            
-            response.put("success", true);
-            response.put("message", "Carer successfully removed from booking");
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            logger.info("Successfully completed carer removal");
-            
-            return ResponseEntity.ok(response);
-            
-        } catch (BookingOrchestrationService.OrchestrationException e) {
-            logger.error("Carer removal failed");
-            
-            response.put("success", false);
-            response.put("error", e.getMessage());
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
-        } catch (Exception e) {
-            logger.error("Unexpected error during carer removal; exception type: {}",
-                    e.getClass().getSimpleName());
-            
-            response.put("success", false);
-            response.put("error", "Internal server error occurred");
-            response.put("bookingId", request.getBookingId());
-            response.put("carerId", request.getCarerId());
-            
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
-        }
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
+        response.put("message", "Carer successfully removed from booking");
+        response.put("bookingId", request.getBookingId());
+        response.put("carerId", request.getCarerId());
+        
+        logger.info("Successfully completed carer removal");
+        
+        return ResponseEntity.ok(response);
     }
     
     // Health check endpoint

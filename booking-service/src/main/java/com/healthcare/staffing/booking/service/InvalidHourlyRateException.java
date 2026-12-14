@@ -1,10 +1,8 @@
 package com.healthcare.staffing.booking.service;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.web.bind.annotation.ResponseStatus;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 
-@ResponseStatus(HttpStatus.BAD_REQUEST)
-public class InvalidHourlyRateException extends IllegalArgumentException {
+public class InvalidHourlyRateException extends DomainValidationException {
     public InvalidHourlyRateException(String message) {
         super(message);
     }

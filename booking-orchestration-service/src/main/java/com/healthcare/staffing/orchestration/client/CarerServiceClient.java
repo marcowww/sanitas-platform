@@ -3,13 +3,15 @@ package com.healthcare.staffing.orchestration.client;
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BlockAvailabilityRequest;
 import com.healthcare.staffing.orchestration.dto.UnblockAvailabilityRequest;
-import com.healthcare.staffing.shared.logging.CorrelationIds;
+import com.healthcare.staffing.shared.error.ApiProblemDetails;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -55,16 +57,21 @@ public class CarerServiceClient {
                 
             logger.info("Successfully blocked availability for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
             logger.error("Carer service rejected availability block for bookingId={} with HTTP status {}",
-                    bookingId, e.getStatusCode().value());
+                    bookingId, statusCode);
             throw new CarerServiceException(
-                    "Failed to block carer availability: " + CorrelationIds.sanitizeErrorDetail(
-                            e.getResponseBodyAsString(), e.getStatusCode().value()),
+                    "Failed to block carer availability: " + ApiProblemDetails.extractDownstreamDetail(
+                            e.getResponseBodyAsString(), statusCode),
+                    statusCode,
                     e);
         } catch (Exception e) {
             logger.error("Error calling carer service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());
-            throw new CarerServiceException("Carer service request failed", e);
+            throw new CarerServiceException(
+                    "Carer service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
         }
     }
     
@@ -88,16 +95,21 @@ public class CarerServiceClient {
                 
             logger.info("Successfully unblocked availability for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
             logger.error("Carer service rejected availability unblock for bookingId={} with HTTP status {}",
-                    bookingId, e.getStatusCode().value());
+                    bookingId, statusCode);
             throw new CarerServiceException(
-                    "Failed to unblock carer availability: " + CorrelationIds.sanitizeErrorDetail(
-                            e.getResponseBodyAsString(), e.getStatusCode().value()),
+                    "Failed to unblock carer availability: " + ApiProblemDetails.extractDownstreamDetail(
+                            e.getResponseBodyAsString(), statusCode),
+                    statusCode,
                     e);
         } catch (Exception e) {
             logger.error("Error calling carer service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());
-            throw new CarerServiceException("Carer service request failed", e);
+            throw new CarerServiceException(
+                    "Carer service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
         }
     }
     
@@ -105,12 +117,15 @@ public class CarerServiceClient {
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime, 
                                          LocalDateTime endTime, String blockedBy, CallNotPermittedException ex) {
         logger.error("Carer service circuit breaker activated for bookingId={}", bookingId);
-        throw new CarerServiceException("Carer service is currently unavailable", ex);
+        throw new CarerServiceException(
+                "Carer service is currently unavailable",
+                HttpStatus.SERVICE_UNAVAILABLE.value(),
+                ex);
     }
     
-    public static class CarerServiceException extends RuntimeException {
-        public CarerServiceException(String message, Throwable cause) {
-            super(message, cause);
+    public static class CarerServiceException extends DownstreamServiceException {
+        public CarerServiceException(String message, int statusCode, Throwable cause) {
+            super(message, statusCode, cause);
         }
     }
 }
