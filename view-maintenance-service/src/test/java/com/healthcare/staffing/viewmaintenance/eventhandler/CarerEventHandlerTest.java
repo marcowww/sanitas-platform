@@ -1,5 +1,6 @@
 package com.healthcare.staffing.viewmaintenance.eventhandler;
 
+import com.healthcare.staffing.shared.events.carer.CarerUpdated;
 import com.healthcare.staffing.shared.events.carer.NewCarer;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
@@ -8,12 +9,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(OutputCaptureExtension.class)
 class CarerEventHandlerTest {
@@ -41,5 +49,33 @@ class CarerEventHandlerTest {
         assertFalse(output.getOut().contains("QUALIFICATION_PRIVATE_MARKER"));
         assertFalse(output.getOut().contains("VISA_STATUS_PRIVATE_MARKER"));
         org.junit.jupiter.api.Assertions.assertNull(org.slf4j.MDC.get("correlationId"));
+    }
+
+    @Test
+    void updatesNumericMaxTravelDistanceAfterJsonRoundTripAndRejectsInvalidType() {
+        UUID carerId = UUID.randomUUID();
+        var projection = new EligibilityRulesEngine.CarerProjection(
+                carerId, "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
+                "RN", List.of("BLS"), "London", "CITIZEN", 25);
+        var service = mock(ViewProjectionService.class);
+        when(service.getCarerData(carerId)).thenReturn(projection);
+        when(service.getAllBookingIds()).thenReturn(Set.of());
+
+        var original = new CarerUpdated(carerId,
+                Map.of("maxTravelDistance", Map.of("old", 25, "new", 60)), "Relocated");
+        var mapper = JsonMapper.builder().build();
+        var roundTripped = mapper.readValue(mapper.writeValueAsBytes(original), CarerUpdated.class);
+
+        new CarerEventHandler(service, new EligibilityRulesEngine())
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), roundTripped));
+
+        assertEquals(60, projection.getMaxTravelDistance());
+        verify(service).storeCarerData(carerId, projection);
+
+        var invalidEvent = new CarerUpdated(carerId,
+                Map.of("maxTravelDistance", Map.of("old", 60, "new", "sixty")), "Bad payload");
+        assertThrows(IllegalArgumentException.class, () ->
+                new CarerEventHandler(service, new EligibilityRulesEngine())
+                        .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), invalidEvent)));
     }
 }

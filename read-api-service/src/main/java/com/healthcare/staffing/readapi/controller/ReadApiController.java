@@ -75,6 +75,7 @@ public class ReadApiController {
     public ResponseEntity<List<EligibleShiftDto>> getEligibleShiftsForCarerByLocation(
             @PathVariable UUID carerId, 
             @PathVariable String location) {
+        validateBoundedFilter(location, "location", 255);
         List<EligibleShiftDto> eligibleShifts = 
             readProjectionService.getEligibleShiftsForCarerByLocation(carerId, location);
         return ResponseEntity.ok(eligibleShifts);
@@ -87,6 +88,7 @@ public class ReadApiController {
     public ResponseEntity<List<EligibleCarerDto>> getEligibleCarersForShiftByGrade(
             @PathVariable UUID shiftId, 
             @PathVariable String grade) {
+        validateBoundedFilter(grade, "grade", 64);
         List<EligibleCarerDto> eligibleCarers = 
             readProjectionService.getEligibleCarersForShiftByGrade(shiftId, grade);
         return ResponseEntity.ok(eligibleCarers);
@@ -136,6 +138,15 @@ public class ReadApiController {
     private static void validateMaxDistance(Double maxDistance) {
         if (!Double.isFinite(maxDistance) || maxDistance < 0.0) {
             throw new DomainValidationException("maxDistance must be a finite non-negative number");
+        }
+    }
+
+    private static void validateBoundedFilter(String value, String fieldName, int maxLength) {
+        if (value == null || value.isBlank()) {
+            throw new DomainValidationException(fieldName + " must not be blank");
+        }
+        if (value.length() > maxLength) {
+            throw new DomainValidationException(fieldName + " must be at most " + maxLength + " characters");
         }
     }
 

@@ -3,6 +3,9 @@ package com.healthcare.staffing.orchestration.controller;
 import com.healthcare.staffing.orchestration.dto.AssignCarerRequest;
 import com.healthcare.staffing.orchestration.service.BookingOrchestrationService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,9 +85,18 @@ public class BookingOrchestrationController {
     
     // Remove carer request DTO
     public static class RemoveCarerRequest {
+        @NotNull(message = "bookingId is required")
         private UUID bookingId;
+
+        @NotNull(message = "carerId is required")
         private UUID carerId;
+
+        @NotBlank(message = "pulloutReason is required")
+        @Size(max = 500, message = "pulloutReason must be at most 500 characters")
         private String pulloutReason;
+
+        @NotBlank(message = "pulloutBy is required")
+        @Size(max = 255, message = "pulloutBy must be at most 255 characters")
         private String pulloutBy;
         
         public RemoveCarerRequest() {}

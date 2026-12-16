@@ -79,6 +79,18 @@ class ReadApiControllerTest {
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.detail").value("maxDistance must be a finite non-negative number"));
+
+        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts/location/{location}",
+                        UUID.randomUUID(), "L".repeat(256)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("location must be at most 255 characters"));
+
+        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers/grade/{grade}",
+                        UUID.randomUUID(), "G".repeat(65)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("grade must be at most 64 characters"));
     }
 
     @Test

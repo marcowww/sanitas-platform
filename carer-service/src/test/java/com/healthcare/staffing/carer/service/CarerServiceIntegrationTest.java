@@ -1,9 +1,13 @@
 package com.healthcare.staffing.carer.service;
 
 import com.healthcare.staffing.carer.domain.Carer;
+import com.healthcare.staffing.carer.dto.CarerResponse;
+import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,6 +69,18 @@ class CarerServiceIntegrationTest {
         DomainConflictException overlap = assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID(), "synthetic-admin"));
         assertTrue(overlap.getMessage().contains("overlapping"));
+
+        assertThrows(DomainValidationException.class, () ->
+                carerService.blockAvailability(carer.getId(), end, start, UUID.randomUUID(), "synthetic-admin"));
+
+        CarerUpdates updates = new CarerUpdates();
+        updates.setMaxTravelDistance(75);
+        Carer updated = carerService.updateCarer(carer.getId(), updates, "Relocated");
+        assertEquals(75, updated.getMaxTravelDistance());
+
+        PageResponse<CarerResponse> page = carerService.getCarers(0, 10);
+        assertEquals(1, page.content().size());
+        assertEquals(75, page.content().get(0).maxTravelDistance());
 
         assertThrows(ResourceNotFoundException.class, () ->
                 carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "synthetic-admin"));

@@ -1,9 +1,14 @@
 package com.healthcare.staffing.booking.controller;
 
+import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.dto.BookingResponse;
+import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.booking.service.InvalidHourlyRateException;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,14 +18,21 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -39,10 +51,80 @@ class BookingControllerTest {
     private BookingService bookingService;
 
     @Test
-    void invalidHourlyRateReturnsProblemDetailBadRequest() throws Exception {
+    void createBookingValidatesRequiredFieldsTimeRangeAndStrictRate() throws Exception {
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T16:00:00",
+                                  "endTime": "2027-05-01T08:00:00",
+                                  "grade": "RN",
+                                  "hourlyRate": 0,
+                                  "location": "London"
+                                }
+                                """.formatted(UUID.randomUUID())))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("endTime must be after startTime")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("hourlyRate must be positive")));
+
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T08:00:00",
+                                  "endTime": "2027-05-01T16:00:00",
+                                  "grade": "RN",
+                                  "hourlyRate": "35.00",
+                                  "location": "London"
+                                }
+                                """.formatted(UUID.randomUUID())))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("hourlyRate must be a JSON number"));
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void createBookingReturnsBookingResponseDto() throws Exception {
+        UUID facilityId = UUID.randomUUID();
+        Booking created = new Booking(
+                facilityId, "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", "ICU", List.of("BLS"));
+        when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(created);
+
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T08:00:00",
+                                  "endTime": "2027-05-01T16:00:00",
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London",
+                                  "specialRequirements": "ICU",
+                                  "requiredQualifications": ["BLS"]
+                                }
+                                """.formatted(facilityId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(created.getId().toString()))
+                .andExpect(jsonPath("$.hourlyRate").value(35.00))
+                .andExpect(jsonPath("$.status").value("OPEN"));
+    }
+
+    @Test
+    void invalidHourlyRateScaleReturnsProblemDetailBadRequest() throws Exception {
         UUID bookingId = UUID.randomUUID();
-        when(bookingService.updateBooking(any(), anyMap(), any()))
-                .thenThrow(new InvalidHourlyRateException("hourlyRate must be a finite number with at most two decimal places"));
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
                         .header("X-Correlation-Id", "corr-web-123")
@@ -54,21 +136,74 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
                 .andExpect(jsonPath("$.title").value("Validation Failed"))
                 .andExpect(jsonPath("$.status").value(400))
-                .andExpect(jsonPath("$.detail").value("hourlyRate must be a finite number with at most two decimal places"))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("hourlyRate must have at most 2 decimal places")))
                 .andExpect(jsonPath("$.instance").value("/api/bookings/" + bookingId))
                 .andExpect(jsonPath("$.correlationId").value("corr-web-123"))
                 .andExpect(jsonPath("$.timestamp").isNotEmpty());
     }
 
     @Test
+    void updateBookingRejectsNonNumericRateUnknownFieldAndBlankShift() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"hourlyRate\":\"27.50\"},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("hourlyRate must be a JSON number"));
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"unknownField\":\"bad\"},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Unknown update field: unknownField"));
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"shift\":\"   \"},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors", hasSize(greaterThanOrEqualTo(1))));
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void getAllBookingsReturnsPaginatedResponseAndValidatesBounds() throws Exception {
+        Booking booking = new Booking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        when(bookingService.getBookings(0, 10)).thenReturn(new PageResponse<>(
+                List.of(BookingResponse.from(booking)), 0, 10, 1L, 1, true, true));
+
+        mockMvc.perform(get("/api/bookings").param("page", "0").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
+
+        when(bookingService.getBookings(0, 101))
+                .thenThrow(new DomainValidationException("size must be between 1 and 100"));
+        mockMvc.perform(get("/api/bookings").param("page", "0").param("size", "101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("size must be between 1 and 100"));
+    }
+
+    @Test
     void replacesUnsafeOrMissingCorrelationIdHeaderWithGeneratedUuid() throws Exception {
-        when(bookingService.updateBooking(any(), anyMap(), any()))
+        when(bookingService.updateBooking(any(), any(BookingUpdates.class), any()))
                 .thenThrow(new InvalidHourlyRateException("invalid rate"));
 
         mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
                         .header("X-Correlation-Id", "bad value with spaces")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"updates\":{\"hourlyRate\":27.501},\"modificationReason\":\"test\"}"))
+                        .content("{\"updates\":{\"hourlyRate\":27.50},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(header().string("X-Correlation-Id",

@@ -1,19 +1,27 @@
 package com.healthcare.staffing.booking.controller;
 
-import tools.jackson.databind.annotation.JsonDeserialize;
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.dto.BookingResponse;
+import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
-import com.healthcare.staffing.shared.util.DecimalMapDeserializer;
+import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -28,7 +36,7 @@ public class BookingController {
     }
 
     @PostMapping
-    public ResponseEntity<Booking> createBooking(@Valid @RequestBody CreateBookingRequest request) {
+    public ResponseEntity<BookingResponse> createBooking(@Valid @RequestBody CreateBookingRequest request) {
         Booking booking = bookingService.createBooking(
             request.getFacilityId(),
             request.getShift(),
@@ -41,14 +49,14 @@ public class BookingController {
             request.getRequiredQualifications()
         );
         
-        return ResponseEntity.status(HttpStatus.CREATED).body(booking);
+        return ResponseEntity.status(HttpStatus.CREATED).body(BookingResponse.from(booking));
     }
 
     @PutMapping("/{bookingId}")
-    public ResponseEntity<Booking> updateBooking(@PathVariable UUID bookingId,
+    public ResponseEntity<BookingResponse> updateBooking(@PathVariable UUID bookingId,
                                                @Valid @RequestBody UpdateBookingRequest request) {
         Booking booking = bookingService.updateBooking(bookingId, request.getUpdates(), request.getModificationReason());
-        return ResponseEntity.ok(booking);
+        return ResponseEntity.ok(BookingResponse.from(booking));
     }
 
     @PostMapping("/{bookingId}/cancel")
@@ -73,28 +81,61 @@ public class BookingController {
     }
 
     @GetMapping("/{bookingId}")
-    public ResponseEntity<Booking> getBooking(@PathVariable UUID bookingId) {
+    public ResponseEntity<BookingResponse> getBooking(@PathVariable UUID bookingId) {
         Booking booking = bookingService.getBooking(bookingId);
-        return ResponseEntity.ok(booking);
+        return ResponseEntity.ok(BookingResponse.from(booking));
     }
 
     @GetMapping
-    public ResponseEntity<List<Booking>> getAllBookings() {
-        List<Booking> bookings = bookingService.getAllBookings();
+    public ResponseEntity<PageResponse<BookingResponse>> getAllBookings(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        PageResponse<BookingResponse> bookings = bookingService.getBookings(page, size);
         return ResponseEntity.ok(bookings);
     }
 
     // Request DTOs
     public static class CreateBookingRequest {
+        @NotNull(message = "facilityId is required")
         private UUID facilityId;
+
+        @NotBlank(message = "shift is required")
+        @Size(max = 64, message = "shift must be at most 64 characters")
         private String shift;
+
+        @NotNull(message = "startTime is required")
         private LocalDateTime startTime;
+
+        @NotNull(message = "endTime is required")
         private LocalDateTime endTime;
+
+        @NotBlank(message = "grade is required")
+        @Size(max = 64, message = "grade must be at most 64 characters")
         private String grade;
+
+        @NotNull(message = "hourlyRate is required")
+        @DecimalMin(value = "0.01", message = "hourlyRate must be positive")
+        @Digits(integer = 36, fraction = 2, message = "hourlyRate must have at most 2 decimal places")
+        @JsonDeserialize(using = StrictBigDecimalDeserializer.class)
         private BigDecimal hourlyRate;
+
+        @NotBlank(message = "location is required")
+        @Size(max = 255, message = "location must be at most 255 characters")
         private String location;
+
+        @Size(max = 1000, message = "specialRequirements must be at most 1000 characters")
         private String specialRequirements;
-        private List<String> requiredQualifications;
+
+        @Size(max = 50, message = "requiredQualifications must have at most 50 entries")
+        private List<@NotBlank(message = "qualification must not be blank") @Size(max = 100, message = "qualification must be at most 100 characters") String> requiredQualifications;
+
+        @AssertTrue(message = "endTime must be after startTime")
+        public boolean isTimeRangeValid() {
+            if (startTime == null || endTime == null) {
+                return true;
+            }
+            return endTime.isAfter(startTime);
+        }
 
         // Getters and Setters
         public UUID getFacilityId() { return facilityId; }
@@ -126,19 +167,27 @@ public class BookingController {
     }
 
     public static class UpdateBookingRequest {
-        @JsonDeserialize(using = DecimalMapDeserializer.class)
-        private Map<String, Object> updates;
+        @NotNull(message = "updates is required")
+        @Valid
+        private BookingUpdates updates;
+
+        @Size(max = 500, message = "modificationReason must be at most 500 characters")
         private String modificationReason;
 
-        public Map<String, Object> getUpdates() { return updates; }
-        public void setUpdates(Map<String, Object> updates) { this.updates = updates; }
+        public BookingUpdates getUpdates() { return updates; }
+        public void setUpdates(BookingUpdates updates) { this.updates = updates; }
 
         public String getModificationReason() { return modificationReason; }
         public void setModificationReason(String modificationReason) { this.modificationReason = modificationReason; }
     }
 
     public static class CancelBookingRequest {
+        @NotBlank(message = "cancellationReason is required")
+        @Size(max = 500, message = "cancellationReason must be at most 500 characters")
         private String cancellationReason;
+
+        @NotBlank(message = "cancelledBy is required")
+        @Size(max = 255, message = "cancelledBy must be at most 255 characters")
         private String cancelledBy;
 
         public String getCancellationReason() { return cancellationReason; }
@@ -149,7 +198,11 @@ public class BookingController {
     }
 
     public static class BookCarerRequest {
+        @NotNull(message = "carerId is required")
         private UUID carerId;
+
+        @NotBlank(message = "bookedBy is required")
+        @Size(max = 255, message = "bookedBy must be at most 255 characters")
         private String bookedBy;
 
         public UUID getCarerId() { return carerId; }
@@ -160,8 +213,15 @@ public class BookingController {
     }
 
     public static class PulloutCarerRequest {
+        @NotNull(message = "carerId is required")
         private UUID carerId;
+
+        @NotBlank(message = "pulloutReason is required")
+        @Size(max = 500, message = "pulloutReason must be at most 500 characters")
         private String pulloutReason;
+
+        @NotBlank(message = "pulloutBy is required")
+        @Size(max = 255, message = "pulloutBy must be at most 255 characters")
         private String pulloutBy;
 
         public UUID getCarerId() { return carerId; }
