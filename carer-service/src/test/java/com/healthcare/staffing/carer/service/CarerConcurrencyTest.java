@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -75,65 +76,54 @@ class CarerConcurrencyTest {
         Carer carer = createCommittedCarer(carerService, txTemplate, "overlap");
         assertNotNull(carer);
 
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        AtomicInteger successes = new AtomicInteger();
-        AtomicInteger conflicts = new AtomicInteger();
-        CopyOnWriteArrayList<Throwable> unexpected = new CopyOnWriteArrayList<>();
+        CountDownLatch firstAcquiredLock = new CountDownLatch(1);
+        CountDownLatch secondEnteredTx = new CountDownLatch(1);
+        CountDownLatch allowFirstCommit = new CountDownLatch(1);
+        AtomicReference<Thread> secondThread = new AtomicReference<>();
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            Runnable firstAttempt = () -> {
-                ready.countDown();
-                try {
-                    assertTrue(start.await(5, TimeUnit.SECONDS));
-                    txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
-                            carer.getId(),
-                            LocalDateTime.of(2027, 8, 1, 8, 0),
-                            LocalDateTime.of(2027, 8, 1, 16, 0),
-                            UUID.randomUUID(),
-                            "synthetic-orchestrator-1"));
-                    successes.incrementAndGet();
-                } catch (DomainConflictException | DataIntegrityViolationException e) {
-                    conflicts.incrementAndGet();
-                } catch (Throwable t) {
-                    unexpected.add(t);
-                }
-            };
+            Future<?> firstFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
+                carerService.blockAvailability(
+                        carer.getId(),
+                        LocalDateTime.of(2027, 8, 1, 8, 0),
+                        LocalDateTime.of(2027, 8, 1, 16, 0),
+                        UUID.randomUUID(),
+                        "synthetic-orchestrator-1");
+                firstAcquiredLock.countDown();
+                awaitLatch(allowFirstCommit, "allowFirstCommit");
+            }));
 
-            Runnable secondAttempt = () -> {
-                ready.countDown();
-                try {
-                    assertTrue(start.await(5, TimeUnit.SECONDS));
-                    txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
-                            carer.getId(),
-                            LocalDateTime.of(2027, 8, 1, 12, 0),
-                            LocalDateTime.of(2027, 8, 1, 20, 0),
-                            UUID.randomUUID(),
-                            "synthetic-orchestrator-2"));
-                    successes.incrementAndGet();
-                } catch (DomainConflictException | DataIntegrityViolationException e) {
-                    conflicts.incrementAndGet();
-                } catch (Throwable t) {
-                    unexpected.add(t);
-                }
-            };
+            Future<DomainConflictException> secondFuture = executor.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                awaitLatch(firstAcquiredLock, "firstAcquiredLock");
+                return assertThrows(DomainConflictException.class, () ->
+                        txTemplate.executeWithoutResult(status -> {
+                            secondEnteredTx.countDown();
+                            carerService.blockAvailability(
+                                    carer.getId(),
+                                    LocalDateTime.of(2027, 8, 1, 12, 0),
+                                    LocalDateTime.of(2027, 8, 1, 20, 0),
+                                    UUID.randomUUID(),
+                                    "synthetic-orchestrator-2");
+                        }));
+            });
 
-            Future<?> f1 = executor.submit(firstAttempt);
-            Future<?> f2 = executor.submit(secondAttempt);
+            assertTrue(secondEnteredTx.await(5, TimeUnit.SECONDS));
+            waitUntilContendingThreadBlocksOnLock(secondThread.get(), secondFuture);
+            assertFalse(secondFuture.isDone(), "Second transaction must block on FOR UPDATE row lock until first commits");
 
-            assertTrue(ready.await(5, TimeUnit.SECONDS));
-            start.countDown();
+            allowFirstCommit.countDown();
 
-            f1.get(10, TimeUnit.SECONDS);
-            f2.get(10, TimeUnit.SECONDS);
+            firstFuture.get(10, TimeUnit.SECONDS);
+            DomainConflictException conflict = secondFuture.get(10, TimeUnit.SECONDS);
+            assertTrue(conflict.getMessage().contains("overlapping"));
         } finally {
+            allowFirstCommit.countDown();
             executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
 
-        assertTrue(unexpected.isEmpty(), () -> "Unexpected errors: " + unexpected);
-        assertEquals(1, successes.get(), "Exactly one overlapping availability block must succeed");
-        assertEquals(1, conflicts.get(), "Exactly one overlapping availability block must fail with conflict");
         assertEquals(1, availabilityBlockRepository.findByCarerId(carer.getId()).size());
     }
 
@@ -208,45 +198,80 @@ class CarerConcurrencyTest {
         assertNotNull(carer);
 
         CountDownLatch suspensionLockedRow = new CountDownLatch(1);
-        CountDownLatch blockAttemptStarted = new CountDownLatch(1);
+        CountDownLatch blockEnteredTx = new CountDownLatch(1);
+        CountDownLatch allowSuspensionCommit = new CountDownLatch(1);
+        AtomicReference<Thread> blockThread = new AtomicReference<>();
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> suspendFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
                 carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
                 suspensionLockedRow.countDown();
-                try {
-                    assertTrue(blockAttemptStarted.await(5, TimeUnit.SECONDS));
-                    // Hold the FOR UPDATE lock briefly so blockAvailability queues behind the suspension tx
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException(e);
-                }
+                awaitLatch(allowSuspensionCommit, "allowSuspensionCommit");
             }));
 
             Future<DomainConflictException> blockFuture = executor.submit(() -> {
-                assertTrue(suspensionLockedRow.await(5, TimeUnit.SECONDS));
-                blockAttemptStarted.countDown();
+                blockThread.set(Thread.currentThread());
+                awaitLatch(suspensionLockedRow, "suspensionLockedRow");
                 return assertThrows(DomainConflictException.class, () ->
-                        txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
-                                carer.getId(),
-                                LocalDateTime.of(2027, 8, 3, 8, 0),
-                                LocalDateTime.of(2027, 8, 3, 16, 0),
-                                UUID.randomUUID(),
-                                "synthetic-orchestrator")));
+                        txTemplate.executeWithoutResult(status -> {
+                            blockEnteredTx.countDown();
+                            carerService.blockAvailability(
+                                    carer.getId(),
+                                    LocalDateTime.of(2027, 8, 3, 8, 0),
+                                    LocalDateTime.of(2027, 8, 3, 16, 0),
+                                    UUID.randomUUID(),
+                                    "synthetic-orchestrator");
+                        }));
             });
+
+            assertTrue(blockEnteredTx.await(5, TimeUnit.SECONDS));
+            waitUntilContendingThreadBlocksOnLock(blockThread.get(), blockFuture);
+            assertFalse(blockFuture.isDone(), "blockAvailability must block on FOR UPDATE row lock until suspension commits");
+
+            allowSuspensionCommit.countDown();
 
             suspendFuture.get(10, TimeUnit.SECONDS);
             DomainConflictException conflict = blockFuture.get(10, TimeUnit.SECONDS);
             assertTrue(conflict.getMessage().contains("not active"));
         } finally {
+            allowSuspensionCommit.countDown();
             executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
 
         Carer reloaded = carerRepository.findById(carer.getId()).orElseThrow();
         assertEquals(Carer.CarerStatus.SUSPENDED, reloaded.getStatus());
         assertTrue(availabilityBlockRepository.findByCarerId(carer.getId()).isEmpty(),
                 "No availability block may commit after suspension");
+    }
+
+    private static void awaitLatch(CountDownLatch latch, String name) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for latch: " + name);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for latch: " + name, e);
+        }
+    }
+
+    private static void waitUntilContendingThreadBlocksOnLock(Thread contender, Future<?> contenderFuture)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (contenderFuture.isDone()) {
+                fail("Contending transaction completed before lock holder released its transaction");
+            }
+            Thread.State state = contender.getState();
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING || state == Thread.State.BLOCKED) {
+                return;
+            }
+            Thread.onSpinWait();
+            Thread.sleep(5);
+        }
+        fail("Timed out waiting for contending thread to block on FOR UPDATE row lock (last state: "
+                + contender.getState() + ")");
     }
 }

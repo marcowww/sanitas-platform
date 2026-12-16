@@ -64,18 +64,27 @@ class BookingOrchestrationIntegrationTest {
     }
 
     private void stubBookingLookup(UUID bookingId, UUID carerId, String startTime, String endTime) {
+        stubBookingLookupWithState(bookingId, "BOOKED", carerId, startTime, endTime);
+    }
+
+    private void stubBookingLookupWithState(
+            UUID bookingId, String status, UUID assignedCarerId, String startTime, String endTime) {
+        String assignedCarerJson = assignedCarerId == null ? "null" : "\"" + assignedCarerId + "\"";
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
                 .willReturn(okJson("""
                         {
                           "id": "%s",
-                          "careHomeId": "%s",
-                          "title": "Synthetic Shift",
+                          "facilityId": "%s",
+                          "shift": "DAY",
                           "startTime": "%s",
                           "endTime": "%s",
-                          "status": "BOOKED",
-                          "assignedCarerId": "%s"
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "status": "%s",
+                          "assignedCarerId": %s
                         }
-                        """.formatted(bookingId, UUID.randomUUID(), startTime, endTime, carerId))));
+                        """.formatted(bookingId, UUID.randomUUID(), startTime, endTime, status, assignedCarerJson))));
     }
 
     @Test
@@ -163,13 +172,14 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
+        // Even an inverted legacy client time range is ignored in favor of authoritative booking times
         String payload = """
                 {
                   "bookingId": "%s",
                   "carerId": "%s",
                   "bookedBy": "synthetic-admin",
-                  "startTime": "2027-01-01T00:00:00",
-                  "endTime": "2027-01-01T00:01:00"
+                  "startTime": "2027-01-01T18:00:00",
+                  "endTime": "2027-01-01T08:00:00"
                 }
                 """.formatted(bookingId, carerId);
 
@@ -215,8 +225,8 @@ class BookingOrchestrationIntegrationTest {
                                 }
                                 """.formatted(UUID.randomUUID(), UUID.randomUUID())))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy is required")))
-                .andExpect(jsonPath("$.errors[*].message", hasItem("endTime must be after startTime")));
+                .andExpect(jsonPath("$.errors", hasSize(1)))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy is required")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -570,5 +580,64 @@ class BookingOrchestrationIntegrationTest {
         assertFalse(logs.contains("SECRET_ACTOR_MARKER"));
         assertFalse(logs.contains("secret.carer@example.test"));
         assertFalse(logs.contains("447700900555"));
+    }
+
+    @Test
+    void assignCarer_BookingCancelledBeforeLookup_ReturnsConflictWithoutBlockingOrCompensation() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        stubBookingLookupWithState(bookingId, "CANCELLED", null, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.status").value(409));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
+    }
+
+    @Test
+    void assignCarer_BookingReassignedBeforeLookup_ReturnsConflictWithoutBlockingOrCompensation() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID otherCarerId = UUID.randomUUID();
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        stubBookingLookupWithState(bookingId, "BOOKED", otherCarerId, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.status").value(409));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
 }

@@ -1,6 +1,5 @@
 package com.healthcare.staffing.orchestration.dto;
 
-import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -47,14 +46,6 @@ public class AssignCarerRequest {
         this.bookedBy = bookedBy;
         this.startTime = startTime;
         this.endTime = endTime;
-    }
-
-    @AssertTrue(message = "endTime must be after startTime")
-    public boolean isTimeRangeValid() {
-        if (startTime == null || endTime == null) {
-            return true;
-        }
-        return endTime.isAfter(startTime);
     }
 
     public UUID getBookingId() { return bookingId; }

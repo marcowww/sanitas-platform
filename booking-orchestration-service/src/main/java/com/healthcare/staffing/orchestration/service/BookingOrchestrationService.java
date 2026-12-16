@@ -29,10 +29,11 @@ public class BookingOrchestrationService {
     
     /**
      * Orchestrates the assignment of a carer to a booking.
-     * Phase 1 locks the shift in booking-service, Phase 1b loads the authoritative shift window
-     * from booking-service (avoiding both client-supplied time spoofing and TOCTOU races), and
-     * Phase 2 blocks carer availability using those authoritative times. Failures after Phase 1
-     * trigger pullout compensation on booking-service.
+     * Phase 1 transitions the booking to BOOKED in booking-service (locking its shift times against
+     * OPEN-booking edits), Phase 1b loads and verifies the authoritative booking state and shift
+     * window (rejecting client-supplied time spoofing and confirming the shift is still BOOKED to
+     * this carer), and Phase 2 blocks carer availability using those authoritative times.
+     * Full multi-step distributed coordination and reconciliation remain tracked in RM-11 (#9).
      */
     public void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy) {
         logger.info("Starting carer assignment orchestration for bookingId={}", bookingId);
@@ -48,8 +49,16 @@ public class BookingOrchestrationService {
         }
 
         try {
-            // Phase 1b: Load authoritative shift times after Phase 1 locks the shift
+            // Phase 1b: Load authoritative shift times and verify the assignment is still owned by this carer
             BookingSummary booking = bookingServiceClient.getBooking(bookingId);
+            if (!"BOOKED".equals(booking.status()) || !carerId.equals(booking.assignedCarerId())) {
+                logger.warn("Booking {} changed state before availability blocking (status={}); skipping compensation",
+                        bookingId, booking.status());
+                throw new OrchestrationException(
+                        "Booking assignment is no longer active for this carer",
+                        HttpStatus.CONFLICT.value(),
+                        null);
+            }
 
             // Phase 2: Block carer availability using authoritative shift times
             logger.info("Blocking carer availability for bookingId={}", bookingId);

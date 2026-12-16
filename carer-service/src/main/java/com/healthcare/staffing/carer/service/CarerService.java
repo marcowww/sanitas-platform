@@ -29,7 +29,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Service
-@Transactional
+@Transactional(timeout = 4)
 public class CarerService {
     
     private final CarerRepository carerRepository;
