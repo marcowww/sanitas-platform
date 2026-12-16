@@ -56,7 +56,7 @@ public class CarerService {
         Carer carer = new Carer(firstName, lastName, email, phone, location, 
                                grade, mutableQualifications, visaStatus, maxTravelDistance);
         
-        Carer savedCarer = carerRepository.save(carer);
+        Carer savedCarer = carerRepository.saveAndFlush(carer);
         
         // Emit NewCarer event
         NewCarer event = new NewCarer(
@@ -73,7 +73,7 @@ public class CarerService {
         if (updates == null) {
             throw new DomainValidationException("updates must not be null");
         }
-        Carer carer = carerRepository.findById(carerId)
+        Carer carer = carerRepository.findByIdForUpdate(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
         
         Map<String, Object> changedFields = new HashMap<>();
@@ -138,7 +138,7 @@ public class CarerService {
         }
         
         if (!changedFields.isEmpty()) {
-            Carer savedCarer = carerRepository.save(carer);
+            Carer savedCarer = carerRepository.saveAndFlush(carer);
             
             // Emit CarerUpdated event
             CarerUpdated event = new CarerUpdated(
@@ -192,7 +192,7 @@ public class CarerService {
         }
 
         // Verify carer exists and is active
-        Carer carer = carerRepository.findById(carerId)
+        Carer carer = carerRepository.findByIdForUpdate(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
 
         if (!carer.isActive()) {
@@ -212,12 +212,12 @@ public class CarerService {
         CarerAvailabilityBlock block = new CarerAvailabilityBlock(
             carerId, bookingId, startTime, endTime, blockedBy);
         
-        availabilityBlockRepository.save(block);
+        availabilityBlockRepository.saveAndFlush(block);
     }
 
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
         // Verify carer exists (unblocking remains permitted for INACTIVE/SUSPENDED carers on pullout/cancellation)
-        carerRepository.findById(carerId)
+        carerRepository.findByIdForUpdate(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
 
         // Find and remove the block

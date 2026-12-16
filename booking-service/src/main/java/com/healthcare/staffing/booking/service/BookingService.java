@@ -141,7 +141,7 @@ public class BookingService {
         }
         
         if (!changedFields.isEmpty()) {
-            Booking savedBooking = bookingRepository.save(booking);
+            Booking savedBooking = bookingRepository.saveAndFlush(booking);
             
             // Emit BookingModified event
             BookingModified event = new BookingModified(
@@ -166,7 +166,7 @@ public class BookingService {
         UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
-        bookingRepository.save(booking);
+        bookingRepository.saveAndFlush(booking);
         
         // Emit BookingCancelled event (preserving former carerId for reconciliation/unblocking)
         BookingCancelled event = new BookingCancelled(
@@ -184,7 +184,7 @@ public class BookingService {
         
         booking.setAssignedCarerId(carerId);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        bookingRepository.save(booking);
+        bookingRepository.saveAndFlush(booking);
         
         // Emit BookingBooked event
         BookingBooked event = new BookingBooked(bookingId, carerId, bookedBy);
@@ -206,7 +206,7 @@ public class BookingService {
         
         booking.setAssignedCarerId(null);
         booking.setStatus(Booking.BookingStatus.OPEN);
-        bookingRepository.save(booking);
+        bookingRepository.saveAndFlush(booking);
         
         // Emit BookingPullout event
         BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, pulloutBy);
@@ -223,7 +223,7 @@ public class BookingService {
         }
 
         booking.setStatus(Booking.BookingStatus.COMPLETED);
-        Booking savedBooking = bookingRepository.save(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
         // Emit BookingCompleted event so read projections remove the completed shift
         BookingCompleted event = new BookingCompleted(savedBooking.getId(), savedBooking.getAssignedCarerId());

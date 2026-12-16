@@ -63,6 +63,10 @@ public class Carer {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
+
     // Constructors
     public Carer() {
         this.id = UUID.randomUUID();
@@ -128,6 +132,8 @@ public class Carer {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public Long getVersion() { return version; }
 
     public boolean isActive() {
         return status == CarerStatus.ACTIVE;

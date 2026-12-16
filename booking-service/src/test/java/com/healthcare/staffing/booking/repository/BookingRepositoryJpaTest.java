@@ -59,6 +59,41 @@ class BookingRepositoryJpaTest {
         assertEquals(new BigDecimal("42.50"), reloaded.getHourlyRate());
         assertEquals(Booking.BookingStatus.OPEN, reloaded.getStatus());
         assertEquals(List.of("BLS", "ACLS"), reloaded.getRequiredQualifications());
+        assertEquals(0L, reloaded.getVersion());
+    }
+
+    @Test
+    void initializesVersionToZeroOnPersistAndIncrementsOnUpdate() {
+        Booking booking = new Booking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 3, 5, 8, 0), LocalDateTime.of(2027, 3, 5, 16, 0),
+                "RN", new BigDecimal("42.50"), "London", null, List.of("BLS"));
+        assertNull(booking.getVersion(), "Transient booking version must stay null so JPA persists instead of merging");
+
+        Booking persisted = bookingRepository.saveAndFlush(booking);
+        assertEquals(0L, persisted.getVersion());
+        entityManager.clear();
+
+        Booking loadedV0 = bookingRepository.findById(persisted.getId()).orElseThrow();
+        assertEquals(0L, loadedV0.getVersion());
+
+        UUID carerId = UUID.randomUUID();
+        loadedV0.setAssignedCarerId(carerId);
+        loadedV0.setStatus(Booking.BookingStatus.BOOKED);
+        Booking savedV1 = bookingRepository.saveAndFlush(loadedV0);
+        assertEquals(1L, savedV1.getVersion());
+        entityManager.clear();
+
+        Booking loadedV1 = bookingRepository.findById(persisted.getId()).orElseThrow();
+        assertEquals(1L, loadedV1.getVersion());
+
+        loadedV1.setStatus(Booking.BookingStatus.COMPLETED);
+        Booking savedV2 = bookingRepository.saveAndFlush(loadedV1);
+        assertEquals(2L, savedV2.getVersion());
+        entityManager.clear();
+
+        Booking loadedV2 = bookingRepository.findById(persisted.getId()).orElseThrow();
+        assertEquals(2L, loadedV2.getVersion());
     }
 
     @Test

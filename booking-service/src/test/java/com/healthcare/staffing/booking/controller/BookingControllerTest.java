@@ -10,11 +10,13 @@ import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -325,6 +327,42 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail").value("Request conflicts with existing data constraints"))
                 .andExpect(jsonPath("$.detail", not(containsString("chk_bookings"))))
                 .andExpect(jsonPath("$.detail", not(containsString("secret@example.test"))));
+    }
+
+    @Test
+    void optimisticLockingFailureReturnsProblemDetailConflictWithoutExposingInternals() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        doThrow(new ObjectOptimisticLockingFailureException(
+                "Batch update returned unexpected row count for Booking[secret@example.test]", null))
+                .when(bookingService).bookCarer(any(), any(), any());
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header("X-Correlation-Id", "corr-opt-409")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Booking was modified concurrently; please retry with the latest state"))
+                .andExpect(jsonPath("$.detail", not(containsString("Batch update"))))
+                .andExpect(jsonPath("$.detail", not(containsString("secret@example.test"))))
+                .andExpect(jsonPath("$.correlationId").value("corr-opt-409"));
+
+        doThrow(new OptimisticLockException("Row was updated by another transaction (internal_id=42)"))
+                .when(bookingService).bookCarer(any(), any(), any());
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Booking was modified concurrently; please retry with the latest state"))
+                .andExpect(jsonPath("$.detail", not(containsString("internal_id"))));
     }
 
     @Test

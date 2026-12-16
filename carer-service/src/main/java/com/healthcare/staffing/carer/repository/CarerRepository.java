@@ -1,7 +1,9 @@
 package com.healthcare.staffing.carer.repository;
 
 import com.healthcare.staffing.carer.domain.Carer;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -13,6 +15,10 @@ import java.util.UUID;
 @Repository
 public interface CarerRepository extends JpaRepository<Carer, UUID> {
     
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM Carer c WHERE c.id = :id")
+    Optional<Carer> findByIdForUpdate(@Param("id") UUID id);
+
     Optional<Carer> findByEmail(String email);
     
     List<Carer> findByStatus(Carer.CarerStatus status);

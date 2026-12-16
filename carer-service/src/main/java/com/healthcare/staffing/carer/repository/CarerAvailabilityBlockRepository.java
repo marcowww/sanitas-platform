@@ -19,7 +19,7 @@ public interface CarerAvailabilityBlockRepository extends JpaRepository<CarerAva
     Optional<CarerAvailabilityBlock> findByCarerIdAndBookingId(UUID carerId, UUID bookingId);
     
     @Query("SELECT cab FROM CarerAvailabilityBlock cab WHERE cab.carerId = :carerId " +
-           "AND ((cab.startTime <= :endTime) AND (cab.endTime >= :startTime))")
+           "AND ((cab.startTime < :endTime) AND (cab.endTime > :startTime))")
     List<CarerAvailabilityBlock> findOverlappingBlocks(
         @Param("carerId") UUID carerId,
         @Param("startTime") LocalDateTime startTime,

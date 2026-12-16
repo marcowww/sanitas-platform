@@ -41,8 +41,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(2, result.migrationsExecuted);
-        assertEquals("2", result.targetSchemaVersion);
+        assertEquals(3, result.migrationsExecuted);
+        assertEquals("3", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID facilityId = UUID.randomUUID();
@@ -50,7 +50,7 @@ class BookingFlywayMigrationTest {
         Timestamp end = Timestamp.valueOf(LocalDateTime.of(2027, 5, 1, 16, 0));
 
         try (Connection conn = ds.getConnection()) {
-            // Valid OPEN booking succeeds
+            // Valid OPEN booking succeeds and defaults optimistic locking version to 0
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
                     "VALUES (?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'OPEN', ?)")) {
@@ -60,6 +60,14 @@ class BookingFlywayMigrationTest {
                 ps.setTimestamp(4, end);
                 ps.setTimestamp(5, start);
                 assertEquals(1, ps.executeUpdate());
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM bookings WHERE id = ?")) {
+                ps.setObject(1, bookingId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(0L, rs.getLong("version"));
+                }
             }
 
             // Negative check 1: end_time <= start_time fails chk_bookings_time_range
@@ -205,19 +213,20 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(1, migrateResult.migrationsExecuted, "Expected V1 baselined and only V2 executed");
-        assertEquals("2", migrateResult.targetSchemaVersion);
+        assertEquals(2, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V3 executed");
+        assertEquals("3", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT hourly_rate, location, status FROM bookings WHERE id = ?")) {
+                    "SELECT hourly_rate, location, status, version FROM bookings WHERE id = ?")) {
                 ps.setObject(1, openBookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
                     assertEquals(new BigDecimal("38.75"), rs.getBigDecimal("hourly_rate"));
                     assertEquals("Manchester", rs.getString("location"));
                     assertEquals("OPEN", rs.getString("status"));
+                    assertEquals(0L, rs.getLong("version"));
                 }
             }
 

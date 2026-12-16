@@ -2,6 +2,7 @@ package com.healthcare.staffing.orchestration.client;
 
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BookCarerRequest;
+import com.healthcare.staffing.orchestration.dto.BookingSummary;
 import com.healthcare.staffing.orchestration.dto.PulloutCarerRequest;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
@@ -73,6 +74,54 @@ public class BookingServiceClient {
         }
     }
     
+    // Post-book authoritative read: intentionally NOT gated by the forward 'booking-service'
+    // circuit breaker because forward admission was already checked by bookCarer(), and a
+    // freshly-opened breaker must not short-circuit fetching shift times for a booking that
+    // just transitioned to BOOKED.
+    @Retry(name = "booking-service")
+    public BookingSummary getBooking(UUID bookingId) {
+        logger.info("Calling booking service to load authoritative shift details for bookingId={}", bookingId);
+
+        BookingSummary booking;
+        try {
+            booking = webClient.get()
+                .uri("/api/bookings/{bookingId}", bookingId)
+                .retrieve()
+                .bodyToMono(BookingSummary.class)
+                .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
+                .block();
+        } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
+            logger.error("Booking service failed to load booking for bookingId={} with HTTP status {}",
+                    bookingId, statusCode);
+            throw new BookingServiceException(
+                    "Failed to load booking: " + ApiProblemDetails.extractDownstreamDetail(
+                            e.getResponseBodyAsString(), statusCode),
+                    statusCode,
+                    e);
+        } catch (Exception e) {
+            logger.error("Error loading booking from booking service for bookingId={}; exception type: {}",
+                    bookingId, e.getClass().getSimpleName());
+            throw new BookingServiceException(
+                    "Booking service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
+        }
+
+        if (booking == null
+                || booking.startTime() == null
+                || booking.endTime() == null
+                || !booking.endTime().isAfter(booking.startTime())) {
+            logger.error("Booking service returned invalid shift time range for bookingId={}", bookingId);
+            throw new BookingServiceException(
+                    "Booking service returned invalid shift time range",
+                    HttpStatus.BAD_GATEWAY.value(),
+                    null);
+        }
+
+        return booking;
+    }
+
     // Compensation path: intentionally NOT gated by the forward 'booking-service' circuit breaker
     // so prior booking failures cannot short-circuit rollback and leave a booking stuck BOOKED.
     @Retry(name = "booking-service")

@@ -20,13 +20,25 @@ public class AssignCarerRequest {
     @Size(max = 255, message = "bookedBy must be at most 255 characters")
     private String bookedBy;
     
-    @NotNull(message = "startTime is required")
+    /**
+     * Optional legacy field kept for backwards compatibility; ignored during orchestration
+     * in favor of the authoritative shift start time loaded from booking-service.
+     */
     private LocalDateTime startTime;
     
-    @NotNull(message = "endTime is required")
+    /**
+     * Optional legacy field kept for backwards compatibility; ignored during orchestration
+     * in favor of the authoritative shift end time loaded from booking-service.
+     */
     private LocalDateTime endTime;
     
     public AssignCarerRequest() {}
+
+    public AssignCarerRequest(UUID bookingId, UUID carerId, String bookedBy) {
+        this.bookingId = bookingId;
+        this.carerId = carerId;
+        this.bookedBy = bookedBy;
+    }
     
     public AssignCarerRequest(UUID bookingId, UUID carerId, String bookedBy, 
                              LocalDateTime startTime, LocalDateTime endTime) {

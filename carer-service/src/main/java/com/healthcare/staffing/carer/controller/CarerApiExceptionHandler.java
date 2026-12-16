@@ -2,10 +2,12 @@ package com.healthcare.staffing.carer.controller;
 
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.BaseApiExceptionHandler;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -16,6 +18,21 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class CarerApiExceptionHandler extends BaseApiExceptionHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(CarerApiExceptionHandler.class);
+
+    @ExceptionHandler({OptimisticLockingFailureException.class, OptimisticLockException.class})
+    public ResponseEntity<ProblemDetail> handleOptimisticLockingFailure(
+            Exception ex, HttpServletRequest request) {
+        logger.warn("Optimistic locking conflict on {} {}", request.getMethod(), request.getRequestURI());
+        String detail = "Carer was modified concurrently; please retry with the latest state";
+        ProblemDetail problem = ApiProblemDetails.create(
+                HttpStatus.CONFLICT,
+                ApiProblemDetails.TYPE_CONFLICT,
+                "Conflict",
+                detail,
+                detail,
+                request);
+        return ApiProblemDetails.response(problem);
+    }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ProblemDetail> handleDataIntegrityViolation(

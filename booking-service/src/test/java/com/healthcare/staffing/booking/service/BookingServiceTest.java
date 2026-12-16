@@ -26,6 +26,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -108,12 +109,13 @@ class BookingServiceTest {
         openBooking.setId(openId);
         openBooking.setStatus(Booking.BookingStatus.OPEN);
         when(bookingRepository.findById(openId)).thenReturn(Optional.of(openBooking));
-        when(bookingRepository.save(openBooking)).thenReturn(openBooking);
+        when(bookingRepository.saveAndFlush(openBooking)).thenReturn(openBooking);
 
         bookingService.cancelBooking(openId, "No longer needed", "admin");
 
         assertEquals(Booking.BookingStatus.CANCELLED, openBooking.getStatus());
         assertNull(openBooking.getAssignedCarerId());
+        verify(bookingRepository).saveAndFlush(openBooking);
         ArgumentCaptor<Object> openCancelCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(openId.toString()), openCancelCaptor.capture());
         BookingCancelled openEvent = assertInstanceOf(BookingCancelled.class, openCancelCaptor.getValue());
@@ -126,12 +128,13 @@ class BookingServiceTest {
         bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
         bookedBooking.setAssignedCarerId(assignedCarerId);
         when(bookingRepository.findById(bookedId)).thenReturn(Optional.of(bookedBooking));
-        when(bookingRepository.save(bookedBooking)).thenReturn(bookedBooking);
+        when(bookingRepository.saveAndFlush(bookedBooking)).thenReturn(bookedBooking);
 
         bookingService.cancelBooking(bookedId, "Ward closed", "hospital-manager");
 
         assertEquals(Booking.BookingStatus.CANCELLED, bookedBooking.getStatus());
         assertNull(bookedBooking.getAssignedCarerId());
+        verify(bookingRepository).saveAndFlush(bookedBooking);
         ArgumentCaptor<Object> bookedCancelCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), bookedCancelCaptor.capture());
         BookingCancelled bookedEvent = assertInstanceOf(BookingCancelled.class, bookedCancelCaptor.getValue());
@@ -148,6 +151,7 @@ class BookingServiceTest {
         assertThrows(DomainConflictException.class,
                 () -> bookingService.cancelBooking(booking.getId(), "Duplicate cancel", "admin"));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
@@ -161,6 +165,21 @@ class BookingServiceTest {
         assertThrows(DomainConflictException.class,
                 () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void bookCarerDoesNotEmitKafkaEventWhenOptimisticLockFailsOnFlush() {
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.OPEN);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.saveAndFlush(booking))
+                .thenThrow(new ObjectOptimisticLockingFailureException(Booking.class, booking.getId()));
+
+        assertThrows(ObjectOptimisticLockingFailureException.class,
+                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
+        verify(bookingRepository).saveAndFlush(booking);
         verifyNoInteractions(kafkaTemplate);
     }
 
@@ -171,12 +190,13 @@ class BookingServiceTest {
         booking.setStatus(Booking.BookingStatus.BOOKED);
         booking.setAssignedCarerId(carerId);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-        when(bookingRepository.save(booking)).thenReturn(booking);
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
         bookingService.pulloutCarer(booking.getId(), carerId, "Sickness", "carer");
 
         assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
         assertNull(booking.getAssignedCarerId());
+        verify(bookingRepository).saveAndFlush(booking);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
     }
 
@@ -192,6 +212,7 @@ class BookingServiceTest {
         assertThrows(DomainConflictException.class,
                 () -> bookingService.pulloutCarer(booking.getId(), carerId, "reason", "admin"));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
@@ -205,6 +226,7 @@ class BookingServiceTest {
         assertThrows(DomainConflictException.class,
                 () -> bookingService.pulloutCarer(booking.getId(), UUID.randomUUID(), "reason", "admin"));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -214,13 +236,13 @@ class BookingServiceTest {
         booking.setStatus(Booking.BookingStatus.BOOKED);
         booking.setAssignedCarerId(carerId);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-        when(bookingRepository.save(booking)).thenReturn(booking);
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
         Booking completed = bookingService.completeBooking(booking.getId());
 
         assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
         assertEquals(carerId, completed.getAssignedCarerId());
-        verify(bookingRepository).save(booking);
+        verify(bookingRepository).saveAndFlush(booking);
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingCompleted completedEvent = assertInstanceOf(BookingCompleted.class, eventCaptor.getValue());
@@ -237,6 +259,7 @@ class BookingServiceTest {
 
         assertThrows(DomainConflictException.class, () -> bookingService.completeBooking(booking.getId()));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -260,6 +283,7 @@ class BookingServiceTest {
         assertThrows(DomainConflictException.class,
                 () -> bookingService.updateBooking(booking.getId(), updates, "edit"));
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
@@ -271,7 +295,7 @@ class BookingServiceTest {
                 UUID.randomUUID(), "DAY", initialStart, initialEnd,
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-        when(bookingRepository.save(booking)).thenReturn(booking);
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
         // Reject updating only startTime to be >= existing endTime
         BookingUpdates invalidStart = new BookingUpdates();
@@ -295,6 +319,7 @@ class BookingServiceTest {
         Booking updated = bookingService.updateBooking(booking.getId(), validUpdate, "Shift time shifted");
         assertEquals(newStart, updated.getStartTime());
         assertEquals(newEnd, updated.getEndTime());
+        verify(bookingRepository).saveAndFlush(booking);
 
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
@@ -317,13 +342,14 @@ class BookingServiceTest {
         Booking booking = new Booking();
         booking.setHourlyRate(new BigDecimal("25"));
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-        when(bookingRepository.save(booking)).thenReturn(booking);
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
         BookingUpdates updates = new BookingUpdates();
         updates.setHourlyRate(input);
         bookingService.updateBooking(booking.getId(), updates, "test");
 
         assertEquals(expected, booking.getHourlyRate());
+        verify(bookingRepository).saveAndFlush(booking);
         ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), event.capture());
         BookingModified modified = assertInstanceOf(BookingModified.class, event.getValue());
@@ -368,6 +394,7 @@ class BookingServiceTest {
 
         assertEquals(new BigDecimal("25"), booking.getHourlyRate());
         verify(bookingRepository, never()).save(any());
+        verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
