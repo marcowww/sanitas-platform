@@ -106,9 +106,10 @@ class CarerControllerTest {
 
         mockMvc.perform(put("/api/carers/{id}", carerId)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"updates\":{\"email\":\"bad-email\"},\"updateReason\":\"test\"}"))
+                        .content("{\"updates\":{\"email\":\"bad-email\",\"location\":\"\\u2003\"},\"updateReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[*].message", hasItem("email must be a valid email address")));
+                .andExpect(jsonPath("$.errors[*].message", hasItem("email must be a valid email address")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("location must not be blank")));
 
         verifyNoInteractions(carerService);
     }

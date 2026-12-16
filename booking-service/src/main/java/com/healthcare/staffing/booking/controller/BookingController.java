@@ -123,7 +123,7 @@ public class BookingController {
         @Size(max = 255, message = "location must be at most 255 characters")
         private String location;
 
-        @Size(max = 1000, message = "specialRequirements must be at most 1000 characters")
+        @Size(max = 255, message = "specialRequirements must be at most 255 characters")
         private String specialRequirements;
 
         @Size(max = 50, message = "requiredQualifications must have at most 50 entries")

@@ -27,6 +27,36 @@ def print_colored(text: str, color: str = ""):
     else:
         print(text)
 
+def fetch_all_pages(base_url: str, path: str, page_size: int = 100):
+    """Fetch all items across paginated PageResponse<T> responses."""
+    items = []
+    total_elements = 0
+    page = 0
+    while True:
+        response = requests.get(
+            f"{base_url}{path}",
+            params={"page": page, "size": page_size},
+            timeout=10,
+        )
+        if response.status_code != 200:
+            return response.status_code, items, total_elements
+        payload = response.json()
+        if isinstance(payload, dict) and "content" in payload:
+            content = payload.get("content", [])
+            items.extend(content)
+            total_elements = payload.get("totalElements", len(items))
+            if payload.get("last", True) or not content:
+                break
+            page += 1
+        elif isinstance(payload, list):
+            items.extend(payload)
+            total_elements = len(items)
+            break
+        else:
+            break
+    return 200, items, total_elements
+
+
 def check_data():
     """Check generated data"""
     print_colored("🔍 Healthcare Staffing CQRS Platform - Data Validation", "blue")
@@ -35,10 +65,9 @@ def check_data():
     try:
         # Check carers
         print_colored("\n👥 Checking Carers...", "blue")
-        carers_response = requests.get(f"{CARER_SERVICE_URL}/api/carers", timeout=10)
-        if carers_response.status_code == 200:
-            carers = carers_response.json()
-            print_colored(f"✓ Total carers: {len(carers)}", "green")
+        carers_status, carers, total_carers = fetch_all_pages(CARER_SERVICE_URL, "/api/carers")
+        if carers_status == 200:
+            print_colored(f"✓ Total carers: {total_carers}", "green")
             
             # Show sample carer
             if carers:
@@ -57,14 +86,13 @@ def check_data():
             for grade, count in sorted(grade_counts.items()):
                 print(f"     {grade}: {count}")
         else:
-            print_colored(f"❌ Failed to get carers: {carers_response.status_code}", "red")
+            print_colored(f"❌ Failed to get carers: {carers_status}", "red")
             
         # Check bookings
         print_colored("\n🏥 Checking Bookings...", "blue")
-        bookings_response = requests.get(f"{BOOKING_SERVICE_URL}/api/bookings", timeout=10)
-        if bookings_response.status_code == 200:
-            bookings = bookings_response.json()
-            print_colored(f"✓ Total bookings: {len(bookings)}", "green")
+        bookings_status, bookings, total_bookings = fetch_all_pages(BOOKING_SERVICE_URL, "/api/bookings")
+        if bookings_status == 200:
+            print_colored(f"✓ Total bookings: {total_bookings}", "green")
             
             # Show sample booking
             if bookings:
@@ -93,7 +121,7 @@ def check_data():
             for grade, count in sorted(grade_counts.items()):
                 print(f"     {grade}: {count}")
         else:
-            print_colored(f"❌ Failed to get bookings: {bookings_response.status_code}", "red")
+            print_colored(f"❌ Failed to get bookings: {bookings_status}", "red")
             
     except requests.exceptions.RequestException as e:
         print_colored(f"❌ Connection error: {e}", "red")

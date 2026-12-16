@@ -21,7 +21,15 @@ public class StrictBigDecimalDeserializer extends ValueDeserializer<BigDecimal> 
             return null;
         }
         if (token == JsonToken.VALUE_NUMBER_INT || token == JsonToken.VALUE_NUMBER_FLOAT) {
-            return parser.getDecimalValue();
+            BigDecimal value = parser.getDecimalValue();
+            if (value.scale() > 2) {
+                BigDecimal stripped = value.stripTrailingZeros();
+                if (stripped.scale() < 0) {
+                    stripped = stripped.setScale(0);
+                }
+                return stripped;
+            }
+            return value;
         }
         String fieldName = parser.currentName();
         String label = (fieldName != null && !fieldName.isBlank()) ? fieldName : "numeric field";

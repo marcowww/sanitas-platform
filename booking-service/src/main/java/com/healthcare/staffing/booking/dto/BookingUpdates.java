@@ -4,10 +4,10 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
+import com.healthcare.staffing.shared.validation.NotBlankIfPresent;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -20,7 +20,7 @@ import java.util.List;
  */
 public class BookingUpdates {
 
-    @Pattern(regexp = ".*\\S.*", message = "shift must not be blank")
+    @NotBlankIfPresent(message = "shift must not be blank")
     @Size(max = 64, message = "shift must be at most 64 characters")
     private String shift;
 
@@ -29,14 +29,14 @@ public class BookingUpdates {
     @JsonDeserialize(using = StrictBigDecimalDeserializer.class)
     private BigDecimal hourlyRate;
 
-    @Size(max = 1000, message = "specialRequirements must be at most 1000 characters")
+    @Size(max = 255, message = "specialRequirements must be at most 255 characters")
     private String specialRequirements;
 
-    @Pattern(regexp = ".*\\S.*", message = "location must not be blank")
+    @NotBlankIfPresent(message = "location must not be blank")
     @Size(max = 255, message = "location must be at most 255 characters")
     private String location;
 
-    @Pattern(regexp = ".*\\S.*", message = "grade must not be blank")
+    @NotBlankIfPresent(message = "grade must not be blank")
     @Size(max = 64, message = "grade must be at most 64 characters")
     private String grade;
 

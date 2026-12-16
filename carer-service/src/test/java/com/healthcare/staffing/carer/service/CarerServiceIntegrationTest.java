@@ -15,6 +15,7 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 
@@ -47,6 +48,9 @@ class CarerServiceIntegrationTest {
     @Autowired
     private CarerAvailabilityBlockRepository availabilityBlockRepository;
 
+    @Autowired
+    private TestEntityManager entityManager;
+
     @Test
     void createsCarerBlocksAvailabilityAndRejectsOverlap() {
         @SuppressWarnings("unchecked")
@@ -75,8 +79,20 @@ class CarerServiceIntegrationTest {
 
         CarerUpdates updates = new CarerUpdates();
         updates.setMaxTravelDistance(75);
+        updates.setQualifications(List.of("BLS", "ACLS"));
         Carer updated = carerService.updateCarer(carer.getId(), updates, "Relocated");
         assertEquals(75, updated.getMaxTravelDistance());
+        entityManager.flush();
+        entityManager.clear();
+
+        CarerUpdates secondUpdate = new CarerUpdates();
+        secondUpdate.setQualifications(List.of("ICU"));
+        carerService.updateCarer(carer.getId(), secondUpdate, "Updated quals");
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer reloaded = carerRepository.findById(carer.getId()).orElseThrow();
+        assertEquals(List.of("ICU"), reloaded.getQualifications());
 
         PageResponse<CarerResponse> page = carerService.getCarers(0, 10);
         assertEquals(1, page.content().size());

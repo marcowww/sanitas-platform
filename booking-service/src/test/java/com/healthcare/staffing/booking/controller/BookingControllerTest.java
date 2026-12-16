@@ -166,7 +166,26 @@ class BookingControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors", hasSize(greaterThanOrEqualTo(1))));
 
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"shift\":\"\\u2003\",\"specialRequirements\":\"" + "x".repeat(256) + "\"},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].message", hasItem("shift must not be blank")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("specialRequirements must be at most 255 characters")));
+
         verifyNoInteractions(bookingService);
+
+        Booking updated = new Booking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("27.50"), "Ward A\nWing B", null, List.of("BLS"));
+        when(bookingService.updateBooking(eq(bookingId), any(BookingUpdates.class), any())).thenReturn(updated);
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"hourlyRate\":27.500,\"location\":\"Ward A\\nWing B\"},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hourlyRate").value(27.50));
     }
 
     @Test

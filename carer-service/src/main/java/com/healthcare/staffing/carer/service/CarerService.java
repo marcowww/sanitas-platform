@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,8 +52,9 @@ public class CarerService {
                            String visaStatus, Integer maxTravelDistance) {
         validateMaxTravelDistance(maxTravelDistance);
         
+        List<String> mutableQualifications = qualifications == null ? null : new ArrayList<>(qualifications);
         Carer carer = new Carer(firstName, lastName, email, phone, location, 
-                               grade, qualifications, visaStatus, maxTravelDistance);
+                               grade, mutableQualifications, visaStatus, maxTravelDistance);
         
         Carer savedCarer = carerRepository.save(carer);
         
@@ -108,9 +110,11 @@ public class CarerService {
         
         if (updates.getQualifications() != null
                 && !Objects.equals(updates.getQualifications(), carer.getQualifications())) {
+            List<String> oldQualifications = carer.getQualifications() == null
+                    ? null : List.copyOf(carer.getQualifications());
             List<String> newQualifications = List.copyOf(updates.getQualifications());
-            changedFields.put("qualifications", changeEntry(carer.getQualifications(), newQualifications));
-            carer.setQualifications(newQualifications);
+            changedFields.put("qualifications", changeEntry(oldQualifications, newQualifications));
+            carer.setQualifications(new ArrayList<>(newQualifications));
         }
         
         if (updates.getVisaStatus() != null && !updates.getVisaStatus().equals(carer.getVisaStatus())) {
@@ -151,7 +155,7 @@ public class CarerService {
     public PageResponse<CarerResponse> getCarers(int page, int size) {
         PageResponse.validatePagination(page, size);
         Page<Carer> result = carerRepository.findAll(
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")));
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"))));
         List<CarerResponse> items = result.getContent().stream()
                 .map(CarerResponse::from)
                 .toList();
@@ -213,8 +217,8 @@ public class CarerService {
     }
 
     private static void validateMaxTravelDistance(Integer maxTravelDistance) {
-        if (maxTravelDistance != null && (maxTravelDistance < 0 || maxTravelDistance > 500)) {
-            throw new DomainValidationException("maxTravelDistance must be between 0 and 500");
+        if (maxTravelDistance != null && maxTravelDistance < 0) {
+            throw new DomainValidationException("maxTravelDistance must be non-negative");
         }
     }
 

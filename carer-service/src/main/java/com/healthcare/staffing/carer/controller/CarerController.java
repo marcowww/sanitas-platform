@@ -10,7 +10,6 @@ import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -132,7 +131,6 @@ public class CarerController {
         private String visaStatus;
 
         @Min(value = 0, message = "maxTravelDistance must be non-negative")
-        @Max(value = 500, message = "maxTravelDistance must be at most 500")
         @JsonDeserialize(using = StrictIntegerDeserializer.class)
         private Integer maxTravelDistance;
 

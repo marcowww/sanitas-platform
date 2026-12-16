@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,8 +51,9 @@ public class BookingService {
         }
         BigDecimal normalizedRate = validateAndNormalizeHourlyRate(hourlyRate);
         
+        List<String> mutableQualifications = requiredQualifications == null ? null : new ArrayList<>(requiredQualifications);
         Booking booking = new Booking(facilityId, shift, startTime, endTime, grade, 
-                                     normalizedRate, location, specialRequirements, requiredQualifications);
+                                     normalizedRate, location, specialRequirements, mutableQualifications);
         
         Booking savedBooking = bookingRepository.save(booking);
         
@@ -107,10 +109,12 @@ public class BookingService {
         
         if (updates.getRequiredQualifications() != null
                 && !Objects.equals(updates.getRequiredQualifications(), booking.getRequiredQualifications())) {
+            List<String> oldQualifications = booking.getRequiredQualifications() == null
+                    ? null : List.copyOf(booking.getRequiredQualifications());
             List<String> newQualifications = List.copyOf(updates.getRequiredQualifications());
             changedFields.put("requiredQualifications",
-                    changeEntry(booking.getRequiredQualifications(), newQualifications));
-            booking.setRequiredQualifications(newQualifications);
+                    changeEntry(oldQualifications, newQualifications));
+            booking.setRequiredQualifications(new ArrayList<>(newQualifications));
         }
         
         if (!changedFields.isEmpty()) {
@@ -183,7 +187,7 @@ public class BookingService {
     public PageResponse<BookingResponse> getBookings(int page, int size) {
         PageResponse.validatePagination(page, size);
         Page<Booking> result = bookingRepository.findAll(
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")));
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"))));
         List<BookingResponse> items = result.getContent().stream()
                 .map(BookingResponse::from)
                 .toList();

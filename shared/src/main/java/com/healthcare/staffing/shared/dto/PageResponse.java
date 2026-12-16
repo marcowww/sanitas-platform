@@ -31,5 +31,8 @@ public record PageResponse<T>(
         if (size < 1 || size > MAX_SIZE) {
             throw new DomainValidationException("size must be between 1 and " + MAX_SIZE);
         }
+        if ((long) page * size > Integer.MAX_VALUE) {
+            throw new DomainValidationException("Requested page offset exceeds maximum supported range");
+        }
     }
 }

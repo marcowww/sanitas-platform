@@ -220,27 +220,43 @@ def create_booking() -> str:
         print_colored(f"Error creating booking: {e}", "red")
         return ""
 
-def get_all_carers() -> List[str]:
-    """Get all carer IDs from the carer service"""
+def _fetch_paginated_ids(base_url: str, path: str, page_size: int = 100) -> List[str]:
+    ids: List[str] = []
+    page = 0
     try:
-        response = requests.get(f"{CARER_SERVICE_URL}/api/carers", timeout=10)
-        if response.status_code == 200:
-            carers = response.json()
-            return [carer.get("id") for carer in carers if carer.get("id")]
-        return []
+        while True:
+            response = requests.get(
+                f"{base_url}{path}",
+                params={"page": page, "size": page_size},
+                timeout=10,
+            )
+            if response.status_code != 200:
+                return ids
+            payload = response.json()
+            if isinstance(payload, dict) and "content" in payload:
+                content = payload.get("content", [])
+                ids.extend(item.get("id") for item in content if item.get("id"))
+                if payload.get("last", True) or not content:
+                    break
+                page += 1
+            elif isinstance(payload, list):
+                ids.extend(item.get("id") for item in payload if item.get("id"))
+                break
+            else:
+                break
+        return ids
     except requests.exceptions.RequestException:
-        return []
+        return ids
+
+
+def get_all_carers() -> List[str]:
+    """Get all carer IDs from the carer service across all pages"""
+    return _fetch_paginated_ids(CARER_SERVICE_URL, "/api/carers")
+
 
 def get_all_bookings() -> List[str]:
-    """Get all booking IDs from the booking service"""
-    try:
-        response = requests.get(f"{BOOKING_SERVICE_URL}/api/bookings", timeout=10)
-        if response.status_code == 200:
-            bookings = response.json()
-            return [booking.get("id") for booking in bookings if booking.get("id")]
-        return []
-    except requests.exceptions.RequestException:
-        return []
+    """Get all booking IDs from the booking service across all pages"""
+    return _fetch_paginated_ids(BOOKING_SERVICE_URL, "/api/bookings")
 
 def assign_random_bookings():
     # Booking assignment removed: this function intentionally left blank

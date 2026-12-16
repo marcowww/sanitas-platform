@@ -2,6 +2,7 @@ package com.healthcare.staffing.shared.util;
 
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.validation.NotBlankIfPresentValidator;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.annotation.JsonDeserialize;
@@ -24,11 +25,17 @@ class StrictNumericDeserializersTest {
     }
 
     @Test
-    void acceptsValidJsonNumbersWithExactPrecision() {
+    void acceptsValidJsonNumbersWithExactPrecisionAndNormalizesTrailingZeros() {
         SamplePayload payload = mapper.readValue(
                 "{\"rate\": 27.1234567890123456789, \"distance\": 45}", SamplePayload.class);
         assertEquals(new BigDecimal("27.1234567890123456789"), payload.rate);
         assertEquals(45, payload.distance);
+
+        SamplePayload trailingZeros = mapper.readValue("{\"rate\": 27.500}", SamplePayload.class);
+        assertEquals(new BigDecimal("27.5"), trailingZeros.rate);
+
+        SamplePayload integerZeros = mapper.readValue("{\"rate\": 27.000}", SamplePayload.class);
+        assertEquals(new BigDecimal("27"), integerZeros.rate);
     }
 
     @Test
@@ -64,11 +71,23 @@ class StrictNumericDeserializersTest {
     }
 
     @Test
-    void pageResponseValidatesPaginationBounds() {
+    void pageResponseValidatesPaginationBoundsAndOffsetOverflow() {
         assertDoesNotThrow(() -> PageResponse.validatePagination(0, 1));
         assertDoesNotThrow(() -> PageResponse.validatePagination(5, 100));
         assertThrows(DomainValidationException.class, () -> PageResponse.validatePagination(-1, 20));
         assertThrows(DomainValidationException.class, () -> PageResponse.validatePagination(0, 0));
         assertThrows(DomainValidationException.class, () -> PageResponse.validatePagination(0, 101));
+        assertThrows(DomainValidationException.class, () -> PageResponse.validatePagination(Integer.MAX_VALUE, 20));
+    }
+
+    @Test
+    void notBlankIfPresentMatchesJavaStringIsBlankSemantics() {
+        NotBlankIfPresentValidator validator = new NotBlankIfPresentValidator();
+        assertTrue(validator.isValid(null, null));
+        assertTrue(validator.isValid("Ward A", null));
+        assertTrue(validator.isValid("Line 1\nLine 2", null));
+        assertFalse(validator.isValid("", null));
+        assertFalse(validator.isValid("   \t\n ", null));
+        assertFalse(validator.isValid("\u2003\u2003", null));
     }
 }

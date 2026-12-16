@@ -4,11 +4,10 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
+import com.healthcare.staffing.shared.validation.NotBlankIfPresent;
 import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -20,40 +19,39 @@ import java.util.List;
  */
 public class CarerUpdates {
 
-    @Pattern(regexp = ".*\\S.*", message = "firstName must not be blank")
+    @NotBlankIfPresent(message = "firstName must not be blank")
     @Size(max = 100, message = "firstName must be at most 100 characters")
     private String firstName;
 
-    @Pattern(regexp = ".*\\S.*", message = "lastName must not be blank")
+    @NotBlankIfPresent(message = "lastName must not be blank")
     @Size(max = 100, message = "lastName must be at most 100 characters")
     private String lastName;
 
-    @Pattern(regexp = ".*\\S.*", message = "email must not be blank")
+    @NotBlankIfPresent(message = "email must not be blank")
     @Email(message = "email must be a valid email address")
     @Size(max = 255, message = "email must be at most 255 characters")
     private String email;
 
-    @Pattern(regexp = ".*\\S.*", message = "phone must not be blank")
+    @NotBlankIfPresent(message = "phone must not be blank")
     @Size(max = 50, message = "phone must be at most 50 characters")
     private String phone;
 
-    @Pattern(regexp = ".*\\S.*", message = "location must not be blank")
+    @NotBlankIfPresent(message = "location must not be blank")
     @Size(max = 255, message = "location must be at most 255 characters")
     private String location;
 
-    @Pattern(regexp = ".*\\S.*", message = "grade must not be blank")
+    @NotBlankIfPresent(message = "grade must not be blank")
     @Size(max = 64, message = "grade must be at most 64 characters")
     private String grade;
 
     @Size(max = 50, message = "qualifications must have at most 50 entries")
     private List<@NotBlank(message = "qualification must not be blank") @Size(max = 100, message = "qualification must be at most 100 characters") String> qualifications;
 
-    @Pattern(regexp = ".*\\S.*", message = "visaStatus must not be blank")
+    @NotBlankIfPresent(message = "visaStatus must not be blank")
     @Size(max = 64, message = "visaStatus must be at most 64 characters")
     private String visaStatus;
 
     @Min(value = 0, message = "maxTravelDistance must be non-negative")
-    @Max(value = 500, message = "maxTravelDistance must be at most 500")
     @JsonDeserialize(using = StrictIntegerDeserializer.class)
     private Integer maxTravelDistance;
 
