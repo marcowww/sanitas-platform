@@ -12,6 +12,11 @@ public class EligibilityRulesEngine {
      * Determines if a carer is eligible for a specific booking based on business rules
      */
     public boolean isCarerEligibleForBooking(CarerProjection carer, BookingProjection booking) {
+
+        // Rule 0: Only ACTIVE carers are eligible for shift assignment
+        if (!"ACTIVE".equals(carer.getStatus())) {
+            return false;
+        }
         
         // Rule 1: Grade matching
         if (!carer.getGrade().equals(booking.getGrade())) {
@@ -98,6 +103,7 @@ public class EligibilityRulesEngine {
         private String location;
         private String visaStatus;
         private Integer maxTravelDistance;
+        private String status = "ACTIVE";
         
         // Constructors, getters, and setters
         public CarerProjection() {}
@@ -146,6 +152,9 @@ public class EligibilityRulesEngine {
         
         public Integer getMaxTravelDistance() { return maxTravelDistance; }
         public void setMaxTravelDistance(Integer maxTravelDistance) { this.maxTravelDistance = maxTravelDistance; }
+
+        public String getStatus() { return status; }
+        public void setStatus(String status) { this.status = status; }
     }
     
     public static class BookingProjection {

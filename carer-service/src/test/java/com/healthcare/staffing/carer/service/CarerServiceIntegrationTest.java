@@ -101,4 +101,52 @@ class CarerServiceIntegrationTest {
         assertThrows(ResourceNotFoundException.class, () ->
                 carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "synthetic-admin"));
     }
+
+    @Test
+    void enforcesCarerStatusOnAvailabilityBlockingWhileAllowingUnblock() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+
+        Carer carer = carerService.createCarer(
+                "Status", "Carer", "status.carer@example.test", "+440000000009",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        UUID existingBookingId = UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.of(2027, 6, 1, 8, 0);
+        LocalDateTime end = LocalDateTime.of(2027, 6, 1, 16, 0);
+        carerService.blockAvailability(carer.getId(), start, end, existingBookingId, "admin");
+        entityManager.flush();
+        entityManager.clear();
+
+        // Suspend carer: new availability blocks must be rejected, but unblocking an existing block still works
+        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer suspended = carerRepository.findById(carer.getId()).orElseThrow();
+        assertEquals(Carer.CarerStatus.SUSPENDED, suspended.getStatus());
+
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(), start.plusDays(1), end.plusDays(1), UUID.randomUUID(), "admin"));
+
+        // Existing shift pullout/cancellation must still be able to release the block
+        carerService.unblockAvailability(carer.getId(), existingBookingId, "admin");
+        entityManager.flush();
+        entityManager.clear();
+        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+
+        // INACTIVE carer also cannot accept new availability blocks
+        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.INACTIVE, "On leave");
+        entityManager.flush();
+        entityManager.clear();
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID(), "admin"));
+
+        // Reinstating to ACTIVE allows blocking again
+        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.ACTIVE, "Cleared");
+        entityManager.flush();
+        entityManager.clear();
+        carerService.blockAvailability(carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID(), "admin");
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+    }
 }

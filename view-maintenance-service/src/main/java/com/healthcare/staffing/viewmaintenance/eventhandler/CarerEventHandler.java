@@ -139,11 +139,57 @@ public class CarerEventHandler {
 
     private void updateEligibilityProjectionsForModifiedCarer(UUID carerId,
                                                              EligibilityRulesEngine.CarerProjection carer) {
-        // Remove this carer from all projections first
-        viewProjectionService.removeCarerProjections(carerId);
-        
-        // Then recalculate eligibility as if it's a new carer
-        updateEligibilityProjectionsForNewCarer(carerId, carer);
+        // Preserve existing BOOKED shifts so suspension or profile edits do not hide assigned work
+        List<EligibleShiftDto> currentShifts = viewProjectionService.getAvailableShiftsForCarer(carerId);
+        List<EligibleShiftDto> preservedBookedShifts = currentShifts == null
+                ? List.of()
+                : currentShifts.stream()
+                        .filter(shift -> "BOOKED".equals(shift.getStatus()))
+                        .toList();
+        Set<UUID> bookedShiftIds = preservedBookedShifts.stream()
+                .map(EligibleShiftDto::getBookingId)
+                .collect(java.util.stream.Collectors.toSet());
+
+        // Remove carer from non-booked shift eligibility lists while keeping CarerData intact
+        viewProjectionService.removeCarerFromUnbookedShiftProjections(carerId, bookedShiftIds);
+
+        // Recalculate open eligible shifts and retain existing BOOKED assignments
+        List<EligibleShiftDto> updatedShifts = new ArrayList<>(preservedBookedShifts);
+        Set<String> bookingIds = viewProjectionService.getAllBookingIds();
+
+        for (String bookingIdStr : bookingIds) {
+            UUID bookingId = UUID.fromString(bookingIdStr);
+            if (bookedShiftIds.contains(bookingId)) {
+                continue;
+            }
+            EligibilityRulesEngine.BookingProjection booking =
+                    viewProjectionService.getBookingData(bookingId);
+
+            if (booking != null
+                    && !hasTimeConflictWithBookedShifts(booking, preservedBookedShifts)
+                    && eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking)) {
+                updatedShifts.add(createEligibleShiftDto(booking, carer));
+                addCarerToBookingEligibleCarers(bookingId, carer, booking);
+            }
+        }
+
+        viewProjectionService.updateAvailableShiftsForCarer(carerId, updatedShifts);
+    }
+
+    private static boolean hasTimeConflictWithBookedShifts(
+            EligibilityRulesEngine.BookingProjection candidate,
+            List<EligibleShiftDto> bookedShifts) {
+        if (candidate.getStartTime() == null || candidate.getEndTime() == null) {
+            return false;
+        }
+        for (EligibleShiftDto booked : bookedShifts) {
+            if (booked.getStartTime() != null && booked.getEndTime() != null
+                    && candidate.getStartTime().isBefore(booked.getEndTime())
+                    && booked.getStartTime().isBefore(candidate.getEndTime())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean updateCarerProjectionWithChanges(EligibilityRulesEngine.CarerProjection carer,
@@ -195,6 +241,13 @@ public class CarerEventHandler {
                     carer.setMaxTravelDistance(DecimalValues.fromExactInteger(newValue, "maxTravelDistance"));
                     significantChange = true;
                     break;
+                case "status":
+                    if (newValue != null && !(newValue instanceof String)) {
+                        throw new IllegalArgumentException("status must be a string");
+                    }
+                    carer.setStatus((String) newValue);
+                    significantChange = true;
+                    break;
                 // All relevant fields are now handled
             }
         }
@@ -205,8 +258,10 @@ public class CarerEventHandler {
     private void addCarerToBookingEligibleCarers(UUID bookingId, 
                                                 EligibilityRulesEngine.CarerProjection carer,
                                                 EligibilityRulesEngine.BookingProjection booking) {
-        List<com.healthcare.staffing.shared.dto.EligibleCarerDto> eligibleCarers = 
+        List<com.healthcare.staffing.shared.dto.EligibleCarerDto> existingEligibleCarers = 
             viewProjectionService.getEligibleCarersForShift(bookingId);
+        List<com.healthcare.staffing.shared.dto.EligibleCarerDto> eligibleCarers =
+            existingEligibleCarers == null ? new ArrayList<>() : new ArrayList<>(existingEligibleCarers);
         
         // Create new carer DTO
         com.healthcare.staffing.shared.dto.EligibleCarerDto carerDto = createEligibleCarerDto(carer, booking);

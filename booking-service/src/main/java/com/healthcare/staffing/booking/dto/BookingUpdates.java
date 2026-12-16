@@ -5,6 +5,7 @@ import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
 import com.healthcare.staffing.shared.validation.NotBlankIfPresent;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -12,6 +13,7 @@ import jakarta.validation.constraints.Size;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -23,6 +25,10 @@ public class BookingUpdates {
     @NotBlankIfPresent(message = "shift must not be blank")
     @Size(max = 64, message = "shift must be at most 64 characters")
     private String shift;
+
+    private LocalDateTime startTime;
+
+    private LocalDateTime endTime;
 
     @DecimalMin(value = "0.01", message = "hourlyRate must be positive")
     @Digits(integer = 36, fraction = 2, message = "hourlyRate must have at most 2 decimal places")
@@ -43,8 +49,22 @@ public class BookingUpdates {
     @Size(max = 50, message = "requiredQualifications must have at most 50 entries")
     private List<@NotBlank(message = "qualification must not be blank") @Size(max = 100, message = "qualification must be at most 100 characters") String> requiredQualifications;
 
+    @AssertTrue(message = "endTime must be after startTime")
+    public boolean isTimeRangeValid() {
+        if (startTime == null || endTime == null) {
+            return true;
+        }
+        return endTime.isAfter(startTime);
+    }
+
     public String getShift() { return shift; }
     public void setShift(String shift) { this.shift = shift; }
+
+    public LocalDateTime getStartTime() { return startTime; }
+    public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+
+    public LocalDateTime getEndTime() { return endTime; }
+    public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
 
     public BigDecimal getHourlyRate() { return hourlyRate; }
     public void setHourlyRate(BigDecimal hourlyRate) { this.hourlyRate = hourlyRate; }

@@ -9,12 +9,16 @@ import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.events.booking.BookingCancelled;
+import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -98,20 +102,205 @@ class BookingServiceTest {
     }
 
     @Test
-    void cancelBooking_ShouldUpdateStatusAndEmitEvent() {
-        UUID bookingId = UUID.randomUUID();
-        Booking existingBooking = new Booking();
-        existingBooking.setId(bookingId);
-        existingBooking.setStatus(Booking.BookingStatus.OPEN);
+    void cancelBooking_FromOpenAndBooked_CancelsAndReleasesAssignedCarer() {
+        UUID openId = UUID.randomUUID();
+        Booking openBooking = new Booking();
+        openBooking.setId(openId);
+        openBooking.setStatus(Booking.BookingStatus.OPEN);
+        when(bookingRepository.findById(openId)).thenReturn(Optional.of(openBooking));
+        when(bookingRepository.save(openBooking)).thenReturn(openBooking);
 
-        when(bookingRepository.findById(bookingId)).thenReturn(Optional.of(existingBooking));
-        when(bookingRepository.save(any(Booking.class))).thenReturn(existingBooking);
+        bookingService.cancelBooking(openId, "No longer needed", "admin");
 
-        bookingService.cancelBooking(bookingId, "No longer needed", "admin");
+        assertEquals(Booking.BookingStatus.CANCELLED, openBooking.getStatus());
+        assertNull(openBooking.getAssignedCarerId());
+        ArgumentCaptor<Object> openCancelCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(openId.toString()), openCancelCaptor.capture());
+        BookingCancelled openEvent = assertInstanceOf(BookingCancelled.class, openCancelCaptor.getValue());
+        assertNull(openEvent.getPreviouslyAssignedCarerId());
 
-        assertEquals(Booking.BookingStatus.CANCELLED, existingBooking.getStatus());
-        verify(bookingRepository).save(existingBooking);
-        verify(kafkaTemplate).send(anyString(), anyString(), any());
+        UUID bookedId = UUID.randomUUID();
+        UUID assignedCarerId = UUID.randomUUID();
+        Booking bookedBooking = new Booking();
+        bookedBooking.setId(bookedId);
+        bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
+        bookedBooking.setAssignedCarerId(assignedCarerId);
+        when(bookingRepository.findById(bookedId)).thenReturn(Optional.of(bookedBooking));
+        when(bookingRepository.save(bookedBooking)).thenReturn(bookedBooking);
+
+        bookingService.cancelBooking(bookedId, "Ward closed", "hospital-manager");
+
+        assertEquals(Booking.BookingStatus.CANCELLED, bookedBooking.getStatus());
+        assertNull(bookedBooking.getAssignedCarerId());
+        ArgumentCaptor<Object> bookedCancelCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), bookedCancelCaptor.capture());
+        BookingCancelled bookedEvent = assertInstanceOf(BookingCancelled.class, bookedCancelCaptor.getValue());
+        assertEquals(assignedCarerId, bookedEvent.getPreviouslyAssignedCarerId());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Booking.BookingStatus.class, names = {"CANCELLED", "COMPLETED"})
+    void cancelBookingRejectsTerminalStatuses(Booking.BookingStatus status) {
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.cancelBooking(booking.getId(), "Duplicate cancel", "admin"));
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Booking.BookingStatus.class, names = {"BOOKED", "CANCELLED", "COMPLETED"})
+    void bookCarerRejectsNonOpenStatuses(Booking.BookingStatus status) {
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void pulloutCarerFromBookedReopensBookingAndEmitsEvent() {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(carerId);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(booking)).thenReturn(booking);
+
+        bookingService.pulloutCarer(booking.getId(), carerId, "Sickness", "carer");
+
+        assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
+        assertNull(booking.getAssignedCarerId());
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
+    void pulloutCarerRejectsNonBookedStatuses(Booking.BookingStatus status) {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        booking.setAssignedCarerId(status == Booking.BookingStatus.COMPLETED ? carerId : null);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.pulloutCarer(booking.getId(), carerId, "reason", "admin"));
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void pulloutCarerThrowsDomainConflictExceptionWhenCarerNotAssigned() {
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(UUID.randomUUID());
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.pulloutCarer(booking.getId(), UUID.randomUUID(), "reason", "admin"));
+        verify(bookingRepository, never()).save(any());
+    }
+
+    @Test
+    void completeBookingFromBookedMarksCompletedPreservesAssignedCarerAndEmitsEvent() {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(carerId);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(booking)).thenReturn(booking);
+
+        Booking completed = bookingService.completeBooking(booking.getId());
+
+        assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
+        assertEquals(carerId, completed.getAssignedCarerId());
+        verify(bookingRepository).save(booking);
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
+        BookingCompleted completedEvent = assertInstanceOf(BookingCompleted.class, eventCaptor.getValue());
+        assertEquals(booking.getId(), completedEvent.getBookingId());
+        assertEquals(carerId, completedEvent.getAssignedCarerId());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
+    void completeBookingRejectsNonBookedStatuses(Booking.BookingStatus status) {
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class, () -> bookingService.completeBooking(booking.getId()));
+        verify(bookingRepository, never()).save(any());
+    }
+
+    @Test
+    void completeBookingThrowsNotFoundWhenMissing() {
+        UUID missingId = UUID.randomUUID();
+        when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class, () -> bookingService.completeBooking(missingId));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Booking.BookingStatus.class, names = {"BOOKED", "CANCELLED", "COMPLETED"})
+    void updateBookingRejectsNonOpenStatuses(Booking.BookingStatus status) {
+        Booking booking = new Booking();
+        booking.setStatus(status);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        BookingUpdates updates = new BookingUpdates();
+        updates.setSpecialRequirements("Updated notes");
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.updateBooking(booking.getId(), updates, "edit"));
+        verify(bookingRepository, never()).save(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void updateBookingSupportsStartAndEndTimeUpdatesOnOpenBookingsAndValidatesRange() {
+        LocalDateTime initialStart = LocalDateTime.of(2027, 5, 1, 8, 0);
+        LocalDateTime initialEnd = LocalDateTime.of(2027, 5, 1, 16, 0);
+        Booking booking = new Booking(
+                UUID.randomUUID(), "DAY", initialStart, initialEnd,
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.save(booking)).thenReturn(booking);
+
+        // Reject updating only startTime to be >= existing endTime
+        BookingUpdates invalidStart = new BookingUpdates();
+        invalidStart.setStartTime(initialEnd);
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.updateBooking(booking.getId(), invalidStart, "bad time"));
+
+        // Reject updating only endTime to be <= existing startTime
+        BookingUpdates invalidEnd = new BookingUpdates();
+        invalidEnd.setEndTime(initialStart.minusHours(1));
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.updateBooking(booking.getId(), invalidEnd, "bad time"));
+
+        // Valid time update
+        LocalDateTime newStart = LocalDateTime.of(2027, 5, 1, 9, 0);
+        LocalDateTime newEnd = LocalDateTime.of(2027, 5, 1, 17, 0);
+        BookingUpdates validUpdate = new BookingUpdates();
+        validUpdate.setStartTime(newStart);
+        validUpdate.setEndTime(newEnd);
+
+        Booking updated = bookingService.updateBooking(booking.getId(), validUpdate, "Shift time shifted");
+        assertEquals(newStart, updated.getStartTime());
+        assertEquals(newEnd, updated.getEndTime());
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
+        BookingModified modified = assertInstanceOf(BookingModified.class, eventCaptor.getValue());
+        assertEquals(Map.of("old", initialStart, "new", newStart), modified.getChangedFields().get("startTime"));
+        assertEquals(Map.of("old", initialEnd, "new", newEnd), modified.getChangedFields().get("endTime"));
     }
 
     static Stream<Arguments> numericRates() {
@@ -206,29 +395,6 @@ class BookingServiceTest {
         when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
 
         assertThrows(ResourceNotFoundException.class, () -> bookingService.getBooking(missingId));
-    }
-
-    @Test
-    void bookCarerThrowsDomainConflictExceptionWhenNotOpen() {
-        Booking booking = new Booking();
-        booking.setStatus(Booking.BookingStatus.BOOKED);
-        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-
-        assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
-        verify(bookingRepository, never()).save(any());
-    }
-
-    @Test
-    void pulloutCarerThrowsDomainConflictExceptionWhenCarerNotAssigned() {
-        Booking booking = new Booking();
-        booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(UUID.randomUUID());
-        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
-
-        assertThrows(DomainConflictException.class,
-                () -> bookingService.pulloutCarer(booking.getId(), UUID.randomUUID(), "reason", "admin"));
-        verify(bookingRepository, never()).save(any());
     }
 
     @Test

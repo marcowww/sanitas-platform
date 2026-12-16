@@ -189,6 +189,48 @@ class BookingControllerTest {
     }
 
     @Test
+    void updateBookingValidatesTimeRangeAndCompleteEndpointHandlesStateTransitions() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "updates": {
+                                    "startTime": "2027-05-01T16:00:00",
+                                    "endTime": "2027-05-01T08:00:00"
+                                  },
+                                  "modificationReason": "bad range"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("endTime must be after startTime")));
+
+        Booking completed = new Booking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        completed.setId(bookingId);
+        completed.setAssignedCarerId(UUID.randomUUID());
+        completed.setStatus(Booking.BookingStatus.COMPLETED);
+        when(bookingService.completeBooking(bookingId)).thenReturn(completed);
+
+        mockMvc.perform(post("/api/bookings/{id}/complete", bookingId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(bookingId.toString()))
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+
+        UUID openId = UUID.randomUUID();
+        when(bookingService.completeBooking(openId))
+                .thenThrow(new DomainConflictException("Only BOOKED bookings can be marked COMPLETED (current status: OPEN)"));
+        mockMvc.perform(post("/api/bookings/{id}/complete", openId))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409));
+    }
+
+    @Test
     void getAllBookingsReturnsPaginatedResponseAndValidatesBounds() throws Exception {
         Booking booking = new Booking(
                 UUID.randomUUID(), "DAY",

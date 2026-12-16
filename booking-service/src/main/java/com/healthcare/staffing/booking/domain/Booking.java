@@ -135,6 +135,26 @@ public class Booking {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public boolean canEdit() {
+        return status == BookingStatus.OPEN;
+    }
+
+    public boolean canBook() {
+        return status == BookingStatus.OPEN;
+    }
+
+    public boolean canPullout() {
+        return status == BookingStatus.BOOKED;
+    }
+
+    public boolean canCancel() {
+        return status == BookingStatus.OPEN || status == BookingStatus.BOOKED;
+    }
+
+    public boolean canComplete() {
+        return status == BookingStatus.BOOKED;
+    }
     
     public enum BookingStatus {
         OPEN, BOOKED, CANCELLED, COMPLETED

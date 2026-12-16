@@ -128,6 +128,10 @@ public class Carer {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public boolean isActive() {
+        return status == CarerStatus.ACTIVE;
+    }
     
     public enum CarerStatus {
         ACTIVE, INACTIVE, SUSPENDED

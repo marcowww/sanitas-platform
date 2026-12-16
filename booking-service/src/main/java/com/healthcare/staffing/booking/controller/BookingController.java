@@ -80,6 +80,12 @@ public class BookingController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{bookingId}/complete")
+    public ResponseEntity<BookingResponse> completeBooking(@PathVariable UUID bookingId) {
+        Booking booking = bookingService.completeBooking(bookingId);
+        return ResponseEntity.ok(BookingResponse.from(booking));
+    }
+
     @GetMapping("/{bookingId}")
     public ResponseEntity<BookingResponse> getBooking(@PathVariable UUID bookingId) {
         Booking booking = bookingService.getBooking(bookingId);

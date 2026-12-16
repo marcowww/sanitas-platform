@@ -1,6 +1,7 @@
 package com.healthcare.staffing.carer.dto;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
@@ -55,6 +56,8 @@ public class CarerUpdates {
     @JsonDeserialize(using = StrictIntegerDeserializer.class)
     private Integer maxTravelDistance;
 
+    private Carer.CarerStatus status;
+
     public String getFirstName() { return firstName; }
     public void setFirstName(String firstName) { this.firstName = firstName; }
 
@@ -81,6 +84,9 @@ public class CarerUpdates {
 
     public Integer getMaxTravelDistance() { return maxTravelDistance; }
     public void setMaxTravelDistance(Integer maxTravelDistance) { this.maxTravelDistance = maxTravelDistance; }
+
+    public Carer.CarerStatus getStatus() { return status; }
+    public void setStatus(Carer.CarerStatus status) { this.status = status; }
 
     @JsonAnySetter
     public void rejectUnknownField(String name, Object value) {

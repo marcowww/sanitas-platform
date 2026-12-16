@@ -25,6 +25,7 @@ spring:
           BookingCancelled:com.healthcare.staffing.shared.events.booking.BookingCancelled,
           BookingBooked:com.healthcare.staffing.shared.events.booking.BookingBooked,
           BookingPullout:com.healthcare.staffing.shared.events.booking.BookingPullout,
+          BookingCompleted:com.healthcare.staffing.shared.events.booking.BookingCompleted,
           NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer,
           CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated
         spring.json.trusted.packages: "com.healthcare.staffing.shared.events,com.healthcare.staffing.shared.events.booking,com.healthcare.staffing.shared.events.carer"
