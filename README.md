@@ -43,7 +43,7 @@ The intended design is to recalculate or adjust affected projections whenever re
 
 ### Target Complete Architecture
 
-Beyond the current five-service prototype, the complete platform follows a **phased, domain-aligned multi-service architecture** with strict database-per-service isolation, transactional-outbox Kafka events, and advisory CQRS read projections ([ADR 0001](docs/adr/0001-service-boundaries-and-auth.md), [ROADMAP.md](ROADMAP.md)). Building on the hardened core (`booking-service` evolving into grouped bookings and shifts, `carer-service` for organisation-private records and availability, `booking-orchestration-service` for durable, concurrency-safe cross-service assignment sagas, `view-maintenance-service`, and `read-api-service`), the full architecture adds dedicated services as each roadmap phase lands: **`invitation-service`** for targeted shift outreach and expiry, **`organisation-service`** for organisations and facilities, **`compliance-service`** paired with a shared deterministic eligibility rule library (so advisory feeds and write-side revalidation run identical rules), **`directory-service`** keeping opt-in shared listings, verifications, and cross-instance federation physically isolated from organisation-private carer databases, and **`notification-service`** for asynchronous push/SMS/email alerts. Every HTTP service enforces tenancy and role boundaries as a standard **OIDC JWT** resource server (backed by Keycloak or an external identity provider for pilot and production) with **Dual-JWT service-to-service authorization** preventing direct-service bypass, served to users through open-source provider and professional web interfaces. *(Services beyond the current five modules represent the decided target architecture and are not yet implemented.)*
+Building on the current five-service core, the complete platform follows a **phased, domain-aligned multi-service architecture** with strict database-per-service isolation, transactional-outbox Kafka events, and advisory CQRS read projections ([ADR 0001](docs/adr/0001-service-boundaries-and-auth.md), [ROADMAP.md](ROADMAP.md)). Building on the hardened core (`booking-service` evolving into grouped bookings and shifts, `carer-service` for organisation-private records and availability, `booking-orchestration-service` for durable, concurrency-safe cross-service assignment sagas, `view-maintenance-service`, and `read-api-service`), the full architecture adds dedicated services as each roadmap phase lands: **`invitation-service`** for targeted shift outreach and expiry, **`organisation-service`** for organisations and facilities, **`compliance-service`** paired with a shared deterministic eligibility rule library (so advisory feeds and write-side revalidation run identical rules), **`directory-service`** keeping opt-in shared listings, verifications, and cross-instance federation physically isolated from organisation-private carer databases, and **`notification-service`** for asynchronous push/SMS/email alerts. Every HTTP service enforces tenancy and role boundaries as a standard **OIDC JWT** resource server (backed by Keycloak or an external identity provider for pilot and production) with **Dual-JWT service-to-service authorization** preventing direct-service bypass, served to users through open-source provider and professional web interfaces. *(Services beyond the current five modules represent the decided target architecture and are not yet implemented.)*
 
 ```mermaid
 flowchart TB
@@ -95,37 +95,45 @@ flowchart TB
   Kafka --> Notify
 ```
 
-### Prototype scope
+### Current Implementation Status (Phase 1 — Pre-Pilot)
 
-The current implementation illustrates this design, but does not yet guarantee that every change produces correct, durable projections. Distance and facility visa checks are placeholders; booking time changes and patient-specific preferences are not implemented as eligibility inputs. Availability is not consistently considered during recalculation. Projection updates can lose stored source data, Redis projections expire after 24 hours, and event publication is not atomic with database writes. These limitations need addressing before relying on the read views for staffing decisions.
+Sanitas is actively progressing through **Phase 1 (pilot readiness and safety gate)** and is **not yet ready for real-user pilot or production staffing decisions**:
+
+- **Implemented in the current five-service core:** Flyway-managed PostgreSQL schemas (`V1`–`V4`) with `ddl-auto: validate`, immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors, `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, and authoritative shift-time loading in the orchestrator.
+- **Still prototype-grade / pre-pilot:** Authentication, authorization, and tenancy isolation are not yet implemented (endpoints are open locally and direct `booking-service` calls can bypass orchestration); distance and facility visa checks in `EligibilityRulesEngine` are still placeholders; Redis projections still store whole-list JSON blobs with a 24-hour TTL and no automated rebuild job; retries/idempotency keys are still in progress; and database writes plus Kafka publishing are not yet atomic (transactional outbox, durable saga state, Kafka DLQ, and production infrastructure hardening live in the Pre-Pilot Hardening Gate). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
 
 ## 📦 Modules
 
 ### 1. **shared** (Common Module)
-- Common DTOs and event classes
-- Booking events: `BookingCreated`, `BookingModified`, `BookingCancelled`, `BookingBooked`, `BookingPullout`
+- Common DTOs (`PageResponse<T>`, `EligibleShiftDto`, `EligibleCarerDto`), RFC 9457 `ProblemDetail` error handling, `X-Correlation-Id` logging/propagation, and strict numeric utilities
+- Booking events: `BookingCreated`, `BookingModified`, `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`
 - Carer events: `NewCarer`, `CarerUpdated`
-- Read-side DTOs: `EligibleShiftDto`, `EligibleCarerDto`
 
 ### 2. **booking-service** (Write Side)
 - **Port:** 8001
 - **Database:** PostgreSQL (port 5432)
-- **Purpose:** Manage booking lifecycle
+- **Purpose:** Manage booking lifecycle and state transitions (`OPEN → BOOKED → COMPLETED / CANCELLED`) with optimistic locking
 - **APIs:**
   - `POST /api/bookings` - Create booking
-  - `PUT /api/bookings/{id}` - Update booking
-  - `POST /api/bookings/{id}/cancel` - Cancel booking
-  - `POST /api/bookings/{id}/book` - Assign carer
-  - `POST /api/bookings/{id}/pullout` - Remove carer
+  - `GET /api/bookings` - List bookings (paginated `PageResponse<BookingResponse>`)
+  - `GET /api/bookings/{id}` - Get booking details
+  - `PUT /api/bookings/{id}` - Update booking (`OPEN` only; includes shift times)
+  - `POST /api/bookings/{id}/cancel` - Cancel booking (`OPEN` or `BOOKED`)
+  - `POST /api/bookings/{id}/book` - Assign carer (`OPEN` only)
+  - `POST /api/bookings/{id}/pullout` - Remove assigned carer (`BOOKED → OPEN`)
+  - `POST /api/bookings/{id}/complete` - Mark booked shift completed (`BOOKED → COMPLETED`)
 
 ### 3. **carer-service** (Write Side)
 - **Port:** 8002
 - **Database:** PostgreSQL (port 5433)
-- **Purpose:** Manage carer profiles and availability
+- **Purpose:** Manage carer profiles, status (`ACTIVE`, `INACTIVE`, `SUSPENDED`), and concurrency-safe availability blocks
 - **APIs:**
   - `POST /api/carers` - Create carer
-  - `PUT /api/carers/{id}` - Update carer
-  - `PUT /api/carers/{id}/availability/block` - Block availability
+  - `GET /api/carers` - List carers (paginated `PageResponse<CarerResponse>`)
+  - `GET /api/carers/{id}` - Get carer details
+  - `PUT /api/carers/{id}` - Update carer profile and/or status
+  - `PUT /api/carers/{id}/status` - Update carer status
+  - `PUT /api/carers/{id}/availability/block` - Block availability (`ACTIVE` carers only; half-open `[start, end)`)
   - `PUT /api/carers/{id}/availability/unblock` - Unblock availability
 
 ### 4. **view-maintenance-service** (Event Processor)
@@ -165,9 +173,9 @@ The current implementation illustrates this design, but does not yet guarantee t
 - **Spring Boot 4.1.3** (Spring Framework 7, Jackson 3, Hibernate 7, Spring Kafka 4, Spring Data Redis 4)
 - **Resilience4j 2.4.0** (`resilience4j-spring-boot4` + AspectJ) & **Spring Cloud Contract WireMock 5.0.3**
 - **Apache Kafka 4.4.0** (KRaft mode — ZooKeeper-free)
-- **Redis 8.12** (Read projections)
+- **Redis 8.12.2** (Read projections)
 - **PostgreSQL 18.7** (Write-side persistence)
-- **Gradle 9.9.3** (Checksum-verified wrapper)
+- **Gradle 9.9.4** (Checksum-verified wrapper)
 - **Docker Compose** (Localhost-only `127.0.0.1` pinned images with immutable digests)
 
 See [docs/STACK_UPGRADE_REVIEW.md](docs/STACK_UPGRADE_REVIEW.md) for the full dependency inventory, security advisories checked, compatibility assessment, migration guide, and rollback steps.
@@ -180,7 +188,7 @@ See [docs/STACK_UPGRADE_REVIEW.md](docs/STACK_UPGRADE_REVIEW.md) for the full de
 - Network access on the first build to download the Gradle distribution and dependencies
 - Docker and Docker Compose (v2 `docker compose` or `docker-compose`) for running the local infrastructure (not required for the Gradle unit/integration test suite)
 
-The committed Gradle wrapper uses **Gradle 9.9.3** and verifies the distribution's
+The committed Gradle wrapper uses **Gradle 9.9.4** and verifies the distribution's
 SHA-256 checksum. A separate Gradle installation is not required. On Windows,
 use `gradlew.bat` instead of `./gradlew`.
 
@@ -289,14 +297,13 @@ curl "http://localhost:8004/api/read/carer/{carerId}/eligible-shifts?maxDistance
 
 ```bash
 # Assign carer to booking with orchestration
+# (authoritative shift startTime/endTime are loaded from booking-service; optional client times are ignored)
 curl -X POST http://localhost:8005/api/booking-orchestration/assign-carer \
   -H "Content-Type: application/json" \
   -d '{
     "bookingId": "9a103b9a-874f-495c-8999-66e9e35758c5",
     "carerId": "54a86261-e8b2-4e87-80cf-4d845f117af6",
-    "bookedBy": "Healthcare Admin",
-    "startTime": "2025-08-25T09:00:00",
-    "endTime": "2025-08-25T17:00:00"
+    "bookedBy": "Healthcare Admin"
   }'
 
 # Remove carer from booking
@@ -345,23 +352,25 @@ REDIS_PORT=6379
 
 ### Database Schema Migrations (Flyway)
 
-`booking-service` (`booking_db`) and `carer-service` (`carer_db`) manage their isolated PostgreSQL schemas with **Flyway 12.4** (`src/main/resources/db/migration/V*.sql`) and run Hibernate with `spring.jpa.hibernate.ddl-auto: validate`:
+`booking-service` (`booking_db`) and `carer-service` (`carer_db`) manage their isolated PostgreSQL schemas with **Flyway 12.4** (`src/main/resources/db/migration/V*.sql`, plus PostgreSQL-specific `db/vendor/postgresql/V*.sql` in `carer-service`) and run Hibernate with `spring.jpa.hibernate.ddl-auto: validate`:
 
-- **Fresh databases:** Flyway applies `V1` (baseline tables) followed by `V2+` (`NOT NULL`, `CHECK`, `UNIQUE`, `FOREIGN KEY` constraints, and query indexes).
+- **Fresh databases:** Flyway applies `V1` (baseline tables), `V2` (`NOT NULL`, `CHECK`, `UNIQUE`, `FOREIGN KEY` constraints, and query indexes), `V3` (`version BIGINT NOT NULL DEFAULT 0` optimistic locking columns on `bookings` and `carers`), and on PostgreSQL `carer-service` `V4` (`btree_gist` + `EXCLUDE USING gist` enforcing non-overlapping half-open `[start_time, end_time)` availability blocks per carer).
 - **Pre-existing `ddl-auto: update` databases:** With `spring.flyway.baseline-on-migrate: true` and `baseline-version: 1`, Flyway automatically baselines non-empty schemas at version `1` and applies `V2+` in place without dropping data.
-- **Operational note:** If a pre-existing database contains legacy rows violating `V2` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate `(carer_id, booking_id)` availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the `V2` DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup.
+- **Operational note:** If a pre-existing database contains legacy rows violating `V2` or `V4` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate or overlapping carer availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup. `V4` also requires the `btree_gist` extension to be installed or creatable by the migration role.
+- **Mixed-version cutover & rollback (`V3`/`V4`):** Older `booking-service` and `carer-service` instances do not check or increment `version` and do not acquire `SELECT ... FOR UPDATE` on carer rows. Drain or replace all older writer instances before relying on optimistic locking or serialized carer-row guarantees (do not run mixed-version write pools). Because `V3` is additive (`version BIGINT NOT NULL DEFAULT 0`), an emergency binary rollback can still read/write the schema, though concurrency guarantees resume only once all writers run the upgraded version. `carer-service` also bounds PostgreSQL `lock_timeout` (`3s`) and `statement_timeout` (`4s`) below the orchestrator's `5s` client deadline so lock contention returns HTTP `409 Conflict` rather than committing after client timeout.
 
 ## 🎯 Eligibility Rules
 
-The prototype evaluates these matching inputs:
+The current view-maintenance rules engine evaluates these matching inputs:
 
-1. **Grade Matching**: Carer grade must match booking grade
-2. **Qualifications**: Carer must have all required qualifications
-3. **Distance**: A placeholder distance calculation is compared with the carer's travel limit
-4. **Visa Status**: Placeholder facility restrictions are applied
-5. **Availability**: Booking events attempt to remove overlapping shifts from projections, but availability is not consistently applied in every recalculation
+1. **Carer Status**: Only `ACTIVE` carers are eligible (`INACTIVE`, `SUSPENDED`, or explicit `null` fail closed)
+2. **Grade Matching**: Carer grade must match booking grade
+3. **Qualifications**: Carer must have all required qualifications
+4. **Distance (Placeholder)**: A mock hash-based distance calculation is compared with the carer's travel limit (replacement tracked in `RM-26` / `#54`)
+5. **Visa Status (Placeholder)**: Hardcoded visa checks and mock facility restrictions are applied (replacement tracked in `RM-26` / `#54` and Phase 5)
+6. **Availability**: Booking assignment, pullout, and shift-time updates apply half-open `[start, end)` overlap checks against projected booked shifts; full availability-block integration and non-mocked rules remain in Phase 1 Track E
 
-These are illustrative rules, not an exhaustive or fixed eligibility policy. Additional requirements need an explicit data model, rule implementation and projection updates. See [docs/PHASE0_RUNBOOK.md](docs/PHASE0_RUNBOOK.md) for the exact Phase 0 mock rules, concurrency/recovery limitations, and end-to-end verification walkthrough.
+These are interim pre-pilot rules, not an exhaustive or final eligibility policy. See [docs/PHASE0_RUNBOOK.md](docs/PHASE0_RUNBOOK.md) and [ROADMAP.md](ROADMAP.md) for current limitations and planned eligibility phases.
 
 ## 🧪 Testing
 
@@ -420,27 +429,31 @@ The booking orchestration service implements a **synchronous orchestration patte
 
 ```
 1. Phase 1: Assign Booking
-   - POST to booking-service /book
-   - Updates booking status to BOOKED
+   - POST to booking-service /book (optimistically locked)
+   - Transitions OPEN -> BOOKED (locking shift times as immutable)
    - Links carer to booking
 
-2. Phase 2: Block Carer Availability
-  - PUT to carer-service /availability/block
-  - Uses the time window supplied in the assignment request
+2. Phase 1b: Load Authoritative Shift Times
+   - GET from booking-service /api/bookings/{bookingId}
+   - Ignores any client-supplied startTime/endTime
 
-3. Rollback on Failure:
-  - If Phase 2 fails → Attempt to remove the carer from the booking
+3. Phase 2: Block Carer Availability
+   - PUT to carer-service /availability/block
+   - Uses the authoritative half-open [startTime, endTime) window from booking-service
+
+4. Rollback on Failure:
+   - If Phase 1b or Phase 2 fails → Attempt to pull out the carer from the booking
    - If Phase 1 fails → Return error immediately
-  - If compensation fails → Manual intervention is required
+   - If compensation fails → Return HTTP 500 with outcome=UNKNOWN (manual intervention required)
 ```
 
 ### Benefits
 
-- **Coordination**: Attempts to keep booking assignment and availability in step
-- **Resilience**: Clients include circuit-breaker and retry annotations
-- **Compensation**: Attempts to undo the first operation if the second fails
+- **Coordination**: Keeps booking assignment and authoritative availability windows in step
+- **Resilience**: Clients include circuit-breaker and retry wiring (forward retries remain at `maxAttempts: 1` until `RM-13` adds error classification and idempotency keys)
+- **Compensation**: Attempts to undo the booking assignment if lookup or availability blocking fails
 
-This is not an atomic transaction: timeouts, concurrent requests or failed compensation can leave the services inconsistent. The booking API can also be called directly, bypassing availability blocking.
+This is not an atomic distributed transaction: mid-flight crashes or failed compensation can still leave the services inconsistent until durable saga state (`RM-11`) lands, and direct `booking-service` calls remain unauthenticated until Track C (`RM-14`) enforces Dual-JWT service-to-service authorization.
 
 ## 📈 Scalability Considerations
 

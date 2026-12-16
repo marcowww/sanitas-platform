@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -272,5 +273,99 @@ class CarerControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(carerId.toString()))
                 .andExpect(jsonPath("$.status").value("SUSPENDED"));
+    }
+
+    @Test
+    void optimisticLockingFailureReturnsProblemDetailConflict() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        when(carerService.updateCarer(any(), any(CarerUpdates.class), any()))
+                .thenThrow(new ObjectOptimisticLockingFailureException(Carer.class, carerId));
+
+        mockMvc.perform(put("/api/carers/{id}", carerId)
+                        .header("X-Correlation-Id", "corr-carer-optlock-409")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"location\":\"Manchester\"},\"updateReason\":\"Relocated\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Carer was modified concurrently; please retry with the latest state"))
+                .andExpect(jsonPath("$.correlationId").value("corr-carer-optlock-409"));
+    }
+
+    @Test
+    void availabilityExclusionConstraintViolationReturnsProblemDetailConflict() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        doThrow(new DataIntegrityViolationException(
+                "ERROR: conflicting key value violates exclusion constraint \"excl_carer_availability_blocks_no_overlap\""))
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .header("X-Correlation-Id", "corr-carer-excl-409")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-01T08:00:00",
+                                  "endTime": "2027-04-01T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Request conflicts with existing data constraints"))
+                .andExpect(jsonPath("$.detail", not(containsString("excl_carer_availability_blocks_no_overlap"))))
+                .andExpect(jsonPath("$.correlationId").value("corr-carer-excl-409"));
+    }
+
+    @Test
+    void pessimisticLockAndTimeoutFailuresReturnProblemDetailConflict() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        doThrow(new org.springframework.dao.PessimisticLockingFailureException("ERROR: canceling statement due to lock timeout"))
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .header("X-Correlation-Id", "corr-carer-pesslock-409")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-01T08:00:00",
+                                  "endTime": "2027-04-01T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Carer is locked by a concurrent operation; please retry"))
+                .andExpect(jsonPath("$.detail", not(containsString("canceling statement"))))
+                .andExpect(jsonPath("$.correlationId").value("corr-carer-pesslock-409"));
+
+        doThrow(new jakarta.persistence.LockTimeoutException("lock timeout on carers"))
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-01T08:00:00",
+                                  "endTime": "2027-04-01T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.status").value(409));
     }
 }

@@ -1,6 +1,5 @@
 package com.healthcare.staffing.orchestration.dto;
 
-import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -20,13 +19,25 @@ public class AssignCarerRequest {
     @Size(max = 255, message = "bookedBy must be at most 255 characters")
     private String bookedBy;
     
-    @NotNull(message = "startTime is required")
+    /**
+     * Optional legacy field kept for backwards compatibility; ignored during orchestration
+     * in favor of the authoritative shift start time loaded from booking-service.
+     */
     private LocalDateTime startTime;
     
-    @NotNull(message = "endTime is required")
+    /**
+     * Optional legacy field kept for backwards compatibility; ignored during orchestration
+     * in favor of the authoritative shift end time loaded from booking-service.
+     */
     private LocalDateTime endTime;
     
     public AssignCarerRequest() {}
+
+    public AssignCarerRequest(UUID bookingId, UUID carerId, String bookedBy) {
+        this.bookingId = bookingId;
+        this.carerId = carerId;
+        this.bookedBy = bookedBy;
+    }
     
     public AssignCarerRequest(UUID bookingId, UUID carerId, String bookedBy, 
                              LocalDateTime startTime, LocalDateTime endTime) {
@@ -35,14 +46,6 @@ public class AssignCarerRequest {
         this.bookedBy = bookedBy;
         this.startTime = startTime;
         this.endTime = endTime;
-    }
-
-    @AssertTrue(message = "endTime must be after startTime")
-    public boolean isTimeRangeValid() {
-        if (startTime == null || endTime == null) {
-            return true;
-        }
-        return endTime.isAfter(startTime);
     }
 
     public UUID getBookingId() { return bookingId; }

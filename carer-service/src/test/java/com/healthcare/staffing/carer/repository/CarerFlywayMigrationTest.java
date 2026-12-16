@@ -38,8 +38,8 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(2, result.migrationsExecuted);
-        assertEquals("2", result.targetSchemaVersion);
+        assertEquals(3, result.migrationsExecuted);
+        assertEquals("3", result.targetSchemaVersion);
 
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
@@ -53,6 +53,15 @@ class CarerFlywayMigrationTest {
                 ps.setObject(1, carerId);
                 ps.setTimestamp(2, start);
                 assertEquals(1, ps.executeUpdate());
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT version FROM carers WHERE id = ?")) {
+                ps.setObject(1, carerId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals(0L, rs.getLong("version"));
+                }
             }
 
             try (PreparedStatement ps = conn.prepareStatement(
@@ -213,19 +222,20 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(1, migrateResult.migrationsExecuted, "Expected V1 baselined and only V2 executed");
-        assertEquals("2", migrateResult.targetSchemaVersion);
+        assertEquals(2, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3 executed");
+        assertEquals("3", migrateResult.targetSchemaVersion);
 
         // 3. Verify existing carer, qualification, and availability-block data survived intact
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT email, location, max_travel_distance FROM carers WHERE id = ?")) {
+                    "SELECT email, location, max_travel_distance, version FROM carers WHERE id = ?")) {
                 ps.setObject(1, carerId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
                     assertEquals("legacy@example.test", rs.getString("email"));
                     assertEquals("Bristol", rs.getString("location"));
                     assertEquals(45, rs.getInt("max_travel_distance"));
+                    assertEquals(0L, rs.getLong("version"));
                 }
             }
 

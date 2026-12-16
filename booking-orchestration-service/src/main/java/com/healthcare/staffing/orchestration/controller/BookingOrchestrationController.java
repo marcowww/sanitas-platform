@@ -36,9 +36,7 @@ public class BookingOrchestrationController {
         orchestrationService.assignCarerToBooking(
             request.getBookingId(),
             request.getCarerId(),
-            request.getBookedBy(),
-            request.getStartTime(),
-            request.getEndTime()
+            request.getBookedBy()
         );
         
         Map<String, Object> response = new HashMap<>();

@@ -149,4 +149,98 @@ class CarerServiceIntegrationTest {
         carerService.blockAvailability(carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID(), "admin");
         assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
     }
+
+    @Test
+    void enforcesHalfOpenAvailabilityBoundaryMatrix() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+
+        Carer carer = carerService.createCarer(
+                "Boundary", "Carer", "boundary.carer@example.test", "+440000000010",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+
+        LocalDateTime baseStart = LocalDateTime.of(2027, 4, 10, 8, 0);
+        LocalDateTime baseEnd = LocalDateTime.of(2027, 4, 10, 16, 0);
+        carerService.blockAvailability(carer.getId(), baseStart, baseEnd, UUID.randomUUID(), "synthetic-admin");
+
+        // Exact overlap [08:00, 16:00)
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(), baseStart, baseEnd, UUID.randomUUID(), "synthetic-admin"));
+
+        // Partial start overlap [06:00, 10:00)
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(),
+                        LocalDateTime.of(2027, 4, 10, 6, 0),
+                        LocalDateTime.of(2027, 4, 10, 10, 0),
+                        UUID.randomUUID(), "synthetic-admin"));
+
+        // Partial end overlap [14:00, 18:00)
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(),
+                        LocalDateTime.of(2027, 4, 10, 14, 0),
+                        LocalDateTime.of(2027, 4, 10, 18, 0),
+                        UUID.randomUUID(), "synthetic-admin"));
+
+        // Contained interval [10:00, 14:00)
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(),
+                        LocalDateTime.of(2027, 4, 10, 10, 0),
+                        LocalDateTime.of(2027, 4, 10, 14, 0),
+                        UUID.randomUUID(), "synthetic-admin"));
+
+        // Enclosing interval [06:00, 18:00)
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(),
+                        LocalDateTime.of(2027, 4, 10, 6, 0),
+                        LocalDateTime.of(2027, 4, 10, 18, 0),
+                        UUID.randomUUID(), "synthetic-admin"));
+
+        // Back-to-back shift starting exactly at previous endTime [16:00, 22:00) SUCCEEDS
+        carerService.blockAvailability(carer.getId(),
+                LocalDateTime.of(2027, 4, 10, 16, 0),
+                LocalDateTime.of(2027, 4, 10, 22, 0),
+                UUID.randomUUID(), "synthetic-admin");
+
+        // Back-to-back shift ending exactly at previous startTime [04:00, 08:00) SUCCEEDS
+        carerService.blockAvailability(carer.getId(),
+                LocalDateTime.of(2027, 4, 10, 4, 0),
+                LocalDateTime.of(2027, 4, 10, 8, 0),
+                UUID.randomUUID(), "synthetic-admin");
+
+        assertEquals(3, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+    }
+
+    @Test
+    void initializesAndIncrementsCarerVersionOnUpdates() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+
+        Carer created = carerService.createCarer(
+                "Version", "Carer", "version.carer@example.test", "+440000000011",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        assertEquals(0L, created.getVersion());
+
+        CarerUpdates updates = new CarerUpdates();
+        updates.setMaxTravelDistance(60);
+        Carer afterFirstUpdate = carerService.updateCarer(created.getId(), updates, "Relocated");
+        assertEquals(1L, afterFirstUpdate.getVersion());
+
+        // No-op update must not bump version
+        CarerUpdates noOp = new CarerUpdates();
+        noOp.setMaxTravelDistance(60);
+        Carer afterNoOp = carerService.updateCarer(created.getId(), noOp, "No change");
+        assertEquals(1L, afterNoOp.getVersion());
+
+        Carer afterStatusUpdate = carerService.updateCarerStatus(
+                created.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
+        assertEquals(2L, afterStatusUpdate.getVersion());
+
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer reloaded = carerRepository.findById(created.getId()).orElseThrow();
+        assertEquals(2L, reloaded.getVersion());
+    }
 }

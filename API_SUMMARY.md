@@ -97,7 +97,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content` (Only permitted when booking status is `OPEN`; returns `409 Conflict` from `BOOKED`, `CANCELLED`, or `COMPLETED`)
+**Response**: `204 No Content` (Only permitted when booking status is `OPEN`; returns `409 Conflict` from `BOOKED`, `CANCELLED`, or `COMPLETED`, or on concurrent optimistic-locking modification)
 
 ### Cancel Booking
 ```http
@@ -234,7 +234,8 @@ Content-Type: application/json
 
 **Response**: `200 OK` (Returns updated `CarerResponse`; allowed values: `ACTIVE`, `INACTIVE`, `SUSPENDED`. Also supported via `updates.status` on `PUT /api/carers/{carerId}`.)
 
-- **Availability rules**: Non-`ACTIVE` carers cannot have new availability blocks created (`409 Conflict` from `POST /api/carers/{carerId}/availability/block`), while unblocking existing availability blocks remains permitted so pullout and cancellation cleanup can complete.
+- **Availability rules**: Non-`ACTIVE` carers cannot have new availability blocks created (`409 Conflict` from `PUT /api/carers/{carerId}/availability/block`), while unblocking existing availability blocks remains permitted so pullout and cancellation cleanup can complete. Availability windows use half-open `[startTime, endTime)` semantics (back-to-back shifts where one ends exactly when the next starts are allowed), serialized per carer row (bounded by `lock_timeout=3s` / `statement_timeout=4s`, returning `409 Conflict` on lock timeout, overlap, or concurrent modification) and enforced by a PostgreSQL `EXCLUDE USING gist` constraint. Avoid mixed-version `booking-service`/`carer-service` writer pools during `V3`/`V4` rollout so older writers cannot bypass `@Version` or row locking.
+- **Orchestrated assignment (`POST /api/booking-orchestration/assign-carer`)**: Requires only `{ "bookingId", "carerId", "bookedBy" }`. Optional legacy `startTime`/`endTime` fields are accepted and ignored (including range validation) — the orchestrator locks the booking (`BOOKED`), loads and verifies the authoritative booking status (`BOOKED` to the requested carer) and shift times from `booking-service` (`GET /api/bookings/{bookingId}`), and then blocks carer availability. If the booking was cancelled or reassigned before lookup, the orchestrator returns `409 Conflict` without blocking availability or compensating an assignment it no longer owns.
 - **Consumer-first rollout & cache upgrade**: Deploy `view-maintenance-service` before enabling status changes so `CarerUpdated` status changes update projections while preserving `CarerData` and existing `BOOKED` shifts. Legacy Redis `CarerData` entries without a `status` field default to `ACTIVE` (explicit `null` is rejected as ineligible), while write-side `blockAvailability` always enforces authoritative PostgreSQL `Carer.status`. If pre-existing database rows were manually set to `INACTIVE`/`SUSPENDED` out-of-band, flush Redis projections or wait for the 24h TTL to expire until automated rebuild/backfill lands.
 
 ### Update Carer Availability
