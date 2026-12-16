@@ -163,12 +163,14 @@ public class BookingService {
                     "Booking cannot be cancelled from status " + booking.getStatus());
         }
 
+        UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
         bookingRepository.save(booking);
         
-        // Emit BookingCancelled event
-        BookingCancelled event = new BookingCancelled(bookingId, cancellationReason, cancelledBy);
+        // Emit BookingCancelled event (preserving former carerId for reconciliation/unblocking)
+        BookingCancelled event = new BookingCancelled(
+                bookingId, cancellationReason, cancelledBy, previouslyAssignedCarerId);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
@@ -221,7 +223,13 @@ public class BookingService {
         }
 
         booking.setStatus(Booking.BookingStatus.COMPLETED);
-        return bookingRepository.save(booking);
+        Booking savedBooking = bookingRepository.save(booking);
+
+        // Emit BookingCompleted event so read projections remove the completed shift
+        BookingCompleted event = new BookingCompleted(savedBooking.getId(), savedBooking.getAssignedCarerId());
+        kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
+
+        return savedBooking;
     }
 
     @Transactional(readOnly = true)

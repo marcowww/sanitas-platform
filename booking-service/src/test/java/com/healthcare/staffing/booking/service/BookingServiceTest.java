@@ -10,6 +10,7 @@ import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.BookingCancelled;
+import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import org.junit.jupiter.api.BeforeEach;
@@ -113,13 +114,17 @@ class BookingServiceTest {
 
         assertEquals(Booking.BookingStatus.CANCELLED, openBooking.getStatus());
         assertNull(openBooking.getAssignedCarerId());
-        verify(kafkaTemplate).send(eq("booking-events"), eq(openId.toString()), any(BookingCancelled.class));
+        ArgumentCaptor<Object> openCancelCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(openId.toString()), openCancelCaptor.capture());
+        BookingCancelled openEvent = assertInstanceOf(BookingCancelled.class, openCancelCaptor.getValue());
+        assertNull(openEvent.getPreviouslyAssignedCarerId());
 
         UUID bookedId = UUID.randomUUID();
+        UUID assignedCarerId = UUID.randomUUID();
         Booking bookedBooking = new Booking();
         bookedBooking.setId(bookedId);
         bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
-        bookedBooking.setAssignedCarerId(UUID.randomUUID());
+        bookedBooking.setAssignedCarerId(assignedCarerId);
         when(bookingRepository.findById(bookedId)).thenReturn(Optional.of(bookedBooking));
         when(bookingRepository.save(bookedBooking)).thenReturn(bookedBooking);
 
@@ -127,7 +132,10 @@ class BookingServiceTest {
 
         assertEquals(Booking.BookingStatus.CANCELLED, bookedBooking.getStatus());
         assertNull(bookedBooking.getAssignedCarerId());
-        verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), any(BookingCancelled.class));
+        ArgumentCaptor<Object> bookedCancelCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), bookedCancelCaptor.capture());
+        BookingCancelled bookedEvent = assertInstanceOf(BookingCancelled.class, bookedCancelCaptor.getValue());
+        assertEquals(assignedCarerId, bookedEvent.getPreviouslyAssignedCarerId());
     }
 
     @ParameterizedTest
@@ -200,7 +208,7 @@ class BookingServiceTest {
     }
 
     @Test
-    void completeBookingFromBookedMarksCompletedAndPreservesAssignedCarer() {
+    void completeBookingFromBookedMarksCompletedPreservesAssignedCarerAndEmitsEvent() {
         UUID carerId = UUID.randomUUID();
         Booking booking = new Booking();
         booking.setStatus(Booking.BookingStatus.BOOKED);
@@ -213,6 +221,11 @@ class BookingServiceTest {
         assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
         assertEquals(carerId, completed.getAssignedCarerId());
         verify(bookingRepository).save(booking);
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
+        BookingCompleted completedEvent = assertInstanceOf(BookingCompleted.class, eventCaptor.getValue());
+        assertEquals(booking.getId(), completedEvent.getBookingId());
+        assertEquals(carerId, completedEvent.getAssignedCarerId());
     }
 
     @ParameterizedTest

@@ -57,6 +57,8 @@ public class BookingEventHandler {
                 handleBookingBooked((BookingBooked) event);
             } else if (event instanceof BookingPullout) {
                 handleBookingPullout((BookingPullout) event);
+            } else if (event instanceof BookingCompleted) {
+                handleBookingCompleted((BookingCompleted) event);
             } else {
                 log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
             }
@@ -114,6 +116,11 @@ public class BookingEventHandler {
 
     private void handleBookingCancelled(BookingCancelled event) {
         // Remove all projections related to this booking
+        viewProjectionService.removeBookingProjections(event.getBookingId());
+    }
+
+    private void handleBookingCompleted(BookingCompleted event) {
+        // Remove completed booking from active projections so it neither stays BOOKED nor resurfaces as OPEN
         viewProjectionService.removeBookingProjections(event.getBookingId());
     }
 
@@ -197,7 +204,9 @@ public class BookingEventHandler {
             UUID carerId = UUID.fromString(carerIdStr);
             EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
             
-            if (carer != null && eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking)) {
+            if (carer != null
+                    && !hasBookedShiftConflict(carerId, booking)
+                    && eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking)) {
                 // Add to eligible carers list
                 EligibleCarerDto eligibleCarer = createEligibleCarerDto(carer, booking);
                 eligibleCarers.add(eligibleCarer);
@@ -335,8 +344,10 @@ public class BookingEventHandler {
 
     private void addBookingToCarerAvailableShifts(UUID carerId, 
                                                  EligibilityRulesEngine.BookingProjection booking) {
-        List<EligibleShiftDto> availableShifts = 
+        List<EligibleShiftDto> existingShifts = 
             viewProjectionService.getAvailableShiftsForCarer(carerId);
+        List<EligibleShiftDto> availableShifts =
+            existingShifts == null ? new ArrayList<>() : new ArrayList<>(existingShifts);
         
         // Create new shift DTO
         EligibleShiftDto shiftDto = createEligibleShiftDto(booking);
@@ -346,6 +357,28 @@ public class BookingEventHandler {
             availableShifts.add(shiftDto);
             viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
         }
+    }
+
+    private boolean hasBookedShiftConflict(UUID carerId, EligibilityRulesEngine.BookingProjection candidateBooking) {
+        if (candidateBooking.getStartTime() == null || candidateBooking.getEndTime() == null) {
+            return false;
+        }
+        List<EligibleShiftDto> carerShifts = viewProjectionService.getAvailableShiftsForCarer(carerId);
+        if (carerShifts == null) {
+            return false;
+        }
+        for (EligibleShiftDto shift : carerShifts) {
+            if ("BOOKED".equals(shift.getStatus())
+                    && !candidateBooking.getBookingId().equals(shift.getBookingId())
+                    && shift.getStartTime() != null
+                    && shift.getEndTime() != null
+                    && hasTimeOverlap(
+                            candidateBooking.getStartTime(), candidateBooking.getEndTime(),
+                            shift.getStartTime(), shift.getEndTime())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -394,12 +427,14 @@ public class BookingEventHandler {
      */
     private boolean hasTimeOverlap(EligibilityRulesEngine.BookingProjection booking1, 
                                   EligibilityRulesEngine.BookingProjection booking2) {
-        java.time.LocalDateTime start1 = booking1.getStartTime();
-        java.time.LocalDateTime end1 = booking1.getEndTime();
-        java.time.LocalDateTime start2 = booking2.getStartTime();
-        java.time.LocalDateTime end2 = booking2.getEndTime();
-        
-        // Check for overlap: booking1 starts before booking2 ends AND booking2 starts before booking1 ends
+        return hasTimeOverlap(
+                booking1.getStartTime(), booking1.getEndTime(),
+                booking2.getStartTime(), booking2.getEndTime());
+    }
+
+    private boolean hasTimeOverlap(java.time.LocalDateTime start1, java.time.LocalDateTime end1,
+                                   java.time.LocalDateTime start2, java.time.LocalDateTime end2) {
+        // Half-open [start, end) overlap: back-to-back shifts (end1 == start2) do not conflict
         return start1.isBefore(end2) && start2.isBefore(end1);
     }
 
@@ -541,7 +576,11 @@ public class BookingEventHandler {
             return dt;
         }
         if (value instanceof String str && !str.isBlank()) {
-            return java.time.LocalDateTime.parse(str);
+            try {
+                return java.time.LocalDateTime.parse(str);
+            } catch (java.time.format.DateTimeParseException e) {
+                throw new IllegalArgumentException(field + " must be a valid ISO-8601 LocalDateTime", e);
+            }
         }
         throw new IllegalArgumentException(field + " must be a valid ISO-8601 LocalDateTime");
     }

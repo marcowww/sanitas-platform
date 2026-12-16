@@ -66,24 +66,25 @@ Content-Type: application/json
 
 {
   "updates": {
+    "shift": "Day Shift",
+    "startTime": "2025-08-20T09:00:00",
+    "endTime": "2025-08-20T17:00:00",
     "location": "Manchester",
     "grade": "HCA",
     "hourlyRate": 32.00,
+    "specialRequirements": "ICU experience preferred",
     "requiredQualifications": ["First Aid", "Manual Handling"]
   },
   "modificationReason": "Client requirements changed"
 }
 ```
 
-**Response**: `200 OK` (Returns updated booking object)
+**Response**: `200 OK` (Returns updated `BookingResponse`)
 
-For an hourly-rate update, use a JSON number with at most two non-zero
-decimal places and at most 38 digits including the two decimal places. Invalid
-values produce an HTTP 400 error. Read projections update
-asynchronously and may lag or fail.
-When upgrading an existing deployment, update the view-maintenance consumer
-before enabling numeric hourly-rate updates in the booking service: older
-consumers cannot process these events reliably.
+- **State guard**: Only permitted while the booking is `OPEN`. Attempting to update a `BOOKED`, `CANCELLED`, or `COMPLETED` booking returns `409 Conflict`.
+- **Time validation**: `startTime` and `endTime` may be updated independently or together, provided the resulting `endTime` is strictly after `startTime` (`400 Bad Request` otherwise).
+- **Hourly rate**: Use a JSON number with at most two non-zero decimal places and at most 38 digits including the two decimal places (`400 Bad Request` otherwise).
+- **Consumer-first rollout**: Read projections update asynchronously and may lag or fail. When upgrading an existing deployment, deploy `view-maintenance-service` **before** `booking-service` and `carer-service` emit numeric `hourlyRate`, `startTime`/`endTime`, `BookingCompleted`, `BookingCancelled.previouslyAssignedCarerId`, or carer `status` updates; older consumers ignore status/time changes or fail to deserialize `BookingCompleted`.
 
 ### Assign Carer to Booking
 ```http
@@ -96,7 +97,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content`
+**Response**: `204 No Content` (Only permitted when booking status is `OPEN`; returns `409 Conflict` from `BOOKED`, `CANCELLED`, or `COMPLETED`)
 
 ### Cancel Booking
 ```http
@@ -109,7 +110,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content`
+**Response**: `204 No Content` (Permitted from `OPEN` or `BOOKED`; returns `409 Conflict` from `CANCELLED` or `COMPLETED`. Clears `assignedCarerId` on the booking record and preserves `previouslyAssignedCarerId` on the emitted `BookingCancelled` event for downstream reconciliation.)
 
 ### Carer Pullout
 ```http
@@ -123,14 +124,14 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content`
+**Response**: `204 No Content` (Only permitted when booking status is `BOOKED` and `carerId` matches `assignedCarerId`; returns `409 Conflict` otherwise. Transitions the booking back to `OPEN` and clears `assignedCarerId`.)
 
 ### Complete Booking
 ```http
 POST /api/bookings/{bookingId}/complete
 ```
 
-**Response**: `200 OK` (Returns updated `BookingResponse` with `status: "COMPLETED"`; only permitted from `BOOKED`)
+**Response**: `200 OK` (Returns updated `BookingResponse` with `status: "COMPLETED"` and preserved `assignedCarerId`; only permitted from `BOOKED`, returning `409 Conflict` otherwise. Emits `BookingCompleted` so read projections remove the completed shift. Worked-hours confirmation and completion-time rules are tracked in `PF-29`.)
 
 ### Get Booking Details
 ```http
@@ -231,7 +232,10 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `200 OK` (Returns updated `CarerResponse`; non-`ACTIVE` carers cannot be assigned new availability blocks)
+**Response**: `200 OK` (Returns updated `CarerResponse`; allowed values: `ACTIVE`, `INACTIVE`, `SUSPENDED`. Also supported via `updates.status` on `PUT /api/carers/{carerId}`.)
+
+- **Availability rules**: Non-`ACTIVE` carers cannot have new availability blocks created (`409 Conflict` from `POST /api/carers/{carerId}/availability/block`), while unblocking existing availability blocks remains permitted so pullout and cancellation cleanup can complete.
+- **Consumer-first rollout & cache upgrade**: Deploy `view-maintenance-service` before enabling status changes so `CarerUpdated` status changes update projections while preserving `CarerData` and existing `BOOKED` shifts. Legacy Redis `CarerData` entries without a `status` field default to `ACTIVE` (explicit `null` is rejected as ineligible), while write-side `blockAvailability` always enforces authoritative PostgreSQL `Carer.status`. If pre-existing database rows were manually set to `INACTIVE`/`SUSPENDED` out-of-band, flush Redis projections or wait for the 24h TTL to expire until automated rebuild/backfill lands.
 
 ### Update Carer Availability
 ```http
@@ -456,6 +460,7 @@ GET /api/read/health
   "qualifications": ["string"],
   "visaStatus": "CITIZEN|SETTLED|VISA_REQUIRED",
   "maxTravelDistance": "integer",
+  "status": "ACTIVE|INACTIVE|SUSPENDED",
   "createdAt": "iso-datetime",
   "updatedAt": "iso-datetime"
 }
@@ -531,10 +536,11 @@ GET /api/read/health
 - `CarerModified` - Carer details updated
 - `CarerAvailabilityUpdated` - Availability changed
 - `BookingCreated` - New booking created
-- `BookingModified` - Booking details updated
-- `BookingAssigned` - Carer assigned to booking
-- `BookingCancelled` - Booking cancelled
-- `CarerPulledOut` - Carer pulled out of booking
+- `BookingModified` - Booking details updated (including `startTime`/`endTime` on `OPEN` bookings)
+- `BookingBooked` - Carer assigned to booking
+- `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
+- `BookingPullout` - Carer pulled out of booking
+- `BookingCompleted` - Booked shift marked completed (removes active read projections)
 
 ### Event Processing
 - Events are processed asynchronously via Kafka

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -138,8 +139,60 @@ class EligibilityRulesEngineTest {
         carer.setStatus("ACTIVE");
         assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
 
-        // Legacy cached projections without status remain eligible until refreshed
+        // Explicit null status must fail closed (cannot bypass the ACTIVE gate)
         carer.setStatus(null);
-        assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+    }
+
+    @Test
+    void isCarerEligibleForBooking_DistinguishesLegacyMissingStatusFromExplicitNullJson() {
+        EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
+                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                List.of("BLS"), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
+                LocalDateTime.of(2027, 1, 1, 16, 0)
+        );
+        JsonMapper mapper = JsonMapper.builder().build();
+        UUID carerId = UUID.randomUUID();
+
+        // Legacy cached JSON without status field retains default "ACTIVE" initializer
+        String legacyJson = """
+                {
+                  "carerId": "%s",
+                  "firstName": "Test",
+                  "lastName": "Carer",
+                  "email": "carer@example.test",
+                  "phone": "000",
+                  "grade": "RN",
+                  "qualifications": ["BLS"],
+                  "location": "London",
+                  "visaStatus": "CITIZEN",
+                  "maxTravelDistance": 50
+                }
+                """.formatted(carerId);
+        EligibilityRulesEngine.CarerProjection legacyCarer =
+                mapper.readValue(legacyJson, EligibilityRulesEngine.CarerProjection.class);
+        assertEquals("ACTIVE", legacyCarer.getStatus());
+        assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(legacyCarer, booking));
+
+        // Explicit null status in JSON overrides the initializer and is rejected
+        String explicitNullJson = """
+                {
+                  "carerId": "%s",
+                  "firstName": "Test",
+                  "lastName": "Carer",
+                  "email": "carer@example.test",
+                  "phone": "000",
+                  "grade": "RN",
+                  "qualifications": ["BLS"],
+                  "location": "London",
+                  "visaStatus": "CITIZEN",
+                  "maxTravelDistance": 50,
+                  "status": null
+                }
+                """.formatted(carerId);
+        EligibilityRulesEngine.CarerProjection nullStatusCarer =
+                mapper.readValue(explicitNullJson, EligibilityRulesEngine.CarerProjection.class);
+        assertNull(nullStatusCarer.getStatus());
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(nullStatusCarer, booking));
     }
 }

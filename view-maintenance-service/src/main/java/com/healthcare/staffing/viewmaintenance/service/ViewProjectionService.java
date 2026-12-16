@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -69,7 +70,7 @@ public class ViewProjectionService {
         String jsonValue = redisTemplate.opsForValue().get(key);
         
         if (jsonValue == null) {
-            return List.of(); // Return empty list if not found
+            return new ArrayList<>(); // Return empty mutable list if not found
         }
         
         try {
@@ -87,7 +88,7 @@ public class ViewProjectionService {
         String jsonValue = redisTemplate.opsForValue().get(key);
         
         if (jsonValue == null) {
-            return List.of(); // Return empty list if not found
+            return new ArrayList<>(); // Return empty mutable list if not found
         }
         
         try {
@@ -171,6 +172,29 @@ public class ViewProjectionService {
         
         // Also need to remove this carer from all shift eligibility lists
         removeCarerFromAllShiftProjections(carerId);
+    }
+
+    /**
+     * Removes a carer from shift eligibility lists except for shifts the carer is already booked on.
+     * Preserves CarerData and booked shift assignments across profile/status recalculations.
+     */
+    public void removeCarerFromUnbookedShiftProjections(UUID carerId, Set<UUID> preservedBookingIds) {
+        Set<String> shiftKeys = redisTemplate.keys(ELIGIBLE_CARERS_PREFIX + "*");
+        if (shiftKeys == null) {
+            return;
+        }
+
+        for (String key : shiftKeys) {
+            UUID bookingId = UUID.fromString(key.substring(ELIGIBLE_CARERS_PREFIX.length()));
+            if (preservedBookingIds != null && preservedBookingIds.contains(bookingId)) {
+                continue;
+            }
+            List<EligibleCarerDto> eligibleCarers = new ArrayList<>(getEligibleCarersForShift(bookingId));
+            boolean removed = eligibleCarers.removeIf(carer -> carer.getCarerId().equals(carerId));
+            if (removed) {
+                updateEligibleCarersForShift(bookingId, eligibleCarers);
+            }
+        }
     }
 
     /**

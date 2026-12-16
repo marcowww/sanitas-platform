@@ -14,7 +14,7 @@ public class EligibilityRulesEngine {
     public boolean isCarerEligibleForBooking(CarerProjection carer, BookingProjection booking) {
 
         // Rule 0: Only ACTIVE carers are eligible for shift assignment
-        if (carer.getStatus() != null && !"ACTIVE".equals(carer.getStatus())) {
+        if (!"ACTIVE".equals(carer.getStatus())) {
             return false;
         }
         
