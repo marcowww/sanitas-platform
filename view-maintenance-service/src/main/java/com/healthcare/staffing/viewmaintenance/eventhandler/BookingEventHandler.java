@@ -275,8 +275,11 @@ public class BookingEventHandler {
                     significantChange = true;
                     break;
                 case "startTime":
+                    booking.setStartTime(parseLocalDateTime(newValue, "startTime"));
+                    significantChange = true;
+                    break;
                 case "endTime":
-                    // Time changes affect availability calculations
+                    booking.setEndTime(parseLocalDateTime(newValue, "endTime"));
                     significantChange = true;
                     break;
                 // All relevant fields are now handled
@@ -531,5 +534,15 @@ public class BookingEventHandler {
             return 0.0;
         }
         return Math.random() * 50; // Random distance for demo
+    }
+
+    private static java.time.LocalDateTime parseLocalDateTime(Object value, String field) {
+        if (value instanceof java.time.LocalDateTime dt) {
+            return dt;
+        }
+        if (value instanceof String str && !str.isBlank()) {
+            return java.time.LocalDateTime.parse(str);
+        }
+        throw new IllegalArgumentException(field + " must be a valid ISO-8601 LocalDateTime");
     }
 }

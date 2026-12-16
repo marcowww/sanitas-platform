@@ -59,6 +59,13 @@ public class CarerController {
         return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
+    @PutMapping("/{carerId}/status")
+    public ResponseEntity<CarerResponse> updateCarerStatus(@PathVariable UUID carerId,
+                                                           @Valid @RequestBody UpdateCarerStatusRequest request) {
+        Carer carer = carerService.updateCarerStatus(carerId, request.getStatus(), request.getReason());
+        return ResponseEntity.ok(CarerResponse.from(carer));
+    }
+
     @GetMapping("/{carerId}")
     public ResponseEntity<CarerResponse> getCarer(@PathVariable UUID carerId) {
         Carer carer = carerService.getCarer(carerId);
@@ -176,6 +183,20 @@ public class CarerController {
 
         public String getUpdateReason() { return updateReason; }
         public void setUpdateReason(String updateReason) { this.updateReason = updateReason; }
+    }
+
+    public static class UpdateCarerStatusRequest {
+        @NotNull(message = "status is required")
+        private Carer.CarerStatus status;
+
+        @Size(max = 500, message = "reason must be at most 500 characters")
+        private String reason;
+
+        public Carer.CarerStatus getStatus() { return status; }
+        public void setStatus(Carer.CarerStatus status) { this.status = status; }
+
+        public String getReason() { return reason; }
+        public void setReason(String reason) { this.reason = reason; }
     }
 
     public static class BlockAvailabilityRequest {

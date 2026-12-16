@@ -125,6 +125,13 @@ Content-Type: application/json
 
 **Response**: `204 No Content`
 
+### Complete Booking
+```http
+POST /api/bookings/{bookingId}/complete
+```
+
+**Response**: `200 OK` (Returns updated `BookingResponse` with `status: "COMPLETED"`; only permitted from `BOOKED`)
+
 ### Get Booking Details
 ```http
 GET /api/bookings/{bookingId}
@@ -212,6 +219,19 @@ Content-Type: application/json
 ```
 
 **Response**: `200 OK` (Returns updated carer object)
+
+### Update Carer Status
+```http
+PUT /api/carers/{carerId}/status
+Content-Type: application/json
+
+{
+  "status": "SUSPENDED",
+  "reason": "Compliance review pending"
+}
+```
+
+**Response**: `200 OK` (Returns updated `CarerResponse`; non-`ACTIVE` carers cannot be assigned new availability blocks)
 
 ### Update Carer Availability
 ```http

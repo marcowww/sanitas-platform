@@ -195,6 +195,10 @@ public class CarerEventHandler {
                     carer.setMaxTravelDistance(DecimalValues.fromExactInteger(newValue, "maxTravelDistance"));
                     significantChange = true;
                     break;
+                case "status":
+                    carer.setStatus((String) newValue);
+                    significantChange = true;
+                    break;
                 // All relevant fields are now handled
             }
         }

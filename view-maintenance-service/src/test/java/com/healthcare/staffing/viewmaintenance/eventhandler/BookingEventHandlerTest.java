@@ -109,4 +109,35 @@ class BookingEventHandlerTest {
         order.verify(service).storeBookingData(bookingId, projection);
         order.verify(service).updateEligibleCarersForShift(bookingId, List.of());
     }
+
+    @Test
+    void updatesStartAndEndTimesAfterJsonRoundTrip() {
+        UUID bookingId = UUID.randomUUID();
+        var oldStart = java.time.LocalDateTime.of(2027, 5, 1, 8, 0);
+        var oldEnd = java.time.LocalDateTime.of(2027, 5, 1, 16, 0);
+        var newStart = java.time.LocalDateTime.of(2027, 5, 1, 9, 0);
+        var newEnd = java.time.LocalDateTime.of(2027, 5, 1, 17, 0);
+
+        var projection = new EligibilityRulesEngine.BookingProjection();
+        projection.setBookingId(bookingId);
+        projection.setStartTime(oldStart);
+        projection.setEndTime(oldEnd);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookingId)).thenReturn(projection);
+        when(service.getAllCarerIds()).thenReturn(Set.of());
+
+        var original = new BookingModified(bookingId, Map.of(
+                "startTime", Map.of("old", oldStart, "new", newStart),
+                "endTime", Map.of("old", oldEnd, "new", newEnd)), "Shifted");
+        var mapper = JsonMapper.builder().build();
+        var roundTripped = mapper.readValue(mapper.writeValueAsBytes(original), BookingModified.class);
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), roundTripped));
+
+        assertEquals(newStart, projection.getStartTime());
+        assertEquals(newEnd, projection.getEndTime());
+        verify(service).storeBookingData(bookingId, projection);
+    }
 }

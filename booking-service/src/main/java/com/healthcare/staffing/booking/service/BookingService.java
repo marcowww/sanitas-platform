@@ -74,12 +74,35 @@ public class BookingService {
         }
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        if (!booking.canEdit()) {
+            throw new DomainConflictException(
+                    "Booking can only be updated while OPEN (current status: " + booking.getStatus() + ")");
+        }
+
+        LocalDateTime effectiveStartTime = updates.getStartTime() != null ? updates.getStartTime() : booking.getStartTime();
+        LocalDateTime effectiveEndTime = updates.getEndTime() != null ? updates.getEndTime() : booking.getEndTime();
+        if (updates.getStartTime() != null || updates.getEndTime() != null) {
+            if (effectiveStartTime == null || effectiveEndTime == null || !effectiveEndTime.isAfter(effectiveStartTime)) {
+                throw new DomainValidationException("endTime must be after startTime");
+            }
+        }
         
         Map<String, Object> changedFields = new HashMap<>();
         
         if (updates.getShift() != null && !updates.getShift().equals(booking.getShift())) {
             changedFields.put("shift", changeEntry(booking.getShift(), updates.getShift()));
             booking.setShift(updates.getShift());
+        }
+
+        if (updates.getStartTime() != null && !updates.getStartTime().equals(booking.getStartTime())) {
+            changedFields.put("startTime", changeEntry(booking.getStartTime(), updates.getStartTime()));
+            booking.setStartTime(updates.getStartTime());
+        }
+
+        if (updates.getEndTime() != null && !updates.getEndTime().equals(booking.getEndTime())) {
+            changedFields.put("endTime", changeEntry(booking.getEndTime(), updates.getEndTime()));
+            booking.setEndTime(updates.getEndTime());
         }
         
         if (updates.getHourlyRate() != null) {
@@ -134,7 +157,13 @@ public class BookingService {
     public void cancelBooking(UUID bookingId, String cancellationReason, String cancelledBy) {
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
-        
+
+        if (!booking.canCancel()) {
+            throw new DomainConflictException(
+                    "Booking cannot be cancelled from status " + booking.getStatus());
+        }
+
+        booking.setAssignedCarerId(null);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
         bookingRepository.save(booking);
         
@@ -147,7 +176,7 @@ public class BookingService {
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
-        if (booking.getStatus() != Booking.BookingStatus.OPEN) {
+        if (!booking.canBook()) {
             throw new DomainConflictException("Booking is not available for assignment");
         }
         
@@ -163,6 +192,11 @@ public class BookingService {
     public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        if (!booking.canPullout()) {
+            throw new DomainConflictException(
+                    "Carer can only be pulled out from a BOOKED booking (current status: " + booking.getStatus() + ")");
+        }
         
         if (!carerId.equals(booking.getAssignedCarerId())) {
             throw new DomainConflictException("Carer is not assigned to this booking");
@@ -175,6 +209,19 @@ public class BookingService {
         // Emit BookingPullout event
         BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, pulloutBy);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
+    }
+
+    public Booking completeBooking(UUID bookingId) {
+        Booking booking = bookingRepository.findById(bookingId)
+            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        if (!booking.canComplete()) {
+            throw new DomainConflictException(
+                    "Only BOOKED bookings can be marked COMPLETED (current status: " + booking.getStatus() + ")");
+        }
+
+        booking.setStatus(Booking.BookingStatus.COMPLETED);
+        return bookingRepository.save(booking);
     }
 
     @Transactional(readOnly = true)

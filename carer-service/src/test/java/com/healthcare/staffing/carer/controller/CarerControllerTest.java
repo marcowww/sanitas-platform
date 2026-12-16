@@ -240,4 +240,37 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.detail").value("An unexpected internal error occurred"))
                 .andExpect(jsonPath("$.detail", not(containsString("447700900999"))));
     }
+
+    @Test
+    void updateCarerStatusValidatesInputAndReturnsUpdatedStatus() throws Exception {
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/carers/{id}/status", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"missing status\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("status is required")));
+
+        mockMvc.perform(put("/api/carers/{id}/status", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INVALID_STATUS\",\"reason\":\"bad enum\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        Carer suspended = new Carer(
+                "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        suspended.setId(carerId);
+        suspended.setStatus(Carer.CarerStatus.SUSPENDED);
+        when(carerService.updateCarerStatus(carerId, Carer.CarerStatus.SUSPENDED, "Compliance check"))
+                .thenReturn(suspended);
+
+        mockMvc.perform(put("/api/carers/{id}/status", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"SUSPENDED\",\"reason\":\"Compliance check\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(carerId.toString()))
+                .andExpect(jsonPath("$.status").value("SUSPENDED"));
+    }
 }

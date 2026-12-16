@@ -114,4 +114,32 @@ class EligibilityRulesEngineTest {
 
         assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
     }
+
+    @Test
+    void isCarerEligibleForBooking_RejectsInactiveAndSuspendedCarers() {
+        EligibilityRulesEngine.CarerProjection carer = new EligibilityRulesEngine.CarerProjection(
+                UUID.randomUUID(), "Test", "Carer", "carer@example.test", "000", "RN",
+                List.of("BLS"), "London", "CITIZEN", 50
+        );
+        EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
+                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                List.of("BLS"), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
+                LocalDateTime.of(2027, 1, 1, 16, 0)
+        );
+
+        assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+
+        carer.setStatus("INACTIVE");
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+
+        carer.setStatus("SUSPENDED");
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+
+        carer.setStatus("ACTIVE");
+        assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+
+        // Legacy cached projections without status remain eligible until refreshed
+        carer.setStatus(null);
+        assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
+    }
 }

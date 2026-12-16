@@ -130,6 +130,12 @@ public class CarerService {
                 carer.setMaxTravelDistance(updates.getMaxTravelDistance());
             }
         }
+
+        if (updates.getStatus() != null && updates.getStatus() != carer.getStatus()) {
+            String oldStatus = carer.getStatus() != null ? carer.getStatus().name() : null;
+            changedFields.put("status", changeEntry(oldStatus, updates.getStatus().name()));
+            carer.setStatus(updates.getStatus());
+        }
         
         if (!changedFields.isEmpty()) {
             Carer savedCarer = carerRepository.save(carer);
@@ -143,6 +149,15 @@ public class CarerService {
         }
         
         return carer;
+    }
+
+    public Carer updateCarerStatus(UUID carerId, Carer.CarerStatus newStatus, String reason) {
+        if (newStatus == null) {
+            throw new DomainValidationException("status is required");
+        }
+        CarerUpdates updates = new CarerUpdates();
+        updates.setStatus(newStatus);
+        return updateCarer(carerId, updates, reason);
     }
 
     @Transactional(readOnly = true)
@@ -176,9 +191,14 @@ public class CarerService {
             throw new DomainValidationException("endTime must be after startTime");
         }
 
-        // Verify carer exists
-        carerRepository.findById(carerId)
+        // Verify carer exists and is active
+        Carer carer = carerRepository.findById(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
+
+        if (!carer.isActive()) {
+            throw new DomainConflictException(
+                    "Carer is not active and cannot be assigned (current status: " + carer.getStatus() + ")");
+        }
 
         // Check for overlapping blocks
         List<CarerAvailabilityBlock> overlapping = availabilityBlockRepository
@@ -196,7 +216,7 @@ public class CarerService {
     }
 
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
-        // Verify carer exists
+        // Verify carer exists (unblocking remains permitted for INACTIVE/SUSPENDED carers on pullout/cancellation)
         carerRepository.findById(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
 

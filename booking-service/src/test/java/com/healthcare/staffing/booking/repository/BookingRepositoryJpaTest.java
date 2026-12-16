@@ -89,4 +89,65 @@ class BookingRepositoryJpaTest {
         Booking reloaded = bookingRepository.findById(created.getId()).orElseThrow();
         assertEquals(List.of("FIRST_AID"), reloaded.getRequiredQualifications());
     }
+
+    @Test
+    void persistsFullBookingStateMachineLifecycleUnderFlywayConstraints() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        UUID carerId = UUID.randomUUID();
+
+        // OPEN -> update times -> BOOKED -> pullout (OPEN) -> BOOKED -> COMPLETED
+        Booking booking = bookingService.createBooking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
+                "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
+        entityManager.flush();
+        entityManager.clear();
+
+        BookingUpdates timeUpdate = new BookingUpdates();
+        timeUpdate.setStartTime(LocalDateTime.of(2027, 4, 1, 9, 0));
+        timeUpdate.setEndTime(LocalDateTime.of(2027, 4, 1, 17, 0));
+        bookingService.updateBooking(booking.getId(), timeUpdate, "Shifted by 1h");
+        entityManager.flush();
+        entityManager.clear();
+
+        bookingService.bookCarer(booking.getId(), carerId, "admin");
+        entityManager.flush();
+        entityManager.clear();
+
+        bookingService.pulloutCarer(booking.getId(), carerId, "Carer ill", "carer");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking reopened = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.OPEN, reopened.getStatus());
+        assertNull(reopened.getAssignedCarerId());
+
+        bookingService.bookCarer(booking.getId(), carerId, "admin");
+        entityManager.flush();
+        entityManager.clear();
+
+        bookingService.completeBooking(booking.getId());
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking completed = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
+        assertEquals(carerId, completed.getAssignedCarerId());
+
+        // Separate BOOKED -> CANCELLED releases assignedCarerId under V2 constraints
+        Booking toCancel = bookingService.createBooking(
+                UUID.randomUUID(), "NIGHT",
+                LocalDateTime.of(2027, 4, 2, 20, 0), LocalDateTime.of(2027, 4, 3, 8, 0),
+                "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
+        bookingService.bookCarer(toCancel.getId(), carerId, "admin");
+        bookingService.cancelBooking(toCancel.getId(), "Hospital cancelled shift", "hospital");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking cancelled = bookingRepository.findById(toCancel.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.CANCELLED, cancelled.getStatus());
+        assertNull(cancelled.getAssignedCarerId());
+    }
 }

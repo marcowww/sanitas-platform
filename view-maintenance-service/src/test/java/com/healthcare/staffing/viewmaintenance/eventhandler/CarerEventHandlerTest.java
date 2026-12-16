@@ -78,4 +78,26 @@ class CarerEventHandlerTest {
                 new CarerEventHandler(service, new EligibilityRulesEngine())
                         .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), invalidEvent)));
     }
+
+    @Test
+    void updatesCarerStatusAfterJsonRoundTripAndRecalculatesEligibility() {
+        UUID carerId = UUID.randomUUID();
+        var projection = new EligibilityRulesEngine.CarerProjection(
+                carerId, "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
+                "RN", List.of("BLS"), "London", "CITIZEN", 25);
+        var service = mock(ViewProjectionService.class);
+        when(service.getCarerData(carerId)).thenReturn(projection);
+        when(service.getAllBookingIds()).thenReturn(Set.of());
+
+        var original = new CarerUpdated(carerId,
+                Map.of("status", Map.of("old", "ACTIVE", "new", "SUSPENDED")), "Suspended");
+        var mapper = JsonMapper.builder().build();
+        var roundTripped = mapper.readValue(mapper.writeValueAsBytes(original), CarerUpdated.class);
+
+        new CarerEventHandler(service, new EligibilityRulesEngine())
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), roundTripped));
+
+        assertEquals("SUSPENDED", projection.getStatus());
+        verify(service).storeCarerData(carerId, projection);
+    }
 }
