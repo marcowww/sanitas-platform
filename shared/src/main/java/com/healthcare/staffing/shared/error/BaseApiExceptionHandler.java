@@ -76,12 +76,17 @@ public abstract class BaseApiExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ProblemDetail> handleMethodArgumentNotValid(
             MethodArgumentNotValidException ex, HttpServletRequest request) {
-        logger.info("Bean validation failed on {} {} with {} field error(s)",
-                request.getMethod(), request.getRequestURI(), ex.getBindingResult().getFieldErrorCount());
-        List<ApiProblemDetails.FieldValidationError> errors = ex.getBindingResult().getFieldErrors().stream()
-                .map(fe -> new ApiProblemDetails.FieldValidationError(
-                        fe.getField(),
-                        ApiProblemDetails.sanitizeDetail(fe.getDefaultMessage(), "Invalid value", 400)))
+        logger.info("Bean validation failed on {} {} with {} error(s)",
+                request.getMethod(), request.getRequestURI(), ex.getBindingResult().getErrorCount());
+        List<ApiProblemDetails.FieldValidationError> errors = java.util.stream.Stream.concat(
+                        ex.getBindingResult().getFieldErrors().stream()
+                                .map(fe -> new ApiProblemDetails.FieldValidationError(
+                                        fe.getField(),
+                                        ApiProblemDetails.sanitizeDetail(fe.getDefaultMessage(), "Invalid value", 400))),
+                        ex.getBindingResult().getGlobalErrors().stream()
+                                .map(ge -> new ApiProblemDetails.FieldValidationError(
+                                        ge.getObjectName(),
+                                        ApiProblemDetails.sanitizeDetail(ge.getDefaultMessage(), "Invalid request", 400))))
                 .sorted(Comparator.comparing(ApiProblemDetails.FieldValidationError::field)
                         .thenComparing(ApiProblemDetails.FieldValidationError::message))
                 .toList();
@@ -106,6 +111,17 @@ public abstract class BaseApiExceptionHandler {
     public ResponseEntity<ProblemDetail> handleUnreadableMessage(
             HttpMessageNotReadableException ex, HttpServletRequest request) {
         logger.info("Unreadable request body on {} {}", request.getMethod(), request.getRequestURI());
+        DomainValidationException validationCause = findDomainValidationCause(ex);
+        if (validationCause != null) {
+            ProblemDetail problem = ApiProblemDetails.create(
+                    HttpStatus.BAD_REQUEST,
+                    ApiProblemDetails.TYPE_VALIDATION,
+                    "Validation Failed",
+                    validationCause.getMessage(),
+                    "Request failed validation",
+                    request);
+            return ApiProblemDetails.response(problem);
+        }
         ProblemDetail problem = ApiProblemDetails.create(
                 HttpStatus.BAD_REQUEST,
                 ApiProblemDetails.TYPE_VALIDATION,
@@ -114,6 +130,19 @@ public abstract class BaseApiExceptionHandler {
                 "Malformed or unreadable JSON request body",
                 request);
         return ApiProblemDetails.response(problem);
+    }
+
+    private static DomainValidationException findDomainValidationCause(Throwable throwable) {
+        Throwable current = throwable;
+        int depth = 0;
+        while (current != null && depth < 10) {
+            if (current instanceof DomainValidationException domainValidationException) {
+                return domainValidationException;
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return null;
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)

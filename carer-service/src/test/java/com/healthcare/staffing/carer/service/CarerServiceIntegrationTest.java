@@ -1,9 +1,13 @@
 package com.healthcare.staffing.carer.service;
 
 import com.healthcare.staffing.carer.domain.Carer;
+import com.healthcare.staffing.carer.dto.CarerResponse;
+import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,6 +15,7 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 
@@ -43,6 +48,9 @@ class CarerServiceIntegrationTest {
     @Autowired
     private CarerAvailabilityBlockRepository availabilityBlockRepository;
 
+    @Autowired
+    private TestEntityManager entityManager;
+
     @Test
     void createsCarerBlocksAvailabilityAndRejectsOverlap() {
         @SuppressWarnings("unchecked")
@@ -65,6 +73,30 @@ class CarerServiceIntegrationTest {
         DomainConflictException overlap = assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID(), "synthetic-admin"));
         assertTrue(overlap.getMessage().contains("overlapping"));
+
+        assertThrows(DomainValidationException.class, () ->
+                carerService.blockAvailability(carer.getId(), end, start, UUID.randomUUID(), "synthetic-admin"));
+
+        CarerUpdates updates = new CarerUpdates();
+        updates.setMaxTravelDistance(75);
+        updates.setQualifications(List.of("BLS", "ACLS"));
+        Carer updated = carerService.updateCarer(carer.getId(), updates, "Relocated");
+        assertEquals(75, updated.getMaxTravelDistance());
+        entityManager.flush();
+        entityManager.clear();
+
+        CarerUpdates secondUpdate = new CarerUpdates();
+        secondUpdate.setQualifications(List.of("ICU"));
+        carerService.updateCarer(carer.getId(), secondUpdate, "Updated quals");
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer reloaded = carerRepository.findById(carer.getId()).orElseThrow();
+        assertEquals(List.of("ICU"), reloaded.getQualifications());
+
+        PageResponse<CarerResponse> page = carerService.getCarers(0, 10);
+        assertEquals(1, page.content().size());
+        assertEquals(75, page.content().get(0).maxTravelDistance());
 
         assertThrows(ResourceNotFoundException.class, () ->
                 carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "synthetic-admin"));

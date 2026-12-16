@@ -1,24 +1,29 @@
 package com.healthcare.staffing.orchestration.dto;
 
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 public class AssignCarerRequest {
     
-    @NotNull
+    @NotNull(message = "bookingId is required")
     private UUID bookingId;
     
-    @NotNull
+    @NotNull(message = "carerId is required")
     private UUID carerId;
     
-    @NotNull
+    @NotBlank(message = "bookedBy is required")
+    @Size(max = 255, message = "bookedBy must be at most 255 characters")
     private String bookedBy;
     
-    @NotNull
+    @NotNull(message = "startTime is required")
     private LocalDateTime startTime;
     
-    @NotNull
+    @NotNull(message = "endTime is required")
     private LocalDateTime endTime;
     
     public AssignCarerRequest() {}
@@ -30,6 +35,14 @@ public class AssignCarerRequest {
         this.bookedBy = bookedBy;
         this.startTime = startTime;
         this.endTime = endTime;
+    }
+
+    @AssertTrue(message = "endTime must be after startTime")
+    public boolean isTimeRangeValid() {
+        if (startTime == null || endTime == null) {
+            return true;
+        }
+        return endTime.isAfter(startTime);
     }
 
     public UUID getBookingId() { return bookingId; }

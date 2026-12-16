@@ -25,6 +25,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -109,6 +110,28 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.correlationId").value("corr-orch-400"))
                 .andExpect(jsonPath("$.errors", hasSize(greaterThanOrEqualTo(4))));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "   ",
+                                  "startTime": "2027-01-15T16:00:00",
+                                  "endTime": "2027-01-15T08:00:00"
+                                }
+                                """.formatted(UUID.randomUUID(), UUID.randomUUID())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy is required")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("endTime must be after startTime")));
+
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors", hasSize(4)));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.healthcare.staffing.viewmaintenance.eventhandler;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
+import com.healthcare.staffing.shared.util.DecimalValues;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -191,7 +192,7 @@ public class CarerEventHandler {
                     significantChange = true;
                     break;
                 case "maxTravelDistance":
-                    carer.setMaxTravelDistance((Integer) newValue);
+                    carer.setMaxTravelDistance(DecimalValues.fromExactInteger(newValue, "maxTravelDistance"));
                     significantChange = true;
                     break;
                 // All relevant fields are now handled

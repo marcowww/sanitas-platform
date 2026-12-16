@@ -132,12 +132,30 @@ GET /api/bookings/{bookingId}
 
 **Response**: `200 OK` (Returns booking object)
 
-### Get All Bookings
+### Get All Bookings (Paginated)
 ```http
-GET /api/bookings
+GET /api/bookings?page=0&size=20
 ```
 
-**Response**: `200 OK` (Returns array of booking objects)
+**Response**: `200 OK` (Returns a paginated `PageResponse<BookingResponse>` envelope; `page >= 0`, `1 <= size <= 100`, sorted by `createdAt DESC, id ASC`)
+```json
+{
+  "content": [
+    {
+      "id": "uuid",
+      "facilityId": "uuid",
+      "shift": "Day Shift",
+      "status": "OPEN"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
+```
 
 ---
 
@@ -227,12 +245,30 @@ GET /api/carers/{carerId}
 
 **Response**: `200 OK` (Returns carer object)
 
-### Get All Carers
+### Get All Carers (Paginated)
 ```http
-GET /api/carers
+GET /api/carers?page=0&size=20
 ```
 
-**Response**: `200 OK` (Returns array of carer objects)
+**Response**: `200 OK` (Returns a paginated `PageResponse<CarerResponse>` envelope; `page >= 0`, `1 <= size <= 100`, sorted by `createdAt DESC, id ASC`)
+```json
+{
+  "content": [
+    {
+      "id": "uuid",
+      "firstName": "John",
+      "lastName": "Smith",
+      "grade": "RN"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
+```
 
 ### Get Carer Availability
 ```http

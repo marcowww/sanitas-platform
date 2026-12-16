@@ -1,8 +1,14 @@
 package com.healthcare.staffing.carer.controller;
 
+import com.healthcare.staffing.carer.domain.Carer;
+import com.healthcare.staffing.carer.domain.CarerAvailabilityBlock;
+import com.healthcare.staffing.carer.dto.CarerResponse;
+import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.service.CarerService;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,14 +18,19 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -34,6 +45,126 @@ class CarerControllerTest {
 
     @MockitoBean
     private CarerService carerService;
+
+    @Test
+    void createCarerValidatesEmailRequiredFieldsAndStrictDistance() throws Exception {
+        mockMvc.perform(post("/api/carers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "firstName": "",
+                                  "lastName": "Nurse",
+                                  "email": "not-an-email",
+                                  "phone": "+440000000001",
+                                  "location": "London",
+                                  "grade": "RN",
+                                  "visaStatus": "CITIZEN",
+                                  "maxTravelDistance": -5
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("firstName is required")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("email must be a valid email address")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("maxTravelDistance must be non-negative")));
+
+        mockMvc.perform(post("/api/carers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "firstName": "Synthetic",
+                                  "lastName": "Nurse",
+                                  "email": "nurse@example.test",
+                                  "phone": "+440000000001",
+                                  "location": "London",
+                                  "grade": "RN",
+                                  "visaStatus": "CITIZEN",
+                                  "maxTravelDistance": 30.5
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("maxTravelDistance must be a JSON integer"));
+
+        verifyNoInteractions(carerService);
+    }
+
+    @Test
+    void updateCarerRejectsInvalidTypesAndUnknownFields() throws Exception {
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/carers/{id}", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"maxTravelDistance\":\"40\"},\"updateReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("maxTravelDistance must be a JSON integer"));
+
+        mockMvc.perform(put("/api/carers/{id}", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"unknownField\":\"bad\"},\"updateReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Unknown update field: unknownField"));
+
+        mockMvc.perform(put("/api/carers/{id}", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"email\":\"bad-email\",\"location\":\"\\u2003\"},\"updateReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].message", hasItem("email must be a valid email address")))
+                .andExpect(jsonPath("$.errors[*].message", hasItem("location must not be blank")));
+
+        verifyNoInteractions(carerService);
+    }
+
+    @Test
+    void getAllCarersReturnsPaginatedResponseAndValidatesBounds() throws Exception {
+        Carer carer = new Carer(
+                "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        when(carerService.getCarers(0, 10)).thenReturn(new PageResponse<>(
+                List.of(CarerResponse.from(carer)), 0, 10, 1L, 1, true, true));
+
+        mockMvc.perform(get("/api/carers").param("page", "0").param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(carer.getId().toString()))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(10));
+
+        when(carerService.getCarers(-1, 20))
+                .thenThrow(new DomainValidationException("page must be greater than or equal to 0"));
+        mockMvc.perform(get("/api/carers").param("page", "-1").param("size", "20"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("page must be greater than or equal to 0"));
+    }
+
+    @Test
+    void blockAvailabilityRejectsInvalidTimeRangeAndReturnsBlockResponses() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-01T16:00:00",
+                                  "endTime": "2027-04-01T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[*].message", hasItem("endTime must be after startTime")));
+
+        CarerAvailabilityBlock block = new CarerAvailabilityBlock(
+                carerId, bookingId,
+                LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
+                "admin");
+        when(carerService.getCarerAvailabilityBlocks(carerId)).thenReturn(List.of(block));
+
+        mockMvc.perform(get("/api/carers/{id}/availability/blocks", carerId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].bookingId").value(bookingId.toString()))
+                .andExpect(jsonPath("$[0].blockedBy").value("admin"));
+    }
 
     @Test
     void missingCarerReturnsProblemDetailNotFound() throws Exception {
@@ -81,7 +212,7 @@ class CarerControllerTest {
     @Test
     void duplicateEmailDataIntegrityViolationDoesNotExposeEmailOrSqlConstraint() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(carerService.updateCarer(any(), any(), any()))
+        when(carerService.updateCarer(any(), any(CarerUpdates.class), any()))
                 .thenThrow(new DataIntegrityViolationException(
                         "duplicate key value violates unique constraint \"carers_email_key\" Detail: Key (email)=(private.nurse@example.test)"));
 

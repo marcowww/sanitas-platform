@@ -50,9 +50,9 @@ python3 generate-test-data.py
 # Validate the generated data
 python3 validate-test-data.py
 
-# Test the APIs
-curl http://localhost:8002/api/carers | jq length
-curl http://localhost:8001/api/bookings | jq length
+# Test the APIs (paginated responses)
+curl "http://localhost:8002/api/carers?page=0&size=20" | jq '.totalElements'
+curl "http://localhost:8001/api/bookings?page=0&size=20" | jq '.totalElements'
 ```
 
 ## Known Issue - View Projections:
@@ -161,17 +161,17 @@ The scripts will check:
 
 ### View Generated Data
 ```bash
-# List all carers
-curl http://localhost:8002/api/carers | jq '. | length'
+# Count total carers
+curl "http://localhost:8002/api/carers?page=0&size=20" | jq '.totalElements'
 
-# List all bookings
-curl http://localhost:8001/api/bookings | jq '. | length'
+# Count total bookings
+curl "http://localhost:8001/api/bookings?page=0&size=20" | jq '.totalElements'
 
 # Get first carer
-curl http://localhost:8002/api/carers | jq '.[0]'
+curl "http://localhost:8002/api/carers?page=0&size=20" | jq '.content[0]'
 
 # Get first booking
-curl http://localhost:8001/api/bookings | jq '.[0]'
+curl "http://localhost:8001/api/bookings?page=0&size=20" | jq '.content[0]'
 ```
 
 ### Test CQRS Read Operations
@@ -276,10 +276,10 @@ After generating data, test the CQRS system:
 
 ```bash
 # Get a carer ID
-CARER_ID=$(curl -s http://localhost:8002/api/carers | jq -r '.[0].id')
+CARER_ID=$(curl -s "http://localhost:8002/api/carers?page=0&size=20" | jq -r '.content[0].id')
 
 # Get a booking ID
-BOOKING_ID=$(curl -s http://localhost:8001/api/bookings | jq -r '.[0].id')
+BOOKING_ID=$(curl -s "http://localhost:8001/api/bookings?page=0&size=20" | jq -r '.content[0].id')
 
 # Test eligibility queries
 curl "http://localhost:8004/api/read/carer/$CARER_ID/eligible-shifts"

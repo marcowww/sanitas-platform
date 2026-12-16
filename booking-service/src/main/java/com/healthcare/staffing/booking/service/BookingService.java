@@ -1,13 +1,18 @@
 package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.dto.BookingResponse;
+import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.repository.BookingRepository;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.*;
-import com.healthcare.staffing.shared.util.DecimalValues;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,9 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -39,16 +46,21 @@ public class BookingService {
                                LocalDateTime endTime, String grade, BigDecimal hourlyRate, 
                                String location, String specialRequirements, 
                                List<String> requiredQualifications) {
+        if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
+            throw new DomainValidationException("endTime must be after startTime");
+        }
+        BigDecimal normalizedRate = validateAndNormalizeHourlyRate(hourlyRate);
         
+        List<String> mutableQualifications = requiredQualifications == null ? null : new ArrayList<>(requiredQualifications);
         Booking booking = new Booking(facilityId, shift, startTime, endTime, grade, 
-                                     hourlyRate, location, specialRequirements, requiredQualifications);
+                                     normalizedRate, location, specialRequirements, mutableQualifications);
         
         Booking savedBooking = bookingRepository.save(booking);
         
         // Emit BookingCreated event
         BookingCreated event = new BookingCreated(
             savedBooking.getId(), facilityId, shift, startTime, endTime,
-            grade, hourlyRate, location, specialRequirements, requiredQualifications
+            grade, normalizedRate, location, specialRequirements, requiredQualifications
         );
         
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
@@ -56,7 +68,7 @@ public class BookingService {
         return savedBooking;
     }
 
-    public Booking updateBooking(UUID bookingId, Map<String, Object> updates, String modificationReason) {
+    public Booking updateBooking(UUID bookingId, BookingUpdates updates, String modificationReason) {
         if (updates == null) {
             throw new DomainValidationException("updates must not be null");
         }
@@ -65,75 +77,52 @@ public class BookingService {
         
         Map<String, Object> changedFields = new HashMap<>();
         
-        // Apply updates
-        if (updates.containsKey("shift")) {
-            String newShift = (String) updates.get("shift");
-            if (!newShift.equals(booking.getShift())) {
-                changedFields.put("shift", Map.of("old", booking.getShift(), "new", newShift));
-                booking.setShift(newShift);
-            }
+        if (updates.getShift() != null && !updates.getShift().equals(booking.getShift())) {
+            changedFields.put("shift", changeEntry(booking.getShift(), updates.getShift()));
+            booking.setShift(updates.getShift());
         }
         
-        if (updates.containsKey("hourlyRate")) {
-            BigDecimal newRate;
-            try {
-                newRate = DecimalValues.fromNumber(updates.get("hourlyRate"), "hourlyRate")
-                        .setScale(2, RoundingMode.UNNECESSARY);
-            } catch (IllegalArgumentException | ArithmeticException e) {
-                throw new InvalidHourlyRateException(
-                        "hourlyRate must be a finite number with at most two decimal places", e);
-            }
-            if (newRate.precision() > 38) {
-                throw new InvalidHourlyRateException("hourlyRate exceeds database precision");
-            }
-            if (!newRate.equals(booking.getHourlyRate())) {
-                changedFields.put("hourlyRate", Map.of("old", booking.getHourlyRate(), "new", newRate));
+        if (updates.getHourlyRate() != null) {
+            BigDecimal newRate = validateAndNormalizeHourlyRate(updates.getHourlyRate());
+            if (booking.getHourlyRate() == null || newRate.compareTo(booking.getHourlyRate()) != 0) {
+                changedFields.put("hourlyRate", changeEntry(booking.getHourlyRate(), newRate));
                 booking.setHourlyRate(newRate);
             }
         }
         
-        if (updates.containsKey("specialRequirements")) {
-            String newRequirements = (String) updates.get("specialRequirements");
-            if (!newRequirements.equals(booking.getSpecialRequirements())) {
-                changedFields.put("specialRequirements", 
-                    Map.of("old", booking.getSpecialRequirements(), "new", newRequirements));
-                booking.setSpecialRequirements(newRequirements);
-            }
+        if (updates.getSpecialRequirements() != null
+                && !Objects.equals(updates.getSpecialRequirements(), booking.getSpecialRequirements())) {
+            changedFields.put("specialRequirements",
+                    changeEntry(booking.getSpecialRequirements(), updates.getSpecialRequirements()));
+            booking.setSpecialRequirements(updates.getSpecialRequirements());
         }
         
-        if (updates.containsKey("location")) {
-            String newLocation = (String) updates.get("location");
-            if (!newLocation.equals(booking.getLocation())) {
-                changedFields.put("location", 
-                    Map.of("old", booking.getLocation(), "new", newLocation));
-                booking.setLocation(newLocation);
-            }
+        if (updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation())) {
+            changedFields.put("location", changeEntry(booking.getLocation(), updates.getLocation()));
+            booking.setLocation(updates.getLocation());
         }
         
-        if (updates.containsKey("grade")) {
-            String newGrade = (String) updates.get("grade");
-            if (!newGrade.equals(booking.getGrade())) {
-                changedFields.put("grade", 
-                    Map.of("old", booking.getGrade(), "new", newGrade));
-                booking.setGrade(newGrade);
-            }
+        if (updates.getGrade() != null && !updates.getGrade().equals(booking.getGrade())) {
+            changedFields.put("grade", changeEntry(booking.getGrade(), updates.getGrade()));
+            booking.setGrade(updates.getGrade());
         }
         
-        if (updates.containsKey("requiredQualifications")) {
-            @SuppressWarnings("unchecked")
-            List<String> newQualifications = (List<String>) updates.get("requiredQualifications");
-            if (!newQualifications.equals(booking.getRequiredQualifications())) {
-                changedFields.put("requiredQualifications", 
-                    Map.of("old", booking.getRequiredQualifications(), "new", newQualifications));
-                booking.setRequiredQualifications(newQualifications);
-            }
+        if (updates.getRequiredQualifications() != null
+                && !Objects.equals(updates.getRequiredQualifications(), booking.getRequiredQualifications())) {
+            List<String> oldQualifications = booking.getRequiredQualifications() == null
+                    ? null : List.copyOf(booking.getRequiredQualifications());
+            List<String> newQualifications = List.copyOf(updates.getRequiredQualifications());
+            changedFields.put("requiredQualifications",
+                    changeEntry(oldQualifications, newQualifications));
+            booking.setRequiredQualifications(new ArrayList<>(newQualifications));
         }
         
         if (!changedFields.isEmpty()) {
             Booking savedBooking = bookingRepository.save(booking);
             
             // Emit BookingModified event
-            BookingModified event = new BookingModified(bookingId, changedFields, modificationReason);
+            BookingModified event = new BookingModified(
+                    bookingId, changedFields, modificationReason != null ? modificationReason : "");
             kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
             
             return savedBooking;
@@ -188,12 +177,54 @@ public class BookingService {
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
+    @Transactional(readOnly = true)
     public Booking getBooking(UUID bookingId) {
         return bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
     }
 
-    public List<Booking> getAllBookings() {
-        return bookingRepository.findAll();
+    @Transactional(readOnly = true)
+    public PageResponse<BookingResponse> getBookings(int page, int size) {
+        PageResponse.validatePagination(page, size);
+        Page<Booking> result = bookingRepository.findAll(
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"))));
+        List<BookingResponse> items = result.getContent().stream()
+                .map(BookingResponse::from)
+                .toList();
+        return new PageResponse<>(
+                items,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                result.isFirst(),
+                result.isLast());
+    }
+
+    static BigDecimal validateAndNormalizeHourlyRate(BigDecimal hourlyRate) {
+        if (hourlyRate == null) {
+            throw new InvalidHourlyRateException("hourlyRate must be provided");
+        }
+        BigDecimal normalized;
+        try {
+            normalized = hourlyRate.setScale(2, RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException e) {
+            throw new InvalidHourlyRateException(
+                    "hourlyRate must be a finite number with at most two decimal places", e);
+        }
+        if (normalized.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new InvalidHourlyRateException("hourlyRate must be positive");
+        }
+        if (normalized.precision() > 38) {
+            throw new InvalidHourlyRateException("hourlyRate exceeds database precision");
+        }
+        return normalized;
+    }
+
+    private static Map<String, Object> changeEntry(Object oldValue, Object newValue) {
+        Map<String, Object> entry = new HashMap<>();
+        entry.put("old", oldValue);
+        entry.put("new", newValue);
+        return entry;
     }
 }

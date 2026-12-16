@@ -1,17 +1,27 @@
 package com.healthcare.staffing.carer.controller;
 
 import com.healthcare.staffing.carer.domain.Carer;
-import com.healthcare.staffing.carer.domain.CarerAvailabilityBlock;
+import com.healthcare.staffing.carer.dto.CarerAvailabilityBlockResponse;
+import com.healthcare.staffing.carer.dto.CarerResponse;
+import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.service.CarerService;
+import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -26,7 +36,7 @@ public class CarerController {
     }
 
     @PostMapping
-    public ResponseEntity<Carer> createCarer(@Valid @RequestBody CreateCarerRequest request) {
+    public ResponseEntity<CarerResponse> createCarer(@Valid @RequestBody CreateCarerRequest request) {
         Carer carer = carerService.createCarer(
             request.getFirstName(),
             request.getLastName(),
@@ -39,25 +49,27 @@ public class CarerController {
             request.getMaxTravelDistance()
         );
         
-        return ResponseEntity.status(HttpStatus.CREATED).body(carer);
+        return ResponseEntity.status(HttpStatus.CREATED).body(CarerResponse.from(carer));
     }
 
     @PutMapping("/{carerId}")
-    public ResponseEntity<Carer> updateCarer(@PathVariable UUID carerId,
+    public ResponseEntity<CarerResponse> updateCarer(@PathVariable UUID carerId,
                                            @Valid @RequestBody UpdateCarerRequest request) {
         Carer carer = carerService.updateCarer(carerId, request.getUpdates(), request.getUpdateReason());
-        return ResponseEntity.ok(carer);
+        return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
     @GetMapping("/{carerId}")
-    public ResponseEntity<Carer> getCarer(@PathVariable UUID carerId) {
+    public ResponseEntity<CarerResponse> getCarer(@PathVariable UUID carerId) {
         Carer carer = carerService.getCarer(carerId);
-        return ResponseEntity.ok(carer);
+        return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
     @GetMapping
-    public ResponseEntity<List<Carer>> getAllCarers() {
-        List<Carer> carers = carerService.getAllCarers();
+    public ResponseEntity<PageResponse<CarerResponse>> getAllCarers(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        PageResponse<CarerResponse> carers = carerService.getCarers(page, size);
         return ResponseEntity.ok(carers);
     }
 
@@ -77,21 +89,49 @@ public class CarerController {
     }
 
     @GetMapping("/{carerId}/availability/blocks")
-    public ResponseEntity<List<CarerAvailabilityBlock>> getCarerAvailabilityBlocks(@PathVariable UUID carerId) {
-        List<CarerAvailabilityBlock> blocks = carerService.getCarerAvailabilityBlocks(carerId);
+    public ResponseEntity<List<CarerAvailabilityBlockResponse>> getCarerAvailabilityBlocks(@PathVariable UUID carerId) {
+        List<CarerAvailabilityBlockResponse> blocks = carerService.getCarerAvailabilityBlocks(carerId).stream()
+                .map(CarerAvailabilityBlockResponse::from)
+                .toList();
         return ResponseEntity.ok(blocks);
     }
 
     // Request DTOs
     public static class CreateCarerRequest {
+        @NotBlank(message = "firstName is required")
+        @Size(max = 100, message = "firstName must be at most 100 characters")
         private String firstName;
+
+        @NotBlank(message = "lastName is required")
+        @Size(max = 100, message = "lastName must be at most 100 characters")
         private String lastName;
+
+        @NotBlank(message = "email is required")
+        @Email(message = "email must be a valid email address")
+        @Size(max = 255, message = "email must be at most 255 characters")
         private String email;
+
+        @NotBlank(message = "phone is required")
+        @Size(max = 50, message = "phone must be at most 50 characters")
         private String phone;
+
+        @NotBlank(message = "location is required")
+        @Size(max = 255, message = "location must be at most 255 characters")
         private String location;
+
+        @NotBlank(message = "grade is required")
+        @Size(max = 64, message = "grade must be at most 64 characters")
         private String grade;
-        private List<String> qualifications;
+
+        @Size(max = 50, message = "qualifications must have at most 50 entries")
+        private List<@NotBlank(message = "qualification must not be blank") @Size(max = 100, message = "qualification must be at most 100 characters") String> qualifications;
+
+        @NotBlank(message = "visaStatus is required")
+        @Size(max = 64, message = "visaStatus must be at most 64 characters")
         private String visaStatus;
+
+        @Min(value = 0, message = "maxTravelDistance must be non-negative")
+        @JsonDeserialize(using = StrictIntegerDeserializer.class)
         private Integer maxTravelDistance;
 
         // Getters and Setters
@@ -124,21 +164,41 @@ public class CarerController {
     }
 
     public static class UpdateCarerRequest {
-        private Map<String, Object> updates;
+        @NotNull(message = "updates is required")
+        @Valid
+        private CarerUpdates updates;
+
+        @Size(max = 500, message = "updateReason must be at most 500 characters")
         private String updateReason;
 
-        public Map<String, Object> getUpdates() { return updates; }
-        public void setUpdates(Map<String, Object> updates) { this.updates = updates; }
+        public CarerUpdates getUpdates() { return updates; }
+        public void setUpdates(CarerUpdates updates) { this.updates = updates; }
 
         public String getUpdateReason() { return updateReason; }
         public void setUpdateReason(String updateReason) { this.updateReason = updateReason; }
     }
 
     public static class BlockAvailabilityRequest {
+        @NotNull(message = "bookingId is required")
         private UUID bookingId;
+
+        @NotNull(message = "startTime is required")
         private LocalDateTime startTime;
+
+        @NotNull(message = "endTime is required")
         private LocalDateTime endTime;
+
+        @NotBlank(message = "blockedBy is required")
+        @Size(max = 255, message = "blockedBy must be at most 255 characters")
         private String blockedBy;
+
+        @AssertTrue(message = "endTime must be after startTime")
+        public boolean isTimeRangeValid() {
+            if (startTime == null || endTime == null) {
+                return true;
+            }
+            return endTime.isAfter(startTime);
+        }
 
         public UUID getBookingId() { return bookingId; }
         public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
@@ -154,7 +214,11 @@ public class CarerController {
     }
 
     public static class UnblockAvailabilityRequest {
+        @NotNull(message = "bookingId is required")
         private UUID bookingId;
+
+        @NotBlank(message = "unblockedBy is required")
+        @Size(max = 255, message = "unblockedBy must be at most 255 characters")
         private String unblockedBy;
 
         public UUID getBookingId() { return bookingId; }

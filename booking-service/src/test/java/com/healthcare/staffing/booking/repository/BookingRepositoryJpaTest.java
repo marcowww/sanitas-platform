@@ -1,6 +1,8 @@
 package com.healthcare.staffing.booking.repository;
 
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.dto.BookingUpdates;
+import com.healthcare.staffing.booking.service.BookingService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -8,6 +10,7 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 
 import java.math.BigDecimal;
@@ -16,6 +19,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 @DataJpaTest
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
@@ -55,5 +59,34 @@ class BookingRepositoryJpaTest {
         assertEquals(new BigDecimal("42.50"), reloaded.getHourlyRate());
         assertEquals(Booking.BookingStatus.OPEN, reloaded.getStatus());
         assertEquals(List.of("BLS", "ACLS"), reloaded.getRequiredQualifications());
+    }
+
+    @Test
+    void updatesElementCollectionQualificationsRepeatedlyWithoutUnsupportedOperation() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+
+        Booking created = bookingService.createBooking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 3, 2, 8, 0), LocalDateTime.of(2027, 3, 2, 16, 0),
+                "RN", new BigDecimal("40.00"), "London", null, List.of("BLS", "ACLS"));
+        entityManager.flush();
+        entityManager.clear();
+
+        BookingUpdates firstUpdate = new BookingUpdates();
+        firstUpdate.setRequiredQualifications(List.of("BLS", "ICU"));
+        bookingService.updateBooking(created.getId(), firstUpdate, "first change");
+        entityManager.flush();
+        entityManager.clear();
+
+        BookingUpdates secondUpdate = new BookingUpdates();
+        secondUpdate.setRequiredQualifications(List.of("FIRST_AID"));
+        bookingService.updateBooking(created.getId(), secondUpdate, "second change");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking reloaded = bookingRepository.findById(created.getId()).orElseThrow();
+        assertEquals(List.of("FIRST_AID"), reloaded.getRequiredQualifications());
     }
 }
