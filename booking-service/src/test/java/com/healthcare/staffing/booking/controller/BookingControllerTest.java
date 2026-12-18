@@ -10,6 +10,7 @@ import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +35,7 @@ import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -296,7 +298,7 @@ class BookingControllerTest {
     void bookingConflictReturnsProblemDetailConflict() throws Exception {
         UUID bookingId = UUID.randomUUID();
         doThrow(new DomainConflictException("Booking is not available for assignment"))
-                .when(bookingService).bookCarer(any(), any(), any());
+                .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
                         .header("X-Correlation-Id", "corr-409")
@@ -316,7 +318,7 @@ class BookingControllerTest {
         UUID bookingId = UUID.randomUUID();
         doThrow(new DataIntegrityViolationException(
                 "ERROR: violates check constraint \"chk_bookings_hourly_rate_positive\" Detail: Key=(secret@example.test)"))
-                .when(bookingService).bookCarer(any(), any(), any());
+                .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -334,7 +336,7 @@ class BookingControllerTest {
         UUID bookingId = UUID.randomUUID();
         doThrow(new ObjectOptimisticLockingFailureException(
                 "Batch update returned unexpected row count for Booking[secret@example.test]", null))
-                .when(bookingService).bookCarer(any(), any(), any());
+                .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
                         .header("X-Correlation-Id", "corr-opt-409")
@@ -351,7 +353,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.correlationId").value("corr-opt-409"));
 
         doThrow(new OptimisticLockException("Row was updated by another transaction (internal_id=42)"))
-                .when(bookingService).bookCarer(any(), any(), any());
+                .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -398,5 +400,77 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail").value("An unexpected internal error occurred"))
                 .andExpect(jsonPath("$.detail", not(containsString("JDBC"))))
                 .andExpect(jsonPath("$.detail", not(containsString("secret.user@example.test"))));
+    }
+
+    @Test
+    void bookAndPulloutForwardIdempotencyKeyAndAssignmentTokenHeaders() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "saga-1:book")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"orchestrator\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).bookCarer(bookingId, carerId, "orchestrator", "saga-1:book");
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "saga-1:pullout")
+                        .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "saga-1:book")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Compensation\",\"pulloutBy\":\"orchestrator\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).pulloutCarer(
+                bookingId, carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+    }
+
+    @Test
+    void malformedIdempotencyKeyOrAssignmentTokenReturnsProblemDetailBadRequest() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "bad key with spaces")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.HEADER_NAME)));
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "a".repeat(129))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.status").value(400));
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "   ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"reason\",\"pulloutBy\":\"admin\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.HEADER_NAME)));
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .header(IdempotencyKeys.HEADER_NAME, "valid-pullout-key")
+                        .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "bad token!")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"reason\",\"pulloutBy\":\"admin\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER)));
+
+        verifyNoInteractions(bookingService);
     }
 }

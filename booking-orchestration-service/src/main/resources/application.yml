@@ -20,7 +20,7 @@ services:
     base-url: ${CARER_SERVICE_URL:http://localhost:8002}
     timeout: 5000
 
-# Circuit Breaker Configuration
+# Circuit Breaker and Retry Configuration
 resilience4j:
   circuitbreaker:
     instances:
@@ -33,6 +33,10 @@ resilience4j:
         waitDurationInOpenState: 10s
         failureRateThreshold: 50
         eventConsumerBufferSize: 10
+        recordExceptions:
+          - com.healthcare.staffing.orchestration.client.BookingServiceClient$RetryableBookingServiceException
+        ignoreExceptions:
+          - com.healthcare.staffing.orchestration.client.BookingServiceClient$BookingClientException
       carer-service:
         registerHealthIndicator: true
         slidingWindowSize: 10
@@ -42,17 +46,27 @@ resilience4j:
         waitDurationInOpenState: 10s
         failureRateThreshold: 50
         eventConsumerBufferSize: 10
+        recordExceptions:
+          - com.healthcare.staffing.orchestration.client.CarerServiceClient$RetryableCarerServiceException
+        ignoreExceptions:
+          - com.healthcare.staffing.orchestration.client.CarerServiceClient$CarerClientException
 
-  # Automatic retries on non-idempotent mutating POST/PUT endpoints remain disabled
-  # (maxAttempts: 1) until RM-13 adds idempotency keys and 4xx/5xx error classification.
   retry:
     instances:
       booking-service:
-        maxAttempts: 1
-        waitDuration: 1000ms
+        maxAttempts: 3
+        waitDuration: 200ms
+        retryExceptions:
+          - com.healthcare.staffing.orchestration.client.BookingServiceClient$RetryableBookingServiceException
+        ignoreExceptions:
+          - com.healthcare.staffing.orchestration.client.BookingServiceClient$BookingClientException
       carer-service:
-        maxAttempts: 1
-        waitDuration: 1000ms
+        maxAttempts: 3
+        waitDuration: 200ms
+        retryExceptions:
+          - com.healthcare.staffing.orchestration.client.CarerServiceClient$RetryableCarerServiceException
+        ignoreExceptions:
+          - com.healthcare.staffing.orchestration.client.CarerServiceClient$CarerClientException
 
 # Management and monitoring
 management:

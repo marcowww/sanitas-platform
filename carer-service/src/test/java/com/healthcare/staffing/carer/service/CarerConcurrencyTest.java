@@ -2,6 +2,7 @@ package com.healthcare.staffing.carer.service;
 
 import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
+import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import org.junit.jupiter.api.Test;
@@ -54,12 +55,15 @@ class CarerConcurrencyTest {
     private CarerAvailabilityBlockRepository availabilityBlockRepository;
 
     @Autowired
+    private CarerIdempotencyRecordRepository idempotencyRecordRepository;
+
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     private CarerService newCarerService() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        return new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+        return new CarerService(carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
     }
 
     private Carer createCommittedCarer(CarerService carerService, TransactionTemplate txTemplate, String prefix) {
@@ -244,6 +248,60 @@ class CarerConcurrencyTest {
         assertEquals(Carer.CarerStatus.SUSPENDED, reloaded.getStatus());
         assertTrue(availabilityBlockRepository.findByCarerId(carer.getId()).isEmpty(),
                 "No availability block may commit after suspension");
+    }
+
+    @Test
+    void concurrentIdenticalBlockRetriesWithSameIdempotencyKeyBothSucceed() throws Exception {
+        CarerService carerService = newCarerService();
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        Carer carer = createCommittedCarer(carerService, txTemplate, "idem-retry");
+        assertNotNull(carer);
+
+        UUID bookingId = UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.of(2027, 8, 4, 8, 0);
+        LocalDateTime end = LocalDateTime.of(2027, 8, 4, 16, 0);
+        String idempotencyKey = "idem-concurrent-block-" + UUID.randomUUID();
+
+        CountDownLatch firstAcquiredLock = new CountDownLatch(1);
+        CountDownLatch secondEnteredTx = new CountDownLatch(1);
+        CountDownLatch allowFirstCommit = new CountDownLatch(1);
+        AtomicReference<Thread> secondThread = new AtomicReference<>();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> firstFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
+                carerService.blockAvailability(carer.getId(), start, end, bookingId,
+                        "synthetic-orchestrator", idempotencyKey);
+                firstAcquiredLock.countDown();
+                awaitLatch(allowFirstCommit, "allowFirstCommit");
+            }));
+
+            Future<?> secondFuture = executor.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                awaitLatch(firstAcquiredLock, "firstAcquiredLock");
+                txTemplate.executeWithoutResult(status -> {
+                    secondEnteredTx.countDown();
+                    carerService.blockAvailability(carer.getId(), start, end, bookingId,
+                            "synthetic-orchestrator", idempotencyKey);
+                });
+            });
+
+            assertTrue(secondEnteredTx.await(5, TimeUnit.SECONDS));
+            waitUntilContendingThreadBlocksOnLock(secondThread.get(), secondFuture);
+            assertFalse(secondFuture.isDone(), "Second retry must block on FOR UPDATE row lock until first commits");
+
+            allowFirstCommit.countDown();
+
+            firstFuture.get(10, TimeUnit.SECONDS);
+            secondFuture.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowFirstCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        assertEquals(1, availabilityBlockRepository.findByCarerId(carer.getId()).size());
+        assertTrue(idempotencyRecordRepository.findById(idempotencyKey).isPresent());
     }
 
     private static void awaitLatch(CountDownLatch latch, String name) {

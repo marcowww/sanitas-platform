@@ -2,6 +2,7 @@ package com.healthcare.staffing.orchestration.controller;
 
 import com.healthcare.staffing.orchestration.dto.AssignCarerRequest;
 import com.healthcare.staffing.orchestration.service.BookingOrchestrationService;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -30,13 +31,16 @@ public class BookingOrchestrationController {
     }
     
     @PostMapping("/assign-carer")
-    public ResponseEntity<Map<String, Object>> assignCarer(@Valid @RequestBody AssignCarerRequest request) {
+    public ResponseEntity<Map<String, Object>> assignCarer(
+            @Valid @RequestBody AssignCarerRequest request,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey) {
         logger.info("Received carer assignment request");
         
         orchestrationService.assignCarerToBooking(
             request.getBookingId(),
             request.getCarerId(),
-            request.getBookedBy()
+            request.getBookedBy(),
+            idempotencyKey
         );
         
         Map<String, Object> response = new HashMap<>();
@@ -51,14 +55,17 @@ public class BookingOrchestrationController {
     }
     
     @PostMapping("/remove-carer")
-    public ResponseEntity<Map<String, Object>> removeCarer(@Valid @RequestBody RemoveCarerRequest request) {
+    public ResponseEntity<Map<String, Object>> removeCarer(
+            @Valid @RequestBody RemoveCarerRequest request,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey) {
         logger.info("Received carer removal request");
         
         orchestrationService.removeCarerFromBooking(
             request.getBookingId(),
             request.getCarerId(),
             request.getPulloutReason(),
-            request.getPulloutBy()
+            request.getPulloutBy(),
+            idempotencyKey
         );
         
         Map<String, Object> response = new HashMap<>();

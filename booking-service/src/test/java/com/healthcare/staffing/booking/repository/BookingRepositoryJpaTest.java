@@ -1,8 +1,12 @@
 package com.healthcare.staffing.booking.repository;
 
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.events.booking.BookingBooked;
+import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -19,7 +23,11 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 @DataJpaTest
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
@@ -36,6 +44,9 @@ class BookingRepositoryJpaTest {
 
     @Autowired
     private BookingRepository bookingRepository;
+
+    @Autowired
+    private BookingIdempotencyRecordRepository idempotencyRecordRepository;
 
     @Autowired
     private TestEntityManager entityManager;
@@ -100,7 +111,7 @@ class BookingRepositoryJpaTest {
     void updatesElementCollectionQualificationsRepeatedlyWithoutUnsupportedOperation() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
 
         Booking created = bookingService.createBooking(
                 UUID.randomUUID(), "DAY",
@@ -129,7 +140,7 @@ class BookingRepositoryJpaTest {
     void persistsFullBookingStateMachineLifecycleUnderFlywayConstraints() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
         UUID carerId = UUID.randomUUID();
 
         // OPEN -> update times -> BOOKED -> pullout (OPEN) -> BOOKED -> COMPLETED
@@ -184,5 +195,144 @@ class BookingRepositoryJpaTest {
         Booking cancelled = bookingRepository.findById(toCancel.getId()).orElseThrow();
         assertEquals(Booking.BookingStatus.CANCELLED, cancelled.getStatus());
         assertNull(cancelled.getAssignedCarerId());
+        assertNull(cancelled.getAssignmentToken());
+    }
+
+    @Test
+    void bookCarerIdempotencyReplaysWithoutVersionBumpOrDuplicateEventAndRejectsParameterMismatch() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        UUID carerId = UUID.randomUUID();
+        UUID otherCarerId = UUID.randomUUID();
+
+        Booking booking = bookingService.createBooking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 4, 5, 8, 0), LocalDateTime.of(2027, 4, 5, 16, 0),
+                "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
+        Booking otherBooking = bookingService.createBooking(
+                UUID.randomUUID(), "NIGHT",
+                LocalDateTime.of(2027, 4, 6, 20, 0), LocalDateTime.of(2027, 4, 7, 8, 0),
+                "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
+        entityManager.flush();
+        entityManager.clear();
+
+        bookingService.bookCarer(booking.getId(), carerId, "coordinator", "saga-book-1");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking booked = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.BOOKED, booked.getStatus());
+        assertEquals(carerId, booked.getAssignedCarerId());
+        assertEquals("saga-book-1", booked.getAssignmentToken());
+        assertEquals(1L, booked.getVersion());
+
+        BookingIdempotencyRecord record = idempotencyRecordRepository.findById("saga-book-1").orElseThrow();
+        assertEquals("BOOK", record.getOperation());
+        assertEquals(booking.getId(), record.getBookingId());
+        assertEquals(carerId, record.getCarerId());
+        assertFalse(record.isNew());
+
+        // Idempotent replay: succeeds with no DB mutation and no duplicate Kafka event
+        bookingService.bookCarer(booking.getId(), carerId, "coordinator", "saga-book-1");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking afterReplay = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(1L, afterReplay.getVersion());
+        assertEquals("saga-book-1", afterReplay.getAssignmentToken());
+        verify(kafkaTemplate, times(1))
+                .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+
+        // Reusing the same key for a different carer or booking is rejected with 409 Conflict
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(booking.getId(), otherCarerId, "coordinator", "saga-book-1"));
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(otherBooking.getId(), carerId, "coordinator", "saga-book-1"));
+    }
+
+    @Test
+    void pulloutCarerSupportsIdempotentReplayAndRejectsStaleTokenEvenForSameCarer() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        UUID carerId = UUID.randomUUID();
+
+        Booking booking = bookingService.createBooking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 4, 8, 8, 0), LocalDateTime.of(2027, 4, 8, 16, 0),
+                "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
+        entityManager.flush();
+        entityManager.clear();
+
+        // First assignment under token-1
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-1:book");
+        entityManager.flush();
+        entityManager.clear();
+
+        // Matching tokenized pullout succeeds and clears assignment token
+        bookingService.pulloutCarer(
+                booking.getId(), carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking reopened = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.OPEN, reopened.getStatus());
+        assertNull(reopened.getAssignedCarerId());
+        assertNull(reopened.getAssignmentToken());
+        assertEquals(2L, reopened.getVersion());
+
+        // Replay of the same pullout key returns cleanly without a second event or version bump
+        bookingService.pulloutCarer(
+                booking.getId(), carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(2L, bookingRepository.findById(booking.getId()).orElseThrow().getVersion());
+        verify(kafkaTemplate, times(1))
+                .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+
+        // Replaying the original book key after pullout acts as a replay of the previously accepted
+        // operation (no mutation back to BOOKED and no duplicate BookingBooked event)
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-1:book");
+        entityManager.flush();
+        entityManager.clear();
+        Booking stillOpenAfterBookReplay = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.OPEN, stillOpenAfterBookReplay.getStatus());
+        assertEquals(2L, stillOpenAfterBookReplay.getVersion());
+        verify(kafkaTemplate, times(1))
+                .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+
+        // Reassign the SAME carer under a NEW assignment token (saga-2:book)
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-2:book");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking rebooked = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.BOOKED, rebooked.getStatus());
+        assertEquals(carerId, rebooked.getAssignedCarerId());
+        assertEquals("saga-2:book", rebooked.getAssignmentToken());
+        assertEquals(3L, rebooked.getVersion());
+
+        // Stale compensation carrying saga-1:book must NOT undo the newer saga-2:book assignment
+        assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
+                booking.getId(), carerId, "Stale compensation", "orchestrator", "saga-1:stale-comp", "saga-1:book"));
+
+        Booking stillBooked = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.BOOKED, stillBooked.getStatus());
+        assertEquals(carerId, stillBooked.getAssignedCarerId());
+        assertEquals("saga-2:book", stillBooked.getAssignmentToken());
+        assertEquals(3L, stillBooked.getVersion());
+        verify(kafkaTemplate, times(1))
+                .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+
+        // Cancelling a booked shift also clears assignmentToken
+        bookingService.cancelBooking(booking.getId(), "Ward closed", "hospital");
+        entityManager.flush();
+        entityManager.clear();
+
+        Booking cancelled = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.CANCELLED, cancelled.getStatus());
+        assertNull(cancelled.getAssignedCarerId());
+        assertNull(cancelled.getAssignmentToken());
     }
 }

@@ -10,6 +10,7 @@ import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -27,7 +28,9 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -189,7 +192,7 @@ class CarerControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         doThrow(new DomainConflictException("Carer has overlapping availability blocks during this time"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .header("X-Correlation-Id", "corr-carer-409")
@@ -300,7 +303,7 @@ class CarerControllerTest {
         UUID bookingId = UUID.randomUUID();
         doThrow(new DataIntegrityViolationException(
                 "ERROR: conflicting key value violates exclusion constraint \"excl_carer_availability_blocks_no_overlap\""))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .header("X-Correlation-Id", "corr-carer-excl-409")
@@ -328,7 +331,7 @@ class CarerControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         doThrow(new org.springframework.dao.PessimisticLockingFailureException("ERROR: canceling statement due to lock timeout"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .header("X-Correlation-Id", "corr-carer-pesslock-409")
@@ -351,7 +354,7 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.correlationId").value("corr-carer-pesslock-409"));
 
         doThrow(new jakarta.persistence.LockTimeoutException("lock timeout on carers"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -367,5 +370,82 @@ class CarerControllerTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
                 .andExpect(jsonPath("$.status").value(409));
+    }
+
+    @Test
+    void blockAndUnblockForwardIdempotencyKeyHeader() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.of(2027, 4, 2, 8, 0);
+        LocalDateTime end = LocalDateTime.of(2027, 4, 2, 16, 0);
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .header(IdempotencyKeys.HEADER_NAME, "idem-block-key-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-02T08:00:00",
+                                  "endTime": "2027-04-02T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isNoContent());
+
+        verify(carerService).blockAvailability(carerId, start, end, bookingId, "admin", "idem-block-key-1");
+
+        mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
+                        .header(IdempotencyKeys.HEADER_NAME, "idem-unblock-key-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "unblockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isNoContent());
+
+        verify(carerService).unblockAvailability(carerId, bookingId, "admin", "idem-unblock-key-1");
+    }
+
+    @Test
+    void invalidIdempotencyKeyReturnsBadRequestProblemDetail() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .header(IdempotencyKeys.HEADER_NAME, "bad key with spaces!")
+                        .header("X-Correlation-Id", "corr-carer-idem-400")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "startTime": "2027-04-02T08:00:00",
+                                  "endTime": "2027-04-02T16:00:00",
+                                  "blockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("X-Correlation-Id", "corr-carer-idem-400"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key must be 1-128 characters of [A-Za-z0-9._:-]"))
+                .andExpect(jsonPath("$.correlationId").value("corr-carer-idem-400"));
+
+        mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
+                        .header(IdempotencyKeys.HEADER_NAME, "   ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "unblockedBy": "admin"
+                                }
+                                """.formatted(bookingId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key must be 1-128 characters of [A-Za-z0-9._:-]"));
+
+        verifyNoInteractions(carerService);
     }
 }

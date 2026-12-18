@@ -38,8 +38,8 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(3, result.migrationsExecuted);
-        assertEquals("3", result.targetSchemaVersion);
+        assertEquals(4, result.migrationsExecuted);
+        assertEquals("5", result.targetSchemaVersion);
 
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
@@ -128,6 +128,41 @@ class CarerFlywayMigrationTest {
                         "VALUES (?, 'Synthetic', 'BadDist', 'baddist@example.test', '+440000000002', 'London', 'RN', 'CITIZEN', -1, 'ACTIVE', ?)")) {
                     ps.setObject(1, UUID.randomUUID());
                     ps.setTimestamp(2, start);
+                    ps.executeUpdate();
+                }
+            });
+
+            // Verify V5 carer_idempotency_records table exists and enforces primary key uniqueness
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO carer_idempotency_records (idempotency_key, operation, carer_id, booking_id, request_fingerprint, created_at) " +
+                    "VALUES (?, 'BLOCK', ?, ?, 'BLOCK:fp', ?)")) {
+                ps.setString(1, "idem-key-v5-fresh");
+                ps.setObject(2, carerId);
+                ps.setObject(3, bookingId);
+                ps.setTimestamp(4, start);
+                assertEquals(1, ps.executeUpdate());
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT operation, carer_id, booking_id, request_fingerprint FROM carer_idempotency_records WHERE idempotency_key = ?")) {
+                ps.setString(1, "idem-key-v5-fresh");
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("BLOCK", rs.getString("operation"));
+                    assertEquals(carerId, rs.getObject("carer_id", UUID.class));
+                    assertEquals(bookingId, rs.getObject("booking_id", UUID.class));
+                    assertEquals("BLOCK:fp", rs.getString("request_fingerprint"));
+                }
+            }
+
+            assertThrows(SQLException.class, () -> {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO carer_idempotency_records (idempotency_key, operation, carer_id, booking_id, request_fingerprint, created_at) " +
+                        "VALUES (?, 'BLOCK', ?, ?, 'BLOCK:fp-dup', ?)")) {
+                    ps.setString(1, "idem-key-v5-fresh");
+                    ps.setObject(2, carerId);
+                    ps.setObject(3, bookingId);
+                    ps.setTimestamp(4, start);
                     ps.executeUpdate();
                 }
             });
@@ -222,8 +257,8 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(2, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3 executed");
-        assertEquals("3", migrateResult.targetSchemaVersion);
+        assertEquals(3, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5 executed");
+        assertEquals("5", migrateResult.targetSchemaVersion);
 
         // 3. Verify existing carer, qualification, and availability-block data survived intact
         try (Connection conn = ds.getConnection()) {
@@ -272,6 +307,17 @@ class CarerFlywayMigrationTest {
                     ps.executeUpdate();
                 }
             });
+
+            // 5. Confirm V5 carer_idempotency_records table was created on the migrated legacy schema
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO carer_idempotency_records (idempotency_key, operation, carer_id, booking_id, request_fingerprint, created_at) " +
+                    "VALUES (?, 'UNBLOCK', ?, ?, 'UNBLOCK:fp', ?)")) {
+                ps.setString(1, "idem-key-v5-legacy");
+                ps.setObject(2, carerId);
+                ps.setObject(3, bookingId);
+                ps.setTimestamp(4, start);
+                assertEquals(1, ps.executeUpdate());
+            }
         }
         } finally {
             ds.destroy();

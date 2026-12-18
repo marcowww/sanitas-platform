@@ -54,6 +54,9 @@ public class Booking {
     
     @Column(name = "assigned_carer_id")
     private UUID assignedCarerId;
+
+    @Column(name = "assignment_token", length = 128)
+    private String assignmentToken;
     
     @NotNull
     @Enumerated(EnumType.STRING)
@@ -130,6 +133,9 @@ public class Booking {
 
     public UUID getAssignedCarerId() { return assignedCarerId; }
     public void setAssignedCarerId(UUID assignedCarerId) { this.assignedCarerId = assignedCarerId; }
+
+    public String getAssignmentToken() { return assignmentToken; }
+    public void setAssignmentToken(String assignmentToken) { this.assignmentToken = assignmentToken; }
 
     public BookingStatus getStatus() { return status; }
     public void setStatus(BookingStatus status) { this.status = status; }

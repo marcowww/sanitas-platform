@@ -6,6 +6,7 @@ import com.healthcare.staffing.carer.dto.CarerResponse;
 import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
@@ -81,17 +82,23 @@ public class CarerController {
     }
 
     @PutMapping("/{carerId}/availability/block")
-    public ResponseEntity<Void> blockAvailability(@PathVariable UUID carerId,
-                                                 @Valid @RequestBody BlockAvailabilityRequest request) {
+    public ResponseEntity<Void> blockAvailability(
+            @PathVariable UUID carerId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody BlockAvailabilityRequest request) {
+        String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
         carerService.blockAvailability(carerId, request.getStartTime(), request.getEndTime(),
-                                     request.getBookingId(), request.getBlockedBy());
+                                     request.getBookingId(), request.getBlockedBy(), normalizedKey);
         return ResponseEntity.noContent().build();
     }
 
     @PutMapping("/{carerId}/availability/unblock")
-    public ResponseEntity<Void> unblockAvailability(@PathVariable UUID carerId,
-                                                   @Valid @RequestBody UnblockAvailabilityRequest request) {
-        carerService.unblockAvailability(carerId, request.getBookingId(), request.getUnblockedBy());
+    public ResponseEntity<Void> unblockAvailability(
+            @PathVariable UUID carerId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody UnblockAvailabilityRequest request) {
+        String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
+        carerService.unblockAvailability(carerId, request.getBookingId(), request.getUnblockedBy(), normalizedKey);
         return ResponseEntity.noContent().build();
     }
 
