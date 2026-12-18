@@ -17,6 +17,11 @@ class IdempotencyKeysTest {
         assertEquals("req-123:book", IdempotencyKeys.derive("req-123", ":book"));
         assertEquals("req-123:rollback-pullout", IdempotencyKeys.derive("req-123", ":rollback-pullout"));
 
+        String maxRoot = "k".repeat(IdempotencyKeys.MAX_CLIENT_KEY_LENGTH);
+        assertEquals(96, IdempotencyKeys.normalizeOptionalClientKey(maxRoot).length());
+        assertEquals(113, IdempotencyKeys.derive(maxRoot, ":rollback-unblock").length());
+        assertEquals(113, IdempotencyKeys.derive(maxRoot, ":rollback-pullout").length());
+
         String generated = IdempotencyKeys.resolveOrGenerateRootKey(null);
         assertNotNull(generated);
         assertEquals(36, generated.length());

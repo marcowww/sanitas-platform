@@ -451,9 +451,9 @@ The booking orchestration service implements a **synchronous orchestration patte
 
 - **Coordination**: Keeps booking assignment and authoritative availability windows in step
 - **Resilience**: Clients classify transient `5xx`/`408`/`429`/timeout errors (retried up to 3 attempts with deterministic `Idempotency-Key` headers and counted by circuit breakers) separately from business `4xx` rejections (never retried and never tripping circuit breakers)
-- **Compensation**: Uses `X-Assignment-Token` on rollback pullouts so stale compensation cannot undo a newer assignment, and reconciles uncertain Phase 2 timeouts via cleanup `unblockAvailability` before rolling back the booking
+- **Compensation & Unknown Outcomes**: Uses `X-Assignment-Token` on rollback pullouts so stale compensation cannot undo a newer assignment, attempts tokenized cleanup on uncertain Phase 1/Phase 2 timeouts, treats `404` on removal unblock as already satisfied, and surfaces `500 outcome=UNKNOWN` whenever a timed-out write or cleanup cannot be verified (avoiding blind re-booking)
 
-This is not an atomic distributed transaction: mid-flight crashes or failed compensation can still leave the services inconsistent until durable saga state (`RM-11`) lands, and direct `booking-service` calls remain unauthenticated until Track C (`RM-14`) enforces Dual-JWT service-to-service authorization.
+Retries and idempotency keys do **not** make cross-service orchestration atomic: idempotent replays do not re-emit Kafka events lost during a dual-write failure (`RM-01` / `#1`), mid-flight crashes and unknown outcomes still require durable saga recovery (`RM-11` / `#9`), and direct `booking-service` calls remain unauthenticated until Track C (`RM-14`) enforces Dual-JWT service-to-service authorization.
 
 ## 📈 Scalability Considerations
 

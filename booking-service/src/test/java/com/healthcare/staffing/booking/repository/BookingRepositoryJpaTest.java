@@ -291,6 +291,17 @@ class BookingRepositoryJpaTest {
         verify(kafkaTemplate, times(1))
                 .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
 
+        // Replaying the original book key after pullout acts as a replay of the previously accepted
+        // operation (no mutation back to BOOKED and no duplicate BookingBooked event)
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-1:book");
+        entityManager.flush();
+        entityManager.clear();
+        Booking stillOpenAfterBookReplay = bookingRepository.findById(booking.getId()).orElseThrow();
+        assertEquals(Booking.BookingStatus.OPEN, stillOpenAfterBookReplay.getStatus());
+        assertEquals(2L, stillOpenAfterBookReplay.getVersion());
+        verify(kafkaTemplate, times(1))
+                .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+
         // Reassign the SAME carer under a NEW assignment token (saga-2:book)
         bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-2:book");
         entityManager.flush();
