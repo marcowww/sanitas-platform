@@ -6,6 +6,13 @@ spring:
   application:
     name: carer-service
 
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://127.0.0.1:8009}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:http://127.0.0.1:8009/oauth2/jwks}
+
   datasource:
     # Bound PostgreSQL lock_timeout (3s) and statement_timeout (4s) below the orchestrator's 5s HTTP deadline
     url: ${CARER_DB_URL:jdbc:postgresql://localhost:5433/carer_db?options=-c%20lock_timeout=3000%20-c%20statement_timeout=4000}

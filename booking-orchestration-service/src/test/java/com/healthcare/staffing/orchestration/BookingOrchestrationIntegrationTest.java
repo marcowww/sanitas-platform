@@ -2,9 +2,16 @@ package com.healthcare.staffing.orchestration;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import com.healthcare.staffing.orchestration.security.OAuth2ServiceTokenProvider;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.proc.SecurityContext;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,14 +20,35 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
@@ -32,6 +60,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -40,6 +69,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
+@Import(BookingOrchestrationIntegrationTest.TestSecurityConfig.class)
 @ExtendWith(OutputCaptureExtension.class)
 class BookingOrchestrationIntegrationTest {
 
@@ -56,6 +86,8 @@ class BookingOrchestrationIntegrationTest {
         registry.add("services.carer-service.timeout", () -> "500");
         registry.add("resilience4j.retry.instances.booking-service.waitDuration", () -> "20ms");
         registry.add("resilience4j.retry.instances.carer-service.waitDuration", () -> "20ms");
+        registry.add("spring.security.oauth2.client.provider.sanitas-oidc.token-uri",
+                () -> wireMock.baseUrl() + "/oauth2/token");
     }
 
     @Autowired
@@ -64,10 +96,43 @@ class BookingOrchestrationIntegrationTest {
     @Autowired
     private CircuitBreakerRegistry circuitBreakerRegistry;
 
+    @Autowired
+    private OAuth2AuthorizedClientService authorizedClientService;
+
+    @Autowired
+    private TestJwtSupport jwtTestSupport;
+
+    private String adminUserJwt;
+    private String m2mToken;
+
     @BeforeEach
     void resetState() {
         wireMock.resetAll();
         circuitBreakerRegistry.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
+        authorizedClientService.removeAuthorizedClient(
+                OAuth2ServiceTokenProvider.CLIENT_REGISTRATION_ID,
+                OAuth2ServiceTokenProvider.PRINCIPAL_NAME);
+        adminUserJwt = jwtTestSupport.signUserJwt("synthetic-admin-sub", SanitasJwtClaims.ROLE_ORG_ADMIN);
+        m2mToken = jwtTestSupport.signM2mJwt(
+                OAuth2ServiceTokenProvider.PRINCIPAL_NAME,
+                SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE);
+        stubOAuth2TokenEndpoint(m2mToken);
+    }
+
+    private static String bearer(String token) {
+        return SanitasJwtClaims.BEARER_PREFIX + token;
+    }
+
+    private void stubOAuth2TokenEndpoint(String accessToken) {
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                .willReturn(okJson("""
+                        {
+                          "access_token": "%s",
+                          "token_type": "Bearer",
+                          "expires_in": 3600,
+                          "scope": "%s"
+                        }
+                        """.formatted(accessToken, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE))));
     }
 
     private void stubBookingLookup(UUID bookingId, UUID carerId, String startTime, String endTime) {
@@ -116,6 +181,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isOk())
@@ -152,6 +218,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isOk())
@@ -191,6 +258,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isOk())
@@ -208,6 +276,7 @@ class BookingOrchestrationIntegrationTest {
     @Test
     void assignCarer_ValidationFailure_ReturnsProblemDetailWithFieldErrors() throws Exception {
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(CorrelationIds.HEADER_NAME, "corr-orch-400")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
@@ -221,6 +290,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.errors", hasSize(3)));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -236,6 +306,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy is required")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest())
@@ -263,6 +334,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(CorrelationIds.HEADER_NAME, "corr-orch-404")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
@@ -297,6 +369,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isBadGateway())
@@ -330,6 +403,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isBadGateway())
@@ -364,6 +438,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isInternalServerError())
@@ -404,6 +479,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isConflict())
@@ -445,6 +521,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isInternalServerError())
@@ -473,6 +550,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + failedBookingId + "/pullout"))
                 .willReturn(aResponse().withStatus(409).withBody("Booking is not BOOKED")));
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -492,6 +570,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + okCarerId + "/availability/block"))
                 .willReturn(noContent()));
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -513,6 +592,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -532,6 +612,7 @@ class BookingOrchestrationIntegrationTest {
         // Next forward call hits the open circuit breaker and returns 503 Service Unavailable without hitting WireMock
         UUID blockedBookingId = UUID.randomUUID();
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -571,6 +652,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(CorrelationIds.HEADER_NAME, correlationId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
@@ -610,6 +692,7 @@ class BookingOrchestrationIntegrationTest {
         stubBookingLookupWithState(bookingId, "CANCELLED", null, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -640,6 +723,7 @@ class BookingOrchestrationIntegrationTest {
         stubBookingLookupWithState(bookingId, "BOOKED", otherCarerId, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -698,6 +782,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -746,6 +831,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -776,6 +862,7 @@ class BookingOrchestrationIntegrationTest {
                             .withBody("{\"status\":409,\"detail\":\"Booking is already booked\"}")));
 
             mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {
@@ -808,6 +895,7 @@ class BookingOrchestrationIntegrationTest {
                     .willReturn(noContent()));
 
             mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                            .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {
@@ -838,6 +926,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + booking1 + "/pullout"))
                 .willReturn(aResponse().withStatus(409).withBody("Booking is not BOOKED")));
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -855,6 +944,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + booking2 + "/book"))
                 .willReturn(serverError().withBody("Booking DB down")));
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -873,6 +963,7 @@ class BookingOrchestrationIntegrationTest {
         // Request 3: open CB fails fast on attempt 1 with 0 WireMock calls and exactly 1 not-permitted call
         UUID booking3 = UUID.randomUUID();
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -907,6 +998,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -947,6 +1039,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(serviceUnavailable().withBody("Carer service still unavailable")));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -978,6 +1071,7 @@ class BookingOrchestrationIntegrationTest {
         UUID carerId = UUID.randomUUID();
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, "invalid key!")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -994,6 +1088,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.HEADER_NAME)));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, "   ")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1025,6 +1120,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, happyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1059,6 +1155,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, rollbackKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1095,6 +1192,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, keyA)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1129,6 +1227,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(serviceUnavailable().withBody("Booking service unavailable")));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, keyB)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1162,6 +1261,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(aResponse().withStatus(404).withBody("No availability block found")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, key404)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1190,6 +1290,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(serviceUnavailable().withBody("Carer service timeout")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, keyUnblock503)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1217,6 +1318,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(serviceUnavailable().withBody("Booking service unavailable")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -1250,6 +1352,7 @@ class BookingOrchestrationIntegrationTest {
                 .willReturn(noContent()));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, maxRootKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1269,6 +1372,7 @@ class BookingOrchestrationIntegrationTest {
 
         // 97-char client key is rejected with 400 Bad Request
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, "a".repeat(IdempotencyKeys.MAX_CLIENT_KEY_LENGTH + 1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -1342,6 +1446,7 @@ class BookingOrchestrationIntegrationTest {
                 """.formatted(bookingId, carerId);
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
@@ -1350,6 +1455,7 @@ class BookingOrchestrationIntegrationTest {
         // Attempt 2 reusing the same key: /book replays 204 without re-booking, Phase 1b observes OPEN -> 409 Conflict
         // without calling /block or /pullout again (caller must issue a fresh Idempotency-Key after compensation).
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
                         .header(IdempotencyKeys.HEADER_NAME, clientKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
@@ -1363,5 +1469,349 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
+    }
+
+    @Test
+    void assignCarerAndRemoveCarer_Unauthenticated_ReturnsUnauthorizedProblemDetailWithoutDownstreamCalls()
+            throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "pulloutReason": "Shift reassigned",
+                                  "pulloutBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        wireMock.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void assignCarerAndRemoveCarer_UnauthorizedVerifierRole_ReturnsForbiddenProblemDetailWithoutDownstreamCalls()
+            throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String verifierJwt = jwtTestSupport.signUserJwt("synthetic-verifier-sub", SanitasJwtClaims.ROLE_VERIFIER);
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(verifierJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-verifier"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(verifierJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "pulloutReason": "Shift reassigned",
+                                  "pulloutBy": "synthetic-verifier"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        wireMock.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void assignCarer_ExpiredOrTamperedJwt_ReturnsUnauthorizedProblemDetailWithoutDownstreamCalls() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String payload = """
+                {
+                  "bookingId": "%s",
+                  "carerId": "%s",
+                  "bookedBy": "synthetic-admin"
+                }
+                """.formatted(bookingId, carerId);
+
+        String expiredJwt = jwtTestSupport.signExpiredUserJwt("synthetic-expired-sub", SanitasJwtClaims.ROLE_ORG_ADMIN);
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(expiredJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401));
+
+        // Flip the first character of the RS256 signature segment so decoded signature bytes always change
+        int lastDot = adminUserJwt.lastIndexOf('.');
+        char firstSigChar = adminUserJwt.charAt(lastDot + 1);
+        char tamperedSigChar = firstSigChar == 'A' ? 'B' : 'A';
+        String tamperedJwt = adminUserJwt.substring(0, lastDot + 1)
+                + tamperedSigChar
+                + adminUserJwt.substring(lastDot + 2);
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(tamperedJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401));
+
+        String untrustedKeyJwt = jwtTestSupport.signUntrustedUserJwt(
+                "synthetic-untrusted-sub", SanitasJwtClaims.ROLE_ORG_ADMIN);
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(untrustedKeyJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401));
+
+        wireMock.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void assignCarer_AuthorizedCall_ForwardsDualJwtOnDownstreamAndRollbackCachesM2mTokenAndNeverLogsTokens(
+            CapturedOutput output) throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String facilityManagerJwt = jwtTestSupport.signUserJwt(
+                "synthetic-manager-sub", SanitasJwtClaims.ROLE_FACILITY_MANAGER);
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        stubBookingLookup(bookingId, carerId, "2027-05-01T08:00:00", "2027-05-01T16:00:00");
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
+                .willReturn(aResponse()
+                        .withStatus(409)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Carer has overlapping availability blocks\"}")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .willReturn(noContent()));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(facilityManagerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-manager"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+
+        // M2M token must be cached in memory across all 4 downstream HTTP calls
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+
+        // Raw user JWT and M2M JWT must never appear in logs
+        String logs = output.getAll();
+        assertFalse(logs.contains(facilityManagerJwt));
+        assertFalse(logs.contains(m2mToken));
+    }
+
+    @Test
+    void healthEndpoints_ArePublicWhileActuatorRequiresOrgAdminAndCarerRoleCanOrchestrate() throws Exception {
+        mockMvc.perform(get("/api/booking-orchestration/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/actuator/info"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED));
+
+        String carerJwt = jwtTestSupport.signUserJwt("synthetic-carer-sub", SanitasJwtClaims.ROLE_CARER);
+        mockMvc.perform(get("/actuator/info")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        mockMvc.perform(get("/actuator/info")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt)))
+                .andExpect(status().isOk());
+
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        stubBookingLookup(bookingId, carerId, "2027-05-02T08:00:00", "2027-05-02T16:00:00");
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
+                .willReturn(noContent()));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-carer"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(carerJwt)))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+    }
+
+    @TestConfiguration
+    static class TestSecurityConfig {
+
+        @Bean
+        TestJwtSupport testJwtSupport() {
+            return new TestJwtSupport();
+        }
+
+        @Bean
+        @Primary
+        JwtDecoder testJwtDecoder(TestJwtSupport testJwtSupport) {
+            return NimbusJwtDecoder.withPublicKey(testJwtSupport.publicKey()).build();
+        }
+    }
+
+    static final class TestJwtSupport {
+        private static final String TEST_ISSUER = "http://127.0.0.1:8009";
+        private static final String KEY_ID = "test-orchestration-rsa-key";
+
+        private final RSAPublicKey publicKey;
+        private final JwtEncoder trustedEncoder;
+        private final JwtEncoder untrustedEncoder;
+
+        TestJwtSupport() {
+            KeyPair trustedKeyPair = generateRsaKeyPair();
+            KeyPair untrustedKeyPair = generateRsaKeyPair();
+            this.publicKey = (RSAPublicKey) trustedKeyPair.getPublic();
+            this.trustedEncoder = buildEncoder(trustedKeyPair, KEY_ID);
+            this.untrustedEncoder = buildEncoder(untrustedKeyPair, "untrusted-rsa-key");
+        }
+
+        RSAPublicKey publicKey() {
+            return publicKey;
+        }
+
+        String signUserJwt(String subject, String... roles) {
+            Instant now = Instant.now();
+            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now, now.plusSeconds(3600), roles);
+        }
+
+        String signExpiredUserJwt(String subject, String... roles) {
+            Instant now = Instant.now();
+            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now.minusSeconds(600), now.minusSeconds(300), roles);
+        }
+
+        String signUntrustedUserJwt(String subject, String... roles) {
+            Instant now = Instant.now();
+            return encodeUserJwt(untrustedEncoder, "untrusted-rsa-key", subject, now, now.plusSeconds(3600), roles);
+        }
+
+        String signM2mJwt(String clientId, String scope) {
+            Instant now = Instant.now();
+            JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(KEY_ID).build();
+            JwtClaimsSet claims = JwtClaimsSet.builder()
+                    .issuer(TEST_ISSUER)
+                    .subject(clientId)
+                    .issuedAt(now)
+                    .expiresAt(now.plusSeconds(3600))
+                    .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, clientId)
+                    .claim(SanitasJwtClaims.CLAIM_SCOPE, scope)
+                    .build();
+            return trustedEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+        }
+
+        private static String encodeUserJwt(
+                JwtEncoder encoder,
+                String keyId,
+                String subject,
+                Instant issuedAt,
+                Instant expiresAt,
+                String... roles) {
+            JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(keyId).build();
+            JwtClaimsSet claims = JwtClaimsSet.builder()
+                    .issuer(TEST_ISSUER)
+                    .subject(subject)
+                    .issuedAt(issuedAt)
+                    .expiresAt(expiresAt)
+                    .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(roles))
+                    .build();
+            return encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+        }
+
+        private static KeyPair generateRsaKeyPair() {
+            try {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+                generator.initialize(2048);
+                return generator.generateKeyPair();
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("RSA algorithm unavailable", e);
+            }
+        }
+
+        private static JwtEncoder buildEncoder(KeyPair keyPair, String keyId) {
+            RSAKey rsaKey = new RSAKey.Builder((RSAPublicKey) keyPair.getPublic())
+                    .privateKey((RSAPrivateKey) keyPair.getPrivate())
+                    .keyID(keyId)
+                    .build();
+            JWKSource<SecurityContext> jwkSource = new ImmutableJWKSet<>(new JWKSet(rsaKey));
+            return new NimbusJwtEncoder(jwkSource);
+        }
     }
 }

@@ -11,6 +11,24 @@ spring:
   main:
     banner-mode: console
 
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://127.0.0.1:8009}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:http://127.0.0.1:8009/oauth2/jwks}
+      client:
+        registration:
+          orchestrator-m2m:
+            provider: sanitas-oidc
+            client-id: ${ORCHESTRATOR_OAUTH2_CLIENT_ID:booking-orchestration-service}
+            client-secret: ${ORCHESTRATOR_OAUTH2_CLIENT_SECRET:local-dev-orchestrator-secret}
+            authorization-grant-type: client_credentials
+            scope: internal:orchestrate
+        provider:
+          sanitas-oidc:
+            token-uri: ${OIDC_TOKEN_URI:http://127.0.0.1:8009/oauth2/token}
+
 # Service endpoints
 services:
   booking-service:

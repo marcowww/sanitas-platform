@@ -1,0 +1,54 @@
+package com.healthcare.staffing.orchestration.security;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
+import org.springframework.stereotype.Component;
+
+/**
+ * Acquires and caches the orchestrator M2M access token via Spring Security's
+ * {@link OAuth2AuthorizedClientManager} ({@code client_credentials} grant).
+ */
+@Component
+public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
+
+    public static final String CLIENT_REGISTRATION_ID = "orchestrator-m2m";
+    public static final String PRINCIPAL_NAME = "booking-orchestration-service";
+
+    private static final Logger logger = LoggerFactory.getLogger(OAuth2ServiceTokenProvider.class);
+
+    private final OAuth2AuthorizedClientManager authorizedClientManager;
+
+    public OAuth2ServiceTokenProvider(OAuth2AuthorizedClientManager authorizedClientManager) {
+        this.authorizedClientManager = authorizedClientManager;
+    }
+
+    @Override
+    public String getOrchestratorToken() {
+        OAuth2AuthorizeRequest authorizeRequest = OAuth2AuthorizeRequest
+                .withClientRegistrationId(CLIENT_REGISTRATION_ID)
+                .principal(PRINCIPAL_NAME)
+                .build();
+
+        OAuth2AuthorizedClient authorizedClient;
+        try {
+            authorizedClient = authorizedClientManager.authorize(authorizeRequest);
+        } catch (RuntimeException e) {
+            logger.error("Failed to acquire orchestrator service access token (exception type: {})",
+                    e.getClass().getSimpleName());
+            throw new IllegalStateException("Failed to acquire orchestrator service access token", e);
+        }
+
+        if (authorizedClient == null
+                || authorizedClient.getAccessToken() == null
+                || authorizedClient.getAccessToken().getTokenValue() == null
+                || authorizedClient.getAccessToken().getTokenValue().isBlank()) {
+            logger.error("Failed to acquire orchestrator service access token (empty token response)");
+            throw new IllegalStateException("Failed to acquire orchestrator service access token");
+        }
+
+        return authorizedClient.getAccessToken().getTokenValue();
+    }
+}

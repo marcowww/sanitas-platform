@@ -20,6 +20,8 @@ import java.util.List;
 public final class ApiProblemDetails {
 
     public static final String TYPE_VALIDATION = "urn:sanitas:error:validation";
+    public static final String TYPE_UNAUTHORIZED = "urn:sanitas:error:unauthorized";
+    public static final String TYPE_FORBIDDEN = "urn:sanitas:error:forbidden";
     public static final String TYPE_NOT_FOUND = "urn:sanitas:error:not-found";
     public static final String TYPE_CONFLICT = "urn:sanitas:error:conflict";
     public static final String TYPE_METHOD_NOT_ALLOWED = "urn:sanitas:error:method-not-allowed";

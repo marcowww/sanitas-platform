@@ -1,0 +1,93 @@
+package com.healthcare.staffing.booking.config;
+
+import com.healthcare.staffing.shared.security.DualJwtServiceAuthorizationFilter;
+import com.healthcare.staffing.shared.security.SanitasJwtAuthenticationConverter;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasSecurityProblemHandlers;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+
+import java.util.regex.Pattern;
+
+@Configuration
+@EnableWebSecurity
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+public class BookingSecurityConfig {
+
+    private static final Pattern INTERNAL_COORDINATION_PATH =
+            Pattern.compile("^/api/bookings/[^/]+/(book|pullout)$");
+
+    private static final String AUTHORITY_ORG_ADMIN = "ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN;
+    private static final String AUTHORITY_FACILITY_MANAGER = "ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER;
+    private static final String AUTHORITY_CARER = "ROLE_" + SanitasJwtClaims.ROLE_CARER;
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtDecoder jwtDecoder) throws Exception {
+        SanitasSecurityProblemHandlers problemHandlers = new SanitasSecurityProblemHandlers();
+
+        http
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(problemHandlers)
+                        .accessDeniedHandler(problemHandlers))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(new SanitasJwtAuthenticationConverter()))
+                        .authenticationEntryPoint(problemHandlers)
+                        .accessDeniedHandler(problemHandlers))
+                .addFilterAfter(
+                        new DualJwtServiceAuthorizationFilter(
+                                jwtDecoder, BookingSecurityConfig::isInternalCoordinationRequest),
+                        BearerTokenAuthenticationFilter.class)
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/actuator/**").hasRole(SanitasJwtClaims.ROLE_ORG_ADMIN)
+                        .requestMatchers(HttpMethod.POST, "/api/bookings")
+                                .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(HttpMethod.PUT, "/api/bookings/**")
+                                .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(HttpMethod.POST, "/api/bookings/*/cancel", "/api/bookings/*/complete")
+                                .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(HttpMethod.POST, "/api/bookings/*/book", "/api/bookings/*/pullout")
+                                .hasAnyAuthority(
+                                        AUTHORITY_ORG_ADMIN,
+                                        AUTHORITY_FACILITY_MANAGER,
+                                        AUTHORITY_CARER,
+                                        SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)
+                        .requestMatchers(HttpMethod.GET, "/api/bookings", "/api/bookings/**")
+                                .hasAnyAuthority(
+                                        AUTHORITY_ORG_ADMIN,
+                                        AUTHORITY_FACILITY_MANAGER,
+                                        AUTHORITY_CARER,
+                                        SanitasJwtClaims.AUTHORITY_SCOPE_ORCHESTRATE,
+                                        SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)
+                        .anyRequest().authenticated());
+
+        return http.build();
+    }
+
+    static boolean isInternalCoordinationRequest(HttpServletRequest request) {
+        if (!"POST".equalsIgnoreCase(request.getMethod())) {
+            return false;
+        }
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (path != null && contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        if (path == null || path.isEmpty()) {
+            path = request.getServletPath();
+        }
+        return path != null && INTERNAL_COORDINATION_PATH.matcher(path).matches();
+    }
+}
