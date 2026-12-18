@@ -910,7 +910,8 @@ class BookingControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
 
         mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/pull%6Fut"))
                         .with(carerJwt())
@@ -919,7 +920,8 @@ class BookingControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
 
         // User JWT carrying both roles and internal:reconcile must NOT bypass Dual-JWT
         Jwt hybridToken = Jwt.withTokenValue("hybrid-reconcile-user")
@@ -937,8 +939,27 @@ class BookingControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Invalid service authorization token"));
 
         verifyNoInteractions(bookingService);
+
+        // Positive control: the exact same percent-encoded paths reach the controller when a valid Dual-JWT is supplied
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/b%6Fok"))
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/pull%6Fut"))
+                        .with(carerJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).bookCarer(bookingId, carerId, "admin", null);
+        verify(bookingService).pulloutCarer(bookingId, carerId, "Shift change", "admin", null, null);
     }
 }

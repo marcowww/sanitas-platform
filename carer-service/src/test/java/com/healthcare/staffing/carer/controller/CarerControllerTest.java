@@ -817,7 +817,8 @@ class CarerControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
 
         mockMvc.perform(put(java.net.URI.create("/api/carers/" + carerId + "/availability/unbl%6Fck"))
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
@@ -826,7 +827,8 @@ class CarerControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
 
         // User JWT carrying both roles and internal:reconcile must NOT bypass Dual-JWT
         Jwt hybridToken = Jwt.withTokenValue("hybrid-reconcile-carer")
@@ -844,8 +846,33 @@ class CarerControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.status").value(403));
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Invalid service authorization token"));
 
         verifyNoInteractions(carerService);
+
+        // Positive control: the exact same percent-encoded paths reach the controller when a valid Dual-JWT is supplied
+        mockMvc.perform(put(java.net.URI.create("/api/carers/" + carerId + "/availability/bl%6Fck"))
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(blockPayload))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(put(java.net.URI.create("/api/carers/" + carerId + "/availability/unbl%6Fck"))
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unblockPayload))
+                .andExpect(status().isNoContent());
+
+        verify(carerService).blockAvailability(
+                carerId,
+                LocalDateTime.of(2027, 4, 3, 8, 0),
+                LocalDateTime.of(2027, 4, 3, 16, 0),
+                bookingId,
+                "admin",
+                null);
+        verify(carerService).unblockAvailability(carerId, bookingId, "admin", null);
     }
 }
