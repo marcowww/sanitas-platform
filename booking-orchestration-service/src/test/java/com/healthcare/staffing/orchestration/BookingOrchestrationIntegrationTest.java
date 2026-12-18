@@ -1283,4 +1283,85 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
                 .andExpect(jsonPath("$.status").value(400));
     }
+
+    @Test
+    void assignCarer_ReusingClientIdempotencyKeyAfterCompensation_ReturnsConflictPerSingleUseContract() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String clientKey = "single-use-after-comp";
+
+        // Attempt 1: /book commits, lookup sees BOOKED, Phase 2 /block rejects 409, rollback /pullout reverts booking to OPEN
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("reuse-key-after-comp")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("AFTER_COMPENSATION")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-04-21T08:00:00",
+                          "endTime": "2027-04-21T16:00:00",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "status": "BOOKED",
+                          "assignedCarerId": "%s"
+                        }
+                        """.formatted(bookingId, UUID.randomUUID(), carerId))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("reuse-key-after-comp")
+                .whenScenarioStateIs("AFTER_COMPENSATION")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-04-21T08:00:00",
+                          "endTime": "2027-04-21T16:00:00",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, UUID.randomUUID()))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
+                .willReturn(aResponse().withStatus(409).withBody("Carer has overlapping availability blocks")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .willReturn(noContent()));
+
+        String payload = """
+                {
+                  "bookingId": "%s",
+                  "carerId": "%s",
+                  "bookedBy": "synthetic-admin"
+                }
+                """.formatted(bookingId, carerId);
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(IdempotencyKeys.HEADER_NAME, clientKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict());
+
+        // Attempt 2 reusing the same key: /book replays 204 without re-booking, Phase 1b observes OPEN -> 409 Conflict
+        // without calling /block or /pullout again (caller must issue a fresh Idempotency-Key after compensation).
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(IdempotencyKeys.HEADER_NAME, clientKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT))
+                .andExpect(jsonPath("$.status").value(409));
+
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":book")));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
+    }
 }

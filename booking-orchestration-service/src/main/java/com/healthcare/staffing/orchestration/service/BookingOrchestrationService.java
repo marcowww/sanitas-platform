@@ -113,8 +113,10 @@ public class BookingOrchestrationService {
         } catch (BookingServiceClient.BookingClientException cleanupException) {
             int status = cleanupException.getStatusCode();
             if (status == HttpStatus.CONFLICT.value() || status == HttpStatus.NOT_FOUND.value()) {
-                // 409 (not BOOKED / different carer / different token) or 404 confirms our token is not active
-                logger.info("Tokenized cleanup pullout confirmed booking assignment is not active for bookingId={} (HTTP {})",
+                // 409 (not BOOKED / different carer / different token / version conflict) or 404 indicates
+                // no assignment under this token is currently active; late commits from a still-in-flight
+                // timed-out /book request remain covered by durable saga reconciliation (#9 / RM-11).
+                logger.info("Tokenized cleanup pullout found no active assignment under token for bookingId={} (HTTP {})",
                         bookingId, status);
                 return;
             }
