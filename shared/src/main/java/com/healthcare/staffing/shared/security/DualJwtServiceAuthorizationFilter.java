@@ -12,10 +12,12 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.function.Predicate;
+import java.util.Objects;
 
 /**
  * Enforces ADR-0001 Dual-JWT service-to-service authorization on internal coordination
@@ -23,9 +25,10 @@ import java.util.function.Predicate;
  * <ul>
  *   <li>Unauthenticated requests pass through to Spring Security's 401 entry point.</li>
  *   <li>System/background M2M callers whose primary Bearer token carries
- *       {@code internal:reconcile} are permitted directly.</li>
+ *       {@code internal:reconcile} and zero user {@code roles} are permitted directly.</li>
  *   <li>User-initiated calls must ALSO present a valid {@code X-Service-Authorization: Bearer <m2m-jwt>}
- *       carrying {@code internal:orchestrate}; direct end-user bypass returns 403 Forbidden.</li>
+ *       carrying {@code internal:orchestrate} and zero user {@code roles}; direct end-user bypass
+ *       returns 403 Forbidden.</li>
  * </ul>
  */
 public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
@@ -33,18 +36,18 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(DualJwtServiceAuthorizationFilter.class);
 
     private final JwtDecoder jwtDecoder;
-    private final Predicate<HttpServletRequest> protectedRequestMatcher;
+    private final RequestMatcher protectedRequestMatcher;
 
     public DualJwtServiceAuthorizationFilter(
             JwtDecoder jwtDecoder,
-            Predicate<HttpServletRequest> protectedRequestMatcher) {
-        this.jwtDecoder = jwtDecoder;
-        this.protectedRequestMatcher = protectedRequestMatcher;
+            RequestMatcher protectedRequestMatcher) {
+        this.jwtDecoder = Objects.requireNonNull(jwtDecoder, "jwtDecoder must not be null");
+        this.protectedRequestMatcher = Objects.requireNonNull(protectedRequestMatcher, "protectedRequestMatcher must not be null");
     }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !protectedRequestMatcher.test(request);
+        return !protectedRequestMatcher.matches(request);
     }
 
     @Override
@@ -61,10 +64,18 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Background/system M2M callers (e.g., durable saga reconciliation #9) carry internal:reconcile directly
-        boolean isSystemReconciler = authentication.getAuthorities().stream()
+        // Background/system M2M callers (e.g., durable saga reconciliation #9) carry internal:reconcile
+        // directly, and must never also carry user roles.
+        boolean hasReconcileScope = authentication.getAuthorities().stream()
                 .anyMatch(a -> SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE.equals(a.getAuthority()));
-        if (isSystemReconciler) {
+        if (hasReconcileScope) {
+            if (hasAnyUserRole(authentication)) {
+                log.warn("Rejected call to internal coordination endpoint {} {} (user token carries internal:reconcile scope)",
+                        request.getMethod(), request.getRequestURI());
+                SanitasSecurityProblemHandlers.writeForbidden(
+                        request, response, "Invalid service authorization token");
+                return;
+            }
             filterChain.doFilter(request, response);
             return;
         }
@@ -112,5 +123,17 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private static boolean hasAnyUserRole(Authentication authentication) {
+        boolean hasRoleAuthority = authentication.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority() != null && a.getAuthority().startsWith("ROLE_"));
+        if (hasRoleAuthority) {
+            return true;
+        }
+        if (authentication instanceof JwtAuthenticationToken jwtAuth && jwtAuth.getToken() != null) {
+            return !SanitasJwtClaims.extractRoles(jwtAuth.getToken()).isEmpty();
+        }
+        return false;
     }
 }

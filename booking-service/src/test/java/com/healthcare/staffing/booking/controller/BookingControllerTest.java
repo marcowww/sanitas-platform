@@ -894,4 +894,51 @@ class BookingControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()));
     }
+
+    @Test
+    void percentEncodedInternalPathsAndHybridReconcilerTokensAreRejectedWithForbidden() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String bookPayload = "{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}";
+        String pulloutPayload = "{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Shift change\",\"pulloutBy\":\"admin\"}";
+
+        // Percent-encoded /b%6Fok and /pull%6Fut must NOT bypass Dual-JWT filter
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/b%6Fok"))
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/pull%6Fut"))
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // User JWT carrying both roles and internal:reconcile must NOT bypass Dual-JWT
+        Jwt hybridToken = Jwt.withTokenValue("hybrid-reconcile-user")
+                .header("alg", "RS256")
+                .subject("misconfigured-user")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .build();
+        when(jwtDecoder.decode("hybrid-reconcile-user")).thenReturn(hybridToken);
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer hybrid-reconcile-user")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        verifyNoInteractions(bookingService);
+    }
 }

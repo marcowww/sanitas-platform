@@ -38,7 +38,7 @@ public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
         } catch (RuntimeException e) {
             logger.error("Failed to acquire orchestrator service access token (exception type: {})",
                     e.getClass().getSimpleName());
-            throw new IllegalStateException("Failed to acquire orchestrator service access token", e);
+            throw new ServiceTokenAcquisitionException("Service authentication provider is currently unavailable", e);
         }
 
         if (authorizedClient == null
@@ -46,7 +46,7 @@ public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
                 || authorizedClient.getAccessToken().getTokenValue() == null
                 || authorizedClient.getAccessToken().getTokenValue().isBlank()) {
             logger.error("Failed to acquire orchestrator service access token (empty token response)");
-            throw new IllegalStateException("Failed to acquire orchestrator service access token");
+            throw new ServiceTokenAcquisitionException("Service authentication provider is currently unavailable", null);
         }
 
         return authorizedClient.getAccessToken().getTokenValue();

@@ -3,8 +3,11 @@ package com.healthcare.staffing.orchestration.client;
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BlockAvailabilityRequest;
 import com.healthcare.staffing.orchestration.dto.UnblockAvailabilityRequest;
+import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
+import com.healthcare.staffing.orchestration.security.ServiceTokenProvider;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -29,10 +32,15 @@ public class CarerServiceClient {
     
     private final WebClient webClient;
     private final ServiceProperties serviceProperties;
+    private final ServiceTokenProvider serviceTokenProvider;
     
     @Autowired
-    public CarerServiceClient(WebClient.Builder webClientBuilder, ServiceProperties serviceProperties) {
+    public CarerServiceClient(
+            WebClient.Builder webClientBuilder,
+            ServiceProperties serviceProperties,
+            ServiceTokenProvider serviceTokenProvider) {
         this.serviceProperties = serviceProperties;
+        this.serviceTokenProvider = serviceTokenProvider;
         this.webClient = webClientBuilder
             .baseUrl(serviceProperties.getCarerService().getBaseUrl())
             .build();
@@ -57,12 +65,14 @@ public class CarerServiceClient {
         logger.info("Calling carer service to block availability for bookingId={}", bookingId);
 
         BlockAvailabilityRequest request = new BlockAvailabilityRequest(bookingId, startTime, endTime, blockedBy);
+        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.put()
                 .uri("/api/carers/{carerId}/availability/block", carerId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(headers -> {
+                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
                     if (idempotencyKey != null) {
                         headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
                     }
@@ -84,6 +94,8 @@ public class CarerServiceClient {
                 throw new RetryableCarerServiceException(detail, statusCode, e);
             }
             throw new CarerClientException(detail, statusCode, e);
+        } catch (ServiceTokenAcquisitionException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Error calling carer service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());
@@ -110,12 +122,14 @@ public class CarerServiceClient {
         logger.info("Calling carer service to unblock availability for bookingId={}", bookingId);
 
         UnblockAvailabilityRequest request = new UnblockAvailabilityRequest(bookingId, unblockedBy);
+        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.put()
                 .uri("/api/carers/{carerId}/availability/unblock", carerId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(headers -> {
+                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
                     if (idempotencyKey != null) {
                         headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
                     }
@@ -137,6 +151,8 @@ public class CarerServiceClient {
                 throw new RetryableCarerServiceException(detail, statusCode, e);
             }
             throw new CarerClientException(detail, statusCode, e);
+        } catch (ServiceTokenAcquisitionException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Error calling carer service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());

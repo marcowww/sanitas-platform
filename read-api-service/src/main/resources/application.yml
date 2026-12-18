@@ -11,7 +11,7 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: ${OIDC_ISSUER_URI:http://127.0.0.1:8009}
-          jwk-set-uri: ${OIDC_JWK_SET_URI:http://127.0.0.1:8009/oauth2/jwks}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/jwks}
 
   data:
     redis:

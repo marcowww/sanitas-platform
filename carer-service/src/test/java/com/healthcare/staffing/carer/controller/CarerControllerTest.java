@@ -789,4 +789,63 @@ class CarerControllerTest {
 
         verify(carerService).unblockAvailability(carerId, reconcileBookingId, "reconciler", null);
     }
+
+    @Test
+    void percentEncodedAvailabilityPathsAndHybridReconcilerTokensAreRejectedWithForbidden() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        String blockPayload = """
+                {
+                  "bookingId": "%s",
+                  "startTime": "2027-04-03T08:00:00",
+                  "endTime": "2027-04-03T16:00:00",
+                  "blockedBy": "admin"
+                }
+                """.formatted(bookingId);
+        String unblockPayload = """
+                {
+                  "bookingId": "%s",
+                  "unblockedBy": "admin"
+                }
+                """.formatted(bookingId);
+
+        // Percent-encoded /availability/bl%6Fck and /availability/unbl%6Fck must NOT bypass Dual-JWT filter
+        mockMvc.perform(put(java.net.URI.create("/api/carers/" + carerId + "/availability/bl%6Fck"))
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(blockPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(put(java.net.URI.create("/api/carers/" + carerId + "/availability/unbl%6Fck"))
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unblockPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // User JWT carrying both roles and internal:reconcile must NOT bypass Dual-JWT
+        Jwt hybridToken = Jwt.withTokenValue("hybrid-reconcile-carer")
+                .header("alg", "RS256")
+                .subject("misconfigured-user")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .build();
+        when(jwtDecoder.decode("hybrid-reconcile-carer")).thenReturn(hybridToken);
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .header("Authorization", "Bearer hybrid-reconcile-carer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(blockPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        verifyNoInteractions(carerService);
+    }
 }

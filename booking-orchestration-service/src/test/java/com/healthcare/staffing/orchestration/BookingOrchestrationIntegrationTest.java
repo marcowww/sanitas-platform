@@ -1713,6 +1713,108 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
     }
 
+    @Test
+    void m2mTokenAcquisitionFailure_Returns503WithoutUnknownOutcomeOrRetriesOrCircuitBreakerFailures() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        // Simulate identity provider outage before any downstream request is sent
+        // Use HTTP 500 so Apache HttpClient does not perform its own built-in 1s 503 retry,
+        // proving Resilience4j performs zero retries (exact count 1 per request).
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                .willReturn(serverError().withBody("IdP unavailable")));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .header(IdempotencyKeys.HEADER_NAME, "idp-outage-assign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE))
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.outcome").doesNotExist());
+
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .header(IdempotencyKeys.HEADER_NAME, "idp-outage-remove")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "pulloutReason": "Shift cancelled",
+                                  "pulloutBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE))
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.outcome").doesNotExist());
+
+        // Zero retries per call (1 token attempt per orchestration call), zero downstream calls, zero CB failures
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/oauth2/token")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
+        wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
+        wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/unblock")));
+
+        CircuitBreaker bookingCb = circuitBreakerRegistry.circuitBreaker("booking-service");
+        CircuitBreaker carerCb = circuitBreakerRegistry.circuitBreaker("carer-service");
+        org.junit.jupiter.api.Assertions.assertEquals(0, bookingCb.getMetrics().getNumberOfFailedCalls());
+        org.junit.jupiter.api.Assertions.assertEquals(0, carerCb.getMetrics().getNumberOfFailedCalls());
+    }
+
+    @Test
+    void assignCarer_CompensationReceives401OnExpiredUserJwt_SurfacesUnknownOutcome() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String clientKey = "expired-user-jwt-compensation";
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(noContent()));
+        stubBookingLookup(bookingId, carerId, "2027-05-03T08:00:00", "2027-05-03T16:00:00");
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
+                .willReturn(aResponse()
+                        .withStatus(409)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Overlapping availability block\"}")));
+        // Simulate caller's forwarded user JWT expiring before compensating pullout runs (tracked in #9 / #26)
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .willReturn(aResponse()
+                        .withStatus(401)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"type\":\"urn:sanitas:error:unauthorized\",\"status\":401,\"detail\":\"Authentication is required to access this resource\"}")));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .header(IdempotencyKeys.HEADER_NAME, clientKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "bookedBy": "synthetic-admin"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_ROLLBACK_FAILED))
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.outcome").value("UNKNOWN"));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":rollback-pullout"))
+                .withHeader(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, equalTo(clientKey + ":book")));
+    }
+
     @TestConfiguration
     static class TestSecurityConfig {
 

@@ -171,7 +171,7 @@ Sanitas is actively progressing through **Phase 1 (pilot readiness and safety ga
 ### 7. **dev-auth-server** (`local` Profile Only — Synthetic Dev IdP)
 - **Port:** 127.0.0.1:8009
 - **Purpose:** Lightweight Spring Security 7 OAuth2 Authorization Server issuing ephemeral RS256 JWKS, `client_credentials` M2M tokens (`POST /oauth2/token`), and synthetic user JWTs (`POST /dev/tokens`) for local Phase 1 development without Docker IdP overhead
-- **Safety guard:** Refuses startup (`IllegalStateException`) unless the `local` profile is active, no non-local/non-test profile is active, and `server.address` is strictly loopback (`127.0.0.1`, `localhost`, or `::1`). Never used in pilot or production (replaced via `OIDC_ISSUER_URI` by Keycloak or an external OIDC provider).
+- **Safety guard:** Refuses startup (`IllegalStateException`) unless the `local` profile is active, no non-local/non-test profile is active, and `server.address` is strictly loopback (`127.0.0.1`, `localhost`, or `::1`). Never used in pilot or production (replaced by Keycloak or an external OIDC provider via `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI`; see [API_SUMMARY.md](API_SUMMARY.md)).
 
 ## 🔧 Technology Stack
 

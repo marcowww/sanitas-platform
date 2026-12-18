@@ -4,7 +4,6 @@ import com.healthcare.staffing.shared.security.DualJwtServiceAuthorizationFilter
 import com.healthcare.staffing.shared.security.SanitasJwtAuthenticationConverter;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasSecurityProblemHandlers;
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,16 +15,14 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
-
-import java.util.regex.Pattern;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
 @EnableWebSecurity
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class BookingSecurityConfig {
-
-    private static final Pattern INTERNAL_COORDINATION_PATH =
-            Pattern.compile("^/api/bookings/[^/]+/(book|pullout)$");
 
     private static final String AUTHORITY_ORG_ADMIN = "ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN;
     private static final String AUTHORITY_FACILITY_MANAGER = "ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER;
@@ -34,6 +31,10 @@ public class BookingSecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtDecoder jwtDecoder) throws Exception {
         SanitasSecurityProblemHandlers problemHandlers = new SanitasSecurityProblemHandlers();
+        PathPatternRequestMatcher.Builder mvc = PathPatternRequestMatcher.withDefaults();
+        RequestMatcher internalCoordinationMatcher = new OrRequestMatcher(
+                mvc.matcher(HttpMethod.POST, "/api/bookings/*/book"),
+                mvc.matcher(HttpMethod.POST, "/api/bookings/*/pullout"));
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -46,8 +47,7 @@ public class BookingSecurityConfig {
                         .authenticationEntryPoint(problemHandlers)
                         .accessDeniedHandler(problemHandlers))
                 .addFilterAfter(
-                        new DualJwtServiceAuthorizationFilter(
-                                jwtDecoder, BookingSecurityConfig::isInternalCoordinationRequest),
+                        new DualJwtServiceAuthorizationFilter(jwtDecoder, internalCoordinationMatcher),
                         BearerTokenAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
@@ -58,7 +58,7 @@ public class BookingSecurityConfig {
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
                         .requestMatchers(HttpMethod.POST, "/api/bookings/*/cancel", "/api/bookings/*/complete")
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
-                        .requestMatchers(HttpMethod.POST, "/api/bookings/*/book", "/api/bookings/*/pullout")
+                        .requestMatchers(internalCoordinationMatcher)
                                 .hasAnyAuthority(
                                         AUTHORITY_ORG_ADMIN,
                                         AUTHORITY_FACILITY_MANAGER,
@@ -74,20 +74,5 @@ public class BookingSecurityConfig {
                         .anyRequest().authenticated());
 
         return http.build();
-    }
-
-    static boolean isInternalCoordinationRequest(HttpServletRequest request) {
-        if (!"POST".equalsIgnoreCase(request.getMethod())) {
-            return false;
-        }
-        String path = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        if (path != null && contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            path = path.substring(contextPath.length());
-        }
-        if (path == null || path.isEmpty()) {
-            path = request.getServletPath();
-        }
-        return path != null && INTERNAL_COORDINATION_PATH.matcher(path).matches();
     }
 }

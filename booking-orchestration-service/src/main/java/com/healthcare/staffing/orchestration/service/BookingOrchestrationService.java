@@ -3,6 +3,7 @@ package com.healthcare.staffing.orchestration.service;
 import com.healthcare.staffing.orchestration.client.BookingServiceClient;
 import com.healthcare.staffing.orchestration.client.CarerServiceClient;
 import com.healthcare.staffing.orchestration.dto.BookingSummary;
+import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.slf4j.Logger;
@@ -100,6 +101,12 @@ public class BookingOrchestrationService {
             logger.error("Carer availability update failed for bookingId={}; initiating booking rollback", bookingId);
             rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
             throw new OrchestrationException("Carer not available: " + e.getMessage(), e.getStatusCode(), e);
+        } catch (ServiceTokenAcquisitionException e) {
+            // Token acquisition failed AFTER Phase 1 committed BOOKED; Phase 1b/2 was never sent,
+            // so attempt booking rollback (which will surface 500 outcome=UNKNOWN if auth remains unavailable).
+            logger.error("Service token acquisition failed after Phase 1 booked bookingId={}; initiating booking rollback", bookingId);
+            rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
+            throw e;
         }
     }
 
@@ -248,6 +255,12 @@ public class BookingOrchestrationService {
             logger.error("Carer availability unblock failed for bookingId={}; initiating booking rollback", bookingId);
             rollbackCarerRemoval(bookingId, carerId, pulloutBy, rollbackBookKey);
             throw new OrchestrationException("Failed to unblock carer availability: " + e.getMessage(), e.getStatusCode(), e);
+        } catch (ServiceTokenAcquisitionException e) {
+            // Token acquisition failed AFTER Phase 1 pullout committed; Phase 2 unblock was never sent,
+            // so attempt booking rollback (which will surface 500 outcome=UNKNOWN if auth remains unavailable).
+            logger.error("Service token acquisition failed after Phase 1 pullout for bookingId={}; initiating booking rollback", bookingId);
+            rollbackCarerRemoval(bookingId, carerId, pulloutBy, rollbackBookKey);
+            throw e;
         }
     }
 

@@ -16,7 +16,7 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: ${OIDC_ISSUER_URI:http://127.0.0.1:8009}
-          jwk-set-uri: ${OIDC_JWK_SET_URI:http://127.0.0.1:8009/oauth2/jwks}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/jwks}
       client:
         registration:
           orchestrator-m2m:
@@ -27,7 +27,7 @@ spring:
             scope: internal:orchestrate
         provider:
           sanitas-oidc:
-            token-uri: ${OIDC_TOKEN_URI:http://127.0.0.1:8009/oauth2/token}
+            token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/token}
 
 # Service endpoints
 services:
@@ -55,6 +55,7 @@ resilience4j:
           - com.healthcare.staffing.orchestration.client.BookingServiceClient$RetryableBookingServiceException
         ignoreExceptions:
           - com.healthcare.staffing.orchestration.client.BookingServiceClient$BookingClientException
+          - com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException
       carer-service:
         registerHealthIndicator: true
         slidingWindowSize: 10
@@ -68,6 +69,7 @@ resilience4j:
           - com.healthcare.staffing.orchestration.client.CarerServiceClient$RetryableCarerServiceException
         ignoreExceptions:
           - com.healthcare.staffing.orchestration.client.CarerServiceClient$CarerClientException
+          - com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException
 
   retry:
     instances:
@@ -78,6 +80,7 @@ resilience4j:
           - com.healthcare.staffing.orchestration.client.BookingServiceClient$RetryableBookingServiceException
         ignoreExceptions:
           - com.healthcare.staffing.orchestration.client.BookingServiceClient$BookingClientException
+          - com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException
       carer-service:
         maxAttempts: 3
         waitDuration: 200ms
@@ -85,6 +88,7 @@ resilience4j:
           - com.healthcare.staffing.orchestration.client.CarerServiceClient$RetryableCarerServiceException
         ignoreExceptions:
           - com.healthcare.staffing.orchestration.client.CarerServiceClient$CarerClientException
+          - com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException
 
 # Management and monitoring
 management:

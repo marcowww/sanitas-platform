@@ -141,6 +141,25 @@ class SanitasSecurityTest {
         FilterChain chain6 = mock(FilterChain.class);
         filter.doFilter(recReq, recRes, chain6);
         verify(chain6).doFilter(recReq, recRes);
+
+        // 7. Hybrid user token carrying BOTH roles and internal:reconcile -> 403 Forbidden
+        Jwt hybridJwt = Jwt.withTokenValue("hybrid-tok").header("alg", "RS256")
+                .subject("misconfigured-user")
+                .claim("roles", List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(hybridJwt,
+                        List.of(
+                                new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN),
+                                new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)),
+                        "misconfigured-user"));
+        var hybridReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        var hybridRes = new MockHttpServletResponse();
+        FilterChain chain7 = mock(FilterChain.class);
+        filter.doFilter(hybridReq, hybridRes, chain7);
+        assertEquals(403, hybridRes.getStatus());
+        verifyNoInteractions(chain7);
     }
 
     @Test
