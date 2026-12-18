@@ -41,8 +41,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(3, result.migrationsExecuted);
-        assertEquals("3", result.targetSchemaVersion);
+        assertEquals(4, result.migrationsExecuted);
+        assertEquals("4", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID facilityId = UUID.randomUUID();
@@ -62,13 +62,33 @@ class BookingFlywayMigrationTest {
                 assertEquals(1, ps.executeUpdate());
             }
 
-            try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM bookings WHERE id = ?")) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT version, assignment_token FROM bookings WHERE id = ?")) {
                 ps.setObject(1, bookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
                     assertEquals(0L, rs.getLong("version"));
+                    assertNull(rs.getString("assignment_token"));
                 }
             }
+
+            // V4 idempotency table exists and enforces primary key uniqueness
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO booking_idempotency_records (idempotency_key, operation, booking_id, carer_id, request_fingerprint, created_at) " +
+                    "VALUES ('idem-key-1', 'BOOK', ?, NULL, 'BOOK:fp', ?)")) {
+                ps.setObject(1, bookingId);
+                ps.setTimestamp(2, start);
+                assertEquals(1, ps.executeUpdate());
+            }
+
+            assertThrows(SQLException.class, () -> {
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO booking_idempotency_records (idempotency_key, operation, booking_id, carer_id, request_fingerprint, created_at) " +
+                        "VALUES ('idem-key-1', 'BOOK', ?, NULL, 'BOOK:fp', ?)")) {
+                    ps.setObject(1, bookingId);
+                    ps.setTimestamp(2, start);
+                    ps.executeUpdate();
+                }
+            });
 
             // Negative check 1: end_time <= start_time fails chk_bookings_time_range
             assertThrows(SQLException.class, () -> {
@@ -213,13 +233,13 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(2, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V3 executed");
-        assertEquals("3", migrateResult.targetSchemaVersion);
+        assertEquals(3, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V4 executed");
+        assertEquals("4", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT hourly_rate, location, status, version FROM bookings WHERE id = ?")) {
+                    "SELECT hourly_rate, location, status, version, assignment_token FROM bookings WHERE id = ?")) {
                 ps.setObject(1, openBookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
@@ -227,7 +247,17 @@ class BookingFlywayMigrationTest {
                     assertEquals("Manchester", rs.getString("location"));
                     assertEquals("OPEN", rs.getString("status"));
                     assertEquals(0L, rs.getLong("version"));
+                    assertNull(rs.getString("assignment_token"));
                 }
+            }
+
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO booking_idempotency_records (idempotency_key, operation, booking_id, carer_id, request_fingerprint, created_at) " +
+                    "VALUES ('legacy-idem-1', 'BOOK', ?, ?, 'BOOK:legacy', ?)")) {
+                ps.setObject(1, bookedBookingId);
+                ps.setObject(2, assignedCarerId);
+                ps.setTimestamp(3, start);
+                assertEquals(1, ps.executeUpdate());
             }
 
             List<String> quals = new ArrayList<>();

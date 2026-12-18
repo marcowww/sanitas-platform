@@ -5,6 +5,7 @@ import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
@@ -67,16 +68,30 @@ public class BookingController {
     }
 
     @PostMapping("/{bookingId}/book")
-    public ResponseEntity<Void> bookCarer(@PathVariable UUID bookingId,
-                                        @Valid @RequestBody BookCarerRequest request) {
-        bookingService.bookCarer(bookingId, request.getCarerId(), request.getBookedBy());
+    public ResponseEntity<Void> bookCarer(
+            @PathVariable UUID bookingId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody BookCarerRequest request) {
+        String normalizedIdempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
+        bookingService.bookCarer(bookingId, request.getCarerId(), request.getBookedBy(), normalizedIdempotencyKey);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{bookingId}/pullout")
-    public ResponseEntity<Void> pulloutCarer(@PathVariable UUID bookingId,
-                                           @Valid @RequestBody PulloutCarerRequest request) {
-        bookingService.pulloutCarer(bookingId, request.getCarerId(), request.getPulloutReason(), request.getPulloutBy());
+    public ResponseEntity<Void> pulloutCarer(
+            @PathVariable UUID bookingId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @RequestHeader(value = IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, required = false) String expectedAssignmentToken,
+            @Valid @RequestBody PulloutCarerRequest request) {
+        String normalizedIdempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
+        String normalizedAssignmentToken = IdempotencyKeys.normalizeOptionalAssignmentToken(expectedAssignmentToken);
+        bookingService.pulloutCarer(
+                bookingId,
+                request.getCarerId(),
+                request.getPulloutReason(),
+                request.getPulloutBy(),
+                normalizedIdempotencyKey,
+                normalizedAssignmentToken);
         return ResponseEntity.noContent().build();
     }
 

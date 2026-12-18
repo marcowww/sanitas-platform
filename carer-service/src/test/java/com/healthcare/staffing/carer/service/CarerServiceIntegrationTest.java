@@ -4,6 +4,7 @@ import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.dto.CarerResponse;
 import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
+import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
@@ -49,13 +50,17 @@ class CarerServiceIntegrationTest {
     private CarerAvailabilityBlockRepository availabilityBlockRepository;
 
     @Autowired
+    private CarerIdempotencyRecordRepository idempotencyRecordRepository;
+
+    @Autowired
     private TestEntityManager entityManager;
 
     @Test
     void createsCarerBlocksAvailabilityAndRejectsOverlap() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
         Carer carer = carerService.createCarer(
                 "Synthetic", "Carer", "synthetic.carer@example.test", "+440000000000",
@@ -106,7 +111,8 @@ class CarerServiceIntegrationTest {
     void enforcesCarerStatusOnAvailabilityBlockingWhileAllowingUnblock() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
         Carer carer = carerService.createCarer(
                 "Status", "Carer", "status.carer@example.test", "+440000000009",
@@ -154,7 +160,8 @@ class CarerServiceIntegrationTest {
     void enforcesHalfOpenAvailabilityBoundaryMatrix() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
         Carer carer = carerService.createCarer(
                 "Boundary", "Carer", "boundary.carer@example.test", "+440000000010",
@@ -215,7 +222,8 @@ class CarerServiceIntegrationTest {
     void initializesAndIncrementsCarerVersionOnUpdates() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        CarerService carerService = new CarerService(carerRepository, availabilityBlockRepository, kafkaTemplate);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
         Carer created = carerService.createCarer(
                 "Version", "Carer", "version.carer@example.test", "+440000000011",
@@ -242,5 +250,95 @@ class CarerServiceIntegrationTest {
 
         Carer reloaded = carerRepository.findById(created.getId()).orElseThrow();
         assertEquals(2L, reloaded.getVersion());
+    }
+
+    @Test
+    void blockAvailabilityReplaysIdempotentlyAndRejectsConflictingReuse() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+
+        Carer carer = carerService.createCarer(
+                "Idempotent", "Blocker", "idem.blocker@example.test", "+440000000012",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+
+        UUID bookingId = UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.of(2027, 9, 1, 8, 0);
+        LocalDateTime end = LocalDateTime.of(2027, 9, 1, 16, 0);
+        String key = "idem-block-key-1";
+
+        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
+        entityManager.flush();
+        entityManager.clear();
+
+        // Exact replay succeeds without creating a duplicate block or throwing overlap conflict
+        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+
+        // Exact replay still succeeds even if carer status changed afterward
+        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
+        entityManager.flush();
+        entityManager.clear();
+        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+
+        // Reusing the same key with a different bookingId throws DomainConflictException
+        DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(), start, end, UUID.randomUUID(), "orchestrator", key));
+        assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
+
+        // Reusing the same key with a different time window throws DomainConflictException
+        DomainConflictException differentWindow = assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), bookingId, "orchestrator", key));
+        assertTrue(differentWindow.getMessage().contains("Idempotency-Key"));
+
+        // Reusing a BLOCK key for an UNBLOCK operation throws DomainConflictException
+        DomainConflictException wrongOperation = assertThrows(DomainConflictException.class, () ->
+                carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", key));
+        assertTrue(wrongOperation.getMessage().contains("Idempotency-Key"));
+
+        // Invalid key is rejected with DomainValidationException
+        assertThrows(DomainValidationException.class, () ->
+                carerService.blockAvailability(carer.getId(), start.plusDays(1), end.plusDays(1),
+                        UUID.randomUUID(), "orchestrator", "invalid key with spaces"));
+    }
+
+    @Test
+    void unblockAvailabilityReplaysIdempotentlyAndRejectsConflictingReuse() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+
+        Carer carer = carerService.createCarer(
+                "Idempotent", "Unblocker", "idem.unblocker@example.test", "+440000000013",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+
+        UUID bookingId = UUID.randomUUID();
+        LocalDateTime start = LocalDateTime.of(2027, 9, 2, 8, 0);
+        LocalDateTime end = LocalDateTime.of(2027, 9, 2, 16, 0);
+        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", "idem-block-for-unblock");
+        entityManager.flush();
+        entityManager.clear();
+
+        String unblockKey = "idem-unblock-key-1";
+        carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", unblockKey);
+        entityManager.flush();
+        entityManager.clear();
+        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+
+        // Exact replay of unblock succeeds without throwing ResourceNotFoundException
+        carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", unblockKey);
+        entityManager.flush();
+        entityManager.clear();
+        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+
+        // Reusing the unblock key for a different booking throws DomainConflictException
+        DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
+                carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "orchestrator", unblockKey));
+        assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
     }
 }

@@ -2,13 +2,16 @@ package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.controller.BookingController;
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
+import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingCancelled;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
@@ -51,13 +54,16 @@ class BookingServiceTest {
     private BookingRepository bookingRepository;
 
     @Mock
+    private BookingIdempotencyRecordRepository idempotencyRecordRepository;
+
+    @Mock
     private KafkaTemplate<String, Object> kafkaTemplate;
 
     private BookingService bookingService;
 
     @BeforeEach
     void setUp() {
-        bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
     }
 
     @Test
@@ -127,6 +133,7 @@ class BookingServiceTest {
         bookedBooking.setId(bookedId);
         bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
         bookedBooking.setAssignedCarerId(assignedCarerId);
+        bookedBooking.setAssignmentToken("tok-cancel-1");
         when(bookingRepository.findById(bookedId)).thenReturn(Optional.of(bookedBooking));
         when(bookingRepository.saveAndFlush(bookedBooking)).thenReturn(bookedBooking);
 
@@ -134,6 +141,7 @@ class BookingServiceTest {
 
         assertEquals(Booking.BookingStatus.CANCELLED, bookedBooking.getStatus());
         assertNull(bookedBooking.getAssignedCarerId());
+        assertNull(bookedBooking.getAssignmentToken());
         verify(bookingRepository).saveAndFlush(bookedBooking);
         ArgumentCaptor<Object> bookedCancelCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), bookedCancelCaptor.capture());
@@ -428,5 +436,125 @@ class BookingServiceTest {
     void updateBookingRejectsNullUpdates() {
         assertThrows(DomainValidationException.class,
                 () -> bookingService.updateBooking(UUID.randomUUID(), null, "test"));
+    }
+
+    @Test
+    void bookCarerWithIdempotencyKeyStoresTokenAndReplaysWithoutDuplicateEvent() {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.OPEN);
+        String key = "orch-1:book";
+        String fingerprint = "BOOK:" + booking.getId() + ":" + carerId;
+
+        when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.empty());
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
+
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", key);
+
+        assertEquals(Booking.BookingStatus.BOOKED, booking.getStatus());
+        assertEquals(carerId, booking.getAssignedCarerId());
+        assertEquals(key, booking.getAssignmentToken());
+        ArgumentCaptor<BookingIdempotencyRecord> recordCaptor = ArgumentCaptor.forClass(BookingIdempotencyRecord.class);
+        verify(idempotencyRecordRepository).saveAndFlush(recordCaptor.capture());
+        assertEquals(key, recordCaptor.getValue().getIdempotencyKey());
+        assertEquals("BOOK", recordCaptor.getValue().getOperation());
+        assertEquals(booking.getId(), recordCaptor.getValue().getBookingId());
+        assertEquals(carerId, recordCaptor.getValue().getCarerId());
+        assertEquals(fingerprint, recordCaptor.getValue().getRequestFingerprint());
+        verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+
+        // Replay with same Idempotency-Key returns cleanly with no DB write or second Kafka event
+        when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.of(recordCaptor.getValue()));
+        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", key);
+
+        verify(bookingRepository, times(1)).saveAndFlush(booking);
+        verify(idempotencyRecordRepository, times(1)).saveAndFlush(any(BookingIdempotencyRecord.class));
+        verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+    }
+
+    @Test
+    void bookCarerRejectsIdempotencyKeyReuseWithDifferentParameters() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String key = "orch-2:book";
+        BookingIdempotencyRecord existing = new BookingIdempotencyRecord(
+                key, "BOOK", bookingId, carerId, "BOOK:" + bookingId + ":" + carerId);
+        when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.of(existing));
+
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(bookingId, UUID.randomUUID(), "orchestrator", key));
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.bookCarer(UUID.randomUUID(), carerId, "orchestrator", key));
+        verifyNoInteractions(bookingRepository, kafkaTemplate);
+    }
+
+    @Test
+    void pulloutCarerWithIdempotencyKeyReplaysWithoutDuplicateEventAndRejectsParameterMismatch() {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(carerId);
+        booking.setAssignmentToken("orch-3:book");
+        String pulloutKey = "orch-3:pullout";
+
+        when(idempotencyRecordRepository.findById(pulloutKey)).thenReturn(Optional.empty());
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
+
+        bookingService.pulloutCarer(
+                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "orch-3:book");
+
+        assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
+        assertNull(booking.getAssignedCarerId());
+        assertNull(booking.getAssignmentToken());
+        ArgumentCaptor<BookingIdempotencyRecord> recordCaptor = ArgumentCaptor.forClass(BookingIdempotencyRecord.class);
+        verify(idempotencyRecordRepository).saveAndFlush(recordCaptor.capture());
+        verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+
+        // Replay returns cleanly with no second write or Kafka event
+        when(idempotencyRecordRepository.findById(pulloutKey)).thenReturn(Optional.of(recordCaptor.getValue()));
+        bookingService.pulloutCarer(
+                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "orch-3:book");
+        verify(bookingRepository, times(1)).saveAndFlush(booking);
+        verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+
+        // Same key with different expected token fails with conflict
+        assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
+                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "other-token"));
+    }
+
+    @Test
+    void pulloutCarerRejectsStaleAssignmentTokenEvenWhenSameCarerIsReassigned() {
+        UUID carerId = UUID.randomUUID();
+        Booking booking = new Booking();
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(carerId);
+        booking.setAssignmentToken("new-saga:book");
+
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+
+        assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
+                booking.getId(), carerId, "Stale compensation", "orchestrator", null, "old-saga:book"));
+
+        assertEquals(Booking.BookingStatus.BOOKED, booking.getStatus());
+        assertEquals(carerId, booking.getAssignedCarerId());
+        assertEquals("new-saga:book", booking.getAssignmentToken());
+        verify(bookingRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void bookAndPulloutRejectMalformedIdempotencyKeyOrAssignmentToken() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.bookCarer(bookingId, carerId, "admin", "bad key with spaces"));
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.pulloutCarer(bookingId, carerId, "reason", "admin", "bad key", null));
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.pulloutCarer(bookingId, carerId, "reason", "admin", null, "bad token!"));
+        verifyNoInteractions(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
     }
 }

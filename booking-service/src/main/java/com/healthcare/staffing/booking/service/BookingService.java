@@ -1,14 +1,17 @@
 package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
+import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -25,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -32,13 +36,19 @@ import java.util.UUID;
 public class BookingService {
     
     private final BookingRepository bookingRepository;
+    private final BookingIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
     
     private static final String BOOKING_EVENTS_TOPIC = "booking-events";
+    private static final String OPERATION_BOOK = "BOOK";
+    private static final String OPERATION_PULLOUT = "PULLOUT";
 
     @Autowired
-    public BookingService(BookingRepository bookingRepository, KafkaTemplate<String, Object> kafkaTemplate) {
+    public BookingService(BookingRepository bookingRepository,
+                          BookingIdempotencyRecordRepository idempotencyRecordRepository,
+                          KafkaTemplate<String, Object> kafkaTemplate) {
         this.bookingRepository = bookingRepository;
+        this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.kafkaTemplate = kafkaTemplate;
     }
 
@@ -165,6 +175,7 @@ public class BookingService {
 
         UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
+        booking.setAssignmentToken(null);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
         bookingRepository.saveAndFlush(booking);
         
@@ -175,6 +186,23 @@ public class BookingService {
     }
 
     public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
+        bookCarer(bookingId, carerId, bookedBy, null);
+    }
+
+    public void bookCarer(UUID bookingId, UUID carerId, String bookedBy, String rawIdempotencyKey) {
+        String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+        String fingerprint = OPERATION_BOOK + ":" + bookingId + ":" + carerId;
+        if (idempotencyKey != null) {
+            Optional<BookingIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
+            if (existing.isPresent()) {
+                if (existing.get().matches(OPERATION_BOOK, bookingId, carerId, fingerprint)) {
+                    return;
+                }
+                throw new DomainConflictException(
+                        "Idempotency-Key was already used with different request parameters");
+            }
+        }
+
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
         
@@ -184,7 +212,13 @@ public class BookingService {
         
         booking.setAssignedCarerId(carerId);
         booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignmentToken(idempotencyKey);
         bookingRepository.saveAndFlush(booking);
+
+        if (idempotencyKey != null) {
+            idempotencyRecordRepository.saveAndFlush(
+                    new BookingIdempotencyRecord(idempotencyKey, OPERATION_BOOK, bookingId, carerId, fingerprint));
+        }
         
         // Emit BookingBooked event
         BookingBooked event = new BookingBooked(bookingId, carerId, bookedBy);
@@ -192,6 +226,26 @@ public class BookingService {
     }
 
     public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
+        pulloutCarer(bookingId, carerId, pulloutReason, pulloutBy, null, null);
+    }
+
+    public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy,
+                             String rawIdempotencyKey, String rawExpectedAssignmentToken) {
+        String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+        String expectedToken = IdempotencyKeys.normalizeOptionalAssignmentToken(rawExpectedAssignmentToken);
+        String fingerprint = OPERATION_PULLOUT + ":" + bookingId + ":" + carerId + ":"
+                + (expectedToken != null ? expectedToken : "");
+        if (idempotencyKey != null) {
+            Optional<BookingIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
+            if (existing.isPresent()) {
+                if (existing.get().matches(OPERATION_PULLOUT, bookingId, carerId, fingerprint)) {
+                    return;
+                }
+                throw new DomainConflictException(
+                        "Idempotency-Key was already used with different request parameters");
+            }
+        }
+
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
 
@@ -203,10 +257,20 @@ public class BookingService {
         if (!carerId.equals(booking.getAssignedCarerId())) {
             throw new DomainConflictException("Carer is not assigned to this booking");
         }
+
+        if (expectedToken != null && !expectedToken.equals(booking.getAssignmentToken())) {
+            throw new DomainConflictException("Booking assignment token does not match current assignment");
+        }
         
         booking.setAssignedCarerId(null);
+        booking.setAssignmentToken(null);
         booking.setStatus(Booking.BookingStatus.OPEN);
         bookingRepository.saveAndFlush(booking);
+
+        if (idempotencyKey != null) {
+            idempotencyRecordRepository.saveAndFlush(
+                    new BookingIdempotencyRecord(idempotencyKey, OPERATION_PULLOUT, bookingId, carerId, fingerprint));
+        }
         
         // Emit BookingPullout event
         BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, pulloutBy);

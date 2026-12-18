@@ -61,6 +61,9 @@ class BookingConcurrencyTest {
     private BookingRepository bookingRepository;
 
     @Autowired
+    private BookingIdempotencyRecordRepository idempotencyRecordRepository;
+
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     private TransactionTemplate transactionTemplate;
@@ -72,7 +75,10 @@ class BookingConcurrencyTest {
 
     @AfterEach
     void tearDown() {
-        transactionTemplate.executeWithoutResult(status -> bookingRepository.deleteAll());
+        transactionTemplate.executeWithoutResult(status -> {
+            idempotencyRecordRepository.deleteAll();
+            bookingRepository.deleteAll();
+        });
     }
 
     @Test
@@ -83,7 +89,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -119,7 +125,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -168,7 +174,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,

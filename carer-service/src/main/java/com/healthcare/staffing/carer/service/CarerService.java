@@ -2,15 +2,18 @@ package com.healthcare.staffing.carer.service;
 
 import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.domain.CarerAvailabilityBlock;
+import com.healthcare.staffing.carer.domain.CarerIdempotencyRecord;
 import com.healthcare.staffing.carer.dto.CarerResponse;
 import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository;
+import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.*;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -34,16 +37,23 @@ public class CarerService {
     
     private final CarerRepository carerRepository;
     private final CarerAvailabilityBlockRepository availabilityBlockRepository;
+    private final CarerIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
     
     private static final String CARER_EVENTS_TOPIC = "carer-events";
+    private static final String OPERATION_BLOCK = "BLOCK";
+    private static final String OPERATION_UNBLOCK = "UNBLOCK";
+    private static final String IDEMPOTENCY_CONFLICT_MESSAGE =
+            "Idempotency-Key was already used with different request parameters";
 
     @Autowired
     public CarerService(CarerRepository carerRepository, 
                        CarerAvailabilityBlockRepository availabilityBlockRepository,
+                       CarerIdempotencyRecordRepository idempotencyRecordRepository,
                        KafkaTemplate<String, Object> kafkaTemplate) {
         this.carerRepository = carerRepository;
         this.availabilityBlockRepository = availabilityBlockRepository;
+        this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.kafkaTemplate = kafkaTemplate;
     }
 
@@ -187,13 +197,30 @@ public class CarerService {
     // Availability blocking methods for orchestration
     public void blockAvailability(UUID carerId, LocalDateTime startTime, LocalDateTime endTime, 
                                   UUID bookingId, String blockedBy) {
+        blockAvailability(carerId, startTime, endTime, bookingId, blockedBy, null);
+    }
+
+    public void blockAvailability(UUID carerId, LocalDateTime startTime, LocalDateTime endTime, 
+                                  UUID bookingId, String blockedBy, String rawIdempotencyKey) {
         if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
             throw new DomainValidationException("endTime must be after startTime");
         }
+        String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
 
-        // Verify carer exists and is active
+        // Lock carer row first to serialize concurrent retries with the same key and overlap checks
         Carer carer = carerRepository.findByIdForUpdate(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
+
+        String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime;
+        if (idempotencyKey != null) {
+            Optional<CarerIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
+            if (existing.isPresent()) {
+                if (existing.get().matches(OPERATION_BLOCK, carerId, bookingId, fingerprint)) {
+                    return;
+                }
+                throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);
+            }
+        }
 
         if (!carer.isActive()) {
             throw new DomainConflictException(
@@ -213,12 +240,34 @@ public class CarerService {
             carerId, bookingId, startTime, endTime, blockedBy);
         
         availabilityBlockRepository.saveAndFlush(block);
+
+        if (idempotencyKey != null) {
+            idempotencyRecordRepository.saveAndFlush(
+                    new CarerIdempotencyRecord(idempotencyKey, OPERATION_BLOCK, carerId, bookingId, fingerprint));
+        }
     }
 
     public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy) {
+        unblockAvailability(carerId, bookingId, unblockedBy, null);
+    }
+
+    public void unblockAvailability(UUID carerId, UUID bookingId, String unblockedBy, String rawIdempotencyKey) {
+        String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+
         // Verify carer exists (unblocking remains permitted for INACTIVE/SUSPENDED carers on pullout/cancellation)
         carerRepository.findByIdForUpdate(carerId)
             .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
+
+        String fingerprint = OPERATION_UNBLOCK + ":" + carerId + ":" + bookingId;
+        if (idempotencyKey != null) {
+            Optional<CarerIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
+            if (existing.isPresent()) {
+                if (existing.get().matches(OPERATION_UNBLOCK, carerId, bookingId, fingerprint)) {
+                    return;
+                }
+                throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);
+            }
+        }
 
         // Find and remove the block
         Optional<CarerAvailabilityBlock> blockOpt = availabilityBlockRepository
@@ -229,6 +278,12 @@ public class CarerService {
         }
 
         availabilityBlockRepository.delete(blockOpt.get());
+        availabilityBlockRepository.flush();
+
+        if (idempotencyKey != null) {
+            idempotencyRecordRepository.saveAndFlush(
+                    new CarerIdempotencyRecord(idempotencyKey, OPERATION_UNBLOCK, carerId, bookingId, fingerprint));
+        }
     }
 
     @Transactional(readOnly = true)
