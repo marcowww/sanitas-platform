@@ -1,0 +1,27 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8009}
+
+spring:
+  application:
+    name: dev-auth-server
+
+sanitas:
+  dev-auth:
+    issuer: ${DEV_AUTH_ISSUER:http://127.0.0.1:8009}
+    orchestrator-client-id: ${ORCHESTRATOR_OAUTH2_CLIENT_ID:booking-orchestration-service}
+    orchestrator-client-secret: ${ORCHESTRATOR_OAUTH2_CLIENT_SECRET:local-dev-orchestrator-secret}
+    reconciler-client-id: ${RECONCILER_OAUTH2_CLIENT_ID:sanitas-reconciler}
+    reconciler-client-secret: ${RECONCILER_OAUTH2_CLIENT_SECRET:local-dev-reconciler-secret}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    com.healthcare.staffing: INFO
+  pattern:
+    level: "%5p [corr=%X{correlationId:-}]"

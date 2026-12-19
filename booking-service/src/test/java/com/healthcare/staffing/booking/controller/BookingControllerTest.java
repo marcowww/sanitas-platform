@@ -1,5 +1,6 @@
 package com.healthcare.staffing.booking.controller;
 
+import com.healthcare.staffing.booking.config.BookingSecurityConfig;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
@@ -10,18 +11,28 @@ import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import jakarta.persistence.OptimisticLockException;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -38,6 +49,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -47,16 +59,75 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(BookingController.class)
+@Import({BookingApiExceptionHandler.class, BookingSecurityConfig.class})
 class BookingControllerTest {
+
+    private static final String VALID_M2M_TOKEN = "valid-m2m";
+    private static final String VALID_M2M_HEADER = SanitasJwtClaims.BEARER_PREFIX + VALID_M2M_TOKEN;
+
     @Autowired
     private MockMvc mockMvc;
 
     @MockitoBean
     private BookingService bookingService;
 
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
+
+    @BeforeEach
+    void setUp() {
+        when(jwtDecoder.decode(VALID_M2M_TOKEN))
+                .thenReturn(m2mJwt(VALID_M2M_TOKEN, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE));
+    }
+
+    private static RequestPostProcessor orgAdminJwt() {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN));
+    }
+
+    private static RequestPostProcessor facilityManagerJwt() {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER));
+    }
+
+    private static RequestPostProcessor carerJwt() {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_CARER));
+    }
+
+    private static RequestPostProcessor verifierJwt() {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_VERIFIER));
+    }
+
+    private static RequestPostProcessor reconcilerJwt() {
+        return jwt().authorities(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE));
+    }
+
+    private static Jwt m2mJwt(String tokenValue, String scope) {
+        return Jwt.withTokenValue(tokenValue)
+                .header("alg", "RS256")
+                .subject("booking-orchestration-service")
+                .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, "booking-orchestration-service")
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, scope)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build();
+    }
+
+    private static Jwt userJwt(String tokenValue, String role, String scope) {
+        Jwt.Builder builder = Jwt.withTokenValue(tokenValue)
+                .header("alg", "RS256")
+                .subject(UUID.randomUUID().toString())
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(role))
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300));
+        if (scope != null) {
+            builder.claim(SanitasJwtClaims.CLAIM_SCOPE, scope);
+        }
+        return builder.build();
+    }
+
     @Test
     void createBookingValidatesRequiredFieldsTimeRangeAndStrictRate() throws Exception {
         mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -76,6 +147,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.errors[*].message", hasItem("hourlyRate must be positive")));
 
         mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -106,6 +178,7 @@ class BookingControllerTest {
                 .thenReturn(created);
 
         mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -131,6 +204,7 @@ class BookingControllerTest {
         UUID bookingId = UUID.randomUUID();
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .header("X-Correlation-Id", "corr-web-123")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"hourlyRate\":27.501},\"modificationReason\":\"test\"}"))
@@ -151,6 +225,7 @@ class BookingControllerTest {
         UUID bookingId = UUID.randomUUID();
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"hourlyRate\":\"27.50\"},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
@@ -158,6 +233,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail").value("hourlyRate must be a JSON number"));
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"unknownField\":\"bad\"},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
@@ -165,12 +241,14 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail").value("Unknown update field: unknownField"));
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"shift\":\"   \"},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors", hasSize(greaterThanOrEqualTo(1))));
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"shift\":\"\\u2003\",\"specialRequirements\":\"" + "x".repeat(256) + "\"},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isBadRequest())
@@ -186,6 +264,7 @@ class BookingControllerTest {
         when(bookingService.updateBooking(eq(bookingId), any(BookingUpdates.class), any())).thenReturn(updated);
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"hourlyRate\":27.500,\"location\":\"Ward A\\nWing B\"},\"modificationReason\":\"test\"}"))
                 .andExpect(status().isOk())
@@ -197,6 +276,7 @@ class BookingControllerTest {
         UUID bookingId = UUID.randomUUID();
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -220,7 +300,8 @@ class BookingControllerTest {
         completed.setStatus(Booking.BookingStatus.COMPLETED);
         when(bookingService.completeBooking(bookingId)).thenReturn(completed);
 
-        mockMvc.perform(post("/api/bookings/{id}/complete", bookingId))
+        mockMvc.perform(post("/api/bookings/{id}/complete", bookingId)
+                        .with(orgAdminJwt()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(bookingId.toString()))
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
@@ -228,7 +309,8 @@ class BookingControllerTest {
         UUID openId = UUID.randomUUID();
         when(bookingService.completeBooking(openId))
                 .thenThrow(new DomainConflictException("Only BOOKED bookings can be marked COMPLETED (current status: OPEN)"));
-        mockMvc.perform(post("/api/bookings/{id}/complete", openId))
+        mockMvc.perform(post("/api/bookings/{id}/complete", openId)
+                        .with(orgAdminJwt()))
                 .andExpect(status().isConflict())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(409));
@@ -243,7 +325,10 @@ class BookingControllerTest {
         when(bookingService.getBookings(0, 10)).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 10, 1L, 1, true, true));
 
-        mockMvc.perform(get("/api/bookings").param("page", "0").param("size", "10"))
+        mockMvc.perform(get("/api/bookings")
+                        .with(orgAdminJwt())
+                        .param("page", "0")
+                        .param("size", "10"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()))
                 .andExpect(jsonPath("$.page").value(0))
@@ -254,7 +339,10 @@ class BookingControllerTest {
 
         when(bookingService.getBookings(0, 101))
                 .thenThrow(new DomainValidationException("size must be between 1 and 100"));
-        mockMvc.perform(get("/api/bookings").param("page", "0").param("size", "101"))
+        mockMvc.perform(get("/api/bookings")
+                        .with(orgAdminJwt())
+                        .param("page", "0")
+                        .param("size", "101"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.detail").value("size must be between 1 and 100"));
@@ -266,6 +354,7 @@ class BookingControllerTest {
                 .thenThrow(new InvalidHourlyRateException("invalid rate"));
 
         mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
+                        .with(orgAdminJwt())
                         .header("X-Correlation-Id", "bad value with spaces")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"updates\":{\"hourlyRate\":27.50},\"modificationReason\":\"test\"}"))
@@ -284,6 +373,7 @@ class BookingControllerTest {
                 .thenThrow(new ResourceNotFoundException("Booking not found: " + bookingId));
 
         mockMvc.perform(get("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt())
                         .header("X-Correlation-Id", "corr-404"))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
@@ -301,6 +391,8 @@ class BookingControllerTest {
                 .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header("X-Correlation-Id", "corr-409")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
@@ -321,6 +413,8 @@ class BookingControllerTest {
                 .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
                 .andExpect(status().isConflict())
@@ -339,6 +433,8 @@ class BookingControllerTest {
                 .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header("X-Correlation-Id", "corr-opt-409")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
@@ -356,6 +452,8 @@ class BookingControllerTest {
                 .when(bookingService).bookCarer(any(), any(), any(), any());
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + UUID.randomUUID() + "\",\"bookedBy\":\"admin\"}"))
                 .andExpect(status().isConflict())
@@ -370,6 +468,7 @@ class BookingControllerTest {
     @Test
     void malformedJsonAndInvalidUuidReturnBadRequestWithoutExposingInternals() throws Exception {
         mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{not-valid-json"))
                 .andExpect(status().isBadRequest())
@@ -378,7 +477,8 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.detail").value("Malformed or unreadable JSON request body"));
 
-        mockMvc.perform(get("/api/bookings/{id}", "secret.email@example.test"))
+        mockMvc.perform(get("/api/bookings/{id}", "secret.email@example.test")
+                        .with(orgAdminJwt()))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(400))
@@ -392,7 +492,8 @@ class BookingControllerTest {
         when(bookingService.getBooking(bookingId))
                 .thenThrow(new IllegalStateException("JDBC connection failed for secret.user@example.test"));
 
-        mockMvc.perform(get("/api/bookings/{id}", bookingId))
+        mockMvc.perform(get("/api/bookings/{id}", bookingId)
+                        .with(orgAdminJwt()))
                 .andExpect(status().isInternalServerError())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_INTERNAL))
@@ -408,6 +509,8 @@ class BookingControllerTest {
         UUID carerId = UUID.randomUUID();
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "saga-1:book")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"orchestrator\"}"))
@@ -416,6 +519,8 @@ class BookingControllerTest {
         verify(bookingService).bookCarer(bookingId, carerId, "orchestrator", "saga-1:book");
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "saga-1:pullout")
                         .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "saga-1:book")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -432,6 +537,8 @@ class BookingControllerTest {
         UUID carerId = UUID.randomUUID();
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "bad key with spaces")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}"))
@@ -442,6 +549,8 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.HEADER_NAME)));
 
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "a".repeat(129))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}"))
@@ -451,6 +560,8 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.status").value(400));
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "   ")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"reason\",\"pulloutBy\":\"admin\"}"))
@@ -461,6 +572,8 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.HEADER_NAME)));
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .header(IdempotencyKeys.HEADER_NAME, "valid-pullout-key")
                         .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "bad token!")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -472,5 +585,381 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.detail", containsString(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER)));
 
         verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void unauthenticatedRequestsReturnProblemDetailUnauthorizedWithCorrelationId() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        when(jwtDecoder.decode("invalid-user-jwt"))
+                .thenThrow(new BadJwtException("Signature mismatch for secret-key-id"));
+
+        mockMvc.perform(get("/api/bookings"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.title").value("Unauthorized"))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(get("/api/bookings/{id}", bookingId))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"reason\",\"pulloutBy\":\"admin\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+
+        mockMvc.perform(get("/api/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer invalid-user-jwt"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.detail", not(containsString("secret-key-id"))));
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void unauthorizedRolesReturnProblemDetailForbidden() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(post("/api/bookings")
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T08:00:00",
+                                  "endTime": "2027-05-01T16:00:00",
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London"
+                                }
+                                """.formatted(UUID.randomUUID())))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(put("/api/bookings/{id}", bookingId)
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"hourlyRate\":35.00},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/bookings/{id}/cancel", bookingId)
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cancellationReason\":\"Need to cancel\",\"cancelledBy\":\"carer\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/bookings/{id}/complete", bookingId)
+                        .with(carerJwt()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(get("/api/bookings")
+                        .with(verifierJwt()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(get("/api/bookings/{id}", bookingId)
+                        .with(verifierJwt()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(verifierJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"verifier\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void directServiceBypassOnBookAndPulloutIsBlockedWithoutValidOrchestratorM2mToken() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String bookPayload = "{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}";
+        String pulloutPayload = "{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Sick\",\"pulloutBy\":\"admin\"}";
+
+        when(jwtDecoder.decode("user-token-as-service"))
+                .thenReturn(userJwt("user-token-as-service", SanitasJwtClaims.ROLE_ORG_ADMIN,
+                        SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE));
+        when(jwtDecoder.decode("wrong-scope-m2m"))
+                .thenReturn(m2mJwt("wrong-scope-m2m", SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE));
+        when(jwtDecoder.decode("invalid-m2m"))
+                .thenThrow(new BadJwtException("Invalid service token signature"));
+
+        // Missing X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().exists("X-Correlation-Id"))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // Blank Bearer token in X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer   ")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // User JWT (contains roles) presented as X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer user-token-as-service")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer user-token-as-service")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // Wrong-scope M2M JWT presented as X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer wrong-scope-m2m")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // Invalid/expired JWT presented as X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer invalid-m2m")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void validDualJwtAndBackgroundReconcilerSucceedOnBookAndPullout() throws Exception {
+        UUID bookingId1 = UUID.randomUUID();
+        UUID bookingId2 = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        // Facility manager + valid orchestrator Dual-JWT
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId1)
+                        .with(facilityManagerJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"fm-user\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId1)
+                        .with(facilityManagerJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Shift change\",\"pulloutBy\":\"fm-user\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).bookCarer(bookingId1, carerId, "fm-user", null);
+        verify(bookingService).pulloutCarer(bookingId1, carerId, "Shift change", "fm-user", null, null);
+
+        // Background reconciler (SCOPE_internal:reconcile) succeeds without X-Service-Authorization
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId2)
+                        .with(reconcilerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"SYSTEM:reconciler\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId2)
+                        .with(reconcilerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Compensation\",\"pulloutBy\":\"SYSTEM:reconciler\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).bookCarer(bookingId2, carerId, "SYSTEM:reconciler", null);
+        verify(bookingService).pulloutCarer(bookingId2, carerId, "Compensation", "SYSTEM:reconciler", null, null);
+    }
+
+    @Test
+    void bearerJwtAuthenticationConverterMapsRolesAndInternalScopesOnReadEndpoints() throws Exception {
+        Booking booking = new Booking(
+                UUID.randomUUID(), "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        when(bookingService.getBookings(0, 20)).thenReturn(new PageResponse<>(
+                List.of(BookingResponse.from(booking)), 0, 20, 1L, 1, true, true));
+
+        when(jwtDecoder.decode("facility-manager-bearer"))
+                .thenReturn(userJwt("facility-manager-bearer", SanitasJwtClaims.ROLE_FACILITY_MANAGER, null));
+        when(jwtDecoder.decode("orchestrator-m2m-bearer"))
+                .thenReturn(m2mJwt("orchestrator-m2m-bearer", SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE));
+
+        mockMvc.perform(get("/api/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer facility-manager-bearer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()));
+
+        mockMvc.perform(get("/api/bookings")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer orchestrator-m2m-bearer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()));
+    }
+
+    @Test
+    void percentEncodedInternalPathsAndHybridReconcilerTokensAreRejectedWithForbidden() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String bookPayload = "{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"admin\"}";
+        String pulloutPayload = "{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Shift change\",\"pulloutBy\":\"admin\"}";
+
+        // Percent-encoded /b%6Fok and /pull%6Fut must NOT bypass Dual-JWT filter
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/b%6Fok"))
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
+
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/pull%6Fut"))
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Direct access to internal coordination endpoints is not permitted"));
+
+        // User JWT carrying both roles and internal:reconcile must NOT bypass Dual-JWT
+        Jwt hybridToken = Jwt.withTokenValue("hybrid-reconcile-user")
+                .header("alg", "RS256")
+                .subject("misconfigured-user")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .build();
+        when(jwtDecoder.decode("hybrid-reconcile-user")).thenReturn(hybridToken);
+
+        mockMvc.perform(post("/api/bookings/{id}/book", bookingId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer hybrid-reconcile-user")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Invalid service authorization token"));
+
+        verifyNoInteractions(bookingService);
+
+        // Positive control: the exact same percent-encoded paths reach the controller when a valid Dual-JWT is supplied
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/b%6Fok"))
+                        .with(orgAdminJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bookPayload))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post(java.net.URI.create("/api/bookings/" + bookingId + "/pull%6Fut"))
+                        .with(carerJwt())
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(pulloutPayload))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).bookCarer(bookingId, carerId, "admin", null);
+        verify(bookingService).pulloutCarer(bookingId, carerId, "Shift change", "admin", null, null);
     }
 }

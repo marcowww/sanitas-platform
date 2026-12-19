@@ -4,8 +4,11 @@ import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BookCarerRequest;
 import com.healthcare.staffing.orchestration.dto.BookingSummary;
 import com.healthcare.staffing.orchestration.dto.PulloutCarerRequest;
+import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
+import com.healthcare.staffing.orchestration.security.ServiceTokenProvider;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -29,10 +32,15 @@ public class BookingServiceClient {
     
     private final WebClient webClient;
     private final ServiceProperties serviceProperties;
+    private final ServiceTokenProvider serviceTokenProvider;
     
     @Autowired
-    public BookingServiceClient(WebClient.Builder webClientBuilder, ServiceProperties serviceProperties) {
+    public BookingServiceClient(
+            WebClient.Builder webClientBuilder,
+            ServiceProperties serviceProperties,
+            ServiceTokenProvider serviceTokenProvider) {
         this.serviceProperties = serviceProperties;
+        this.serviceTokenProvider = serviceTokenProvider;
         this.webClient = webClientBuilder
             .baseUrl(serviceProperties.getBookingService().getBaseUrl())
             .build();
@@ -54,12 +62,14 @@ public class BookingServiceClient {
         logger.info("Calling booking service to book carer for bookingId={}", bookingId);
 
         BookCarerRequest request = new BookCarerRequest(carerId, bookedBy);
+        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.post()
                 .uri("/api/bookings/{bookingId}/book", bookingId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(headers -> {
+                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
                     if (idempotencyKey != null) {
                         headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
                     }
@@ -81,6 +91,8 @@ public class BookingServiceClient {
                 throw new RetryableBookingServiceException(detail, statusCode, e);
             }
             throw new BookingClientException(detail, statusCode, e);
+        } catch (ServiceTokenAcquisitionException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Error calling booking service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());
@@ -99,10 +111,12 @@ public class BookingServiceClient {
     public BookingSummary getBooking(UUID bookingId) {
         logger.info("Calling booking service to load authoritative shift details for bookingId={}", bookingId);
 
+        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
         BookingSummary booking;
         try {
             booking = webClient.get()
                 .uri("/api/bookings/{bookingId}", bookingId)
+                .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
                 .retrieve()
                 .bodyToMono(BookingSummary.class)
                 .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
@@ -117,6 +131,8 @@ public class BookingServiceClient {
                 throw new RetryableBookingServiceException(detail, statusCode, e);
             }
             throw new BookingClientException(detail, statusCode, e);
+        } catch (ServiceTokenAcquisitionException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Error loading booking from booking service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());
@@ -158,12 +174,14 @@ public class BookingServiceClient {
         logger.info("Calling booking service to pull out carer for bookingId={}", bookingId);
 
         PulloutCarerRequest request = new PulloutCarerRequest(carerId, reason, pulloutBy);
+        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.post()
                 .uri("/api/bookings/{bookingId}/pullout", bookingId)
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(headers -> {
+                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
                     if (idempotencyKey != null) {
                         headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
                     }
@@ -188,6 +206,8 @@ public class BookingServiceClient {
                 throw new RetryableBookingServiceException(detail, statusCode, e);
             }
             throw new BookingClientException(detail, statusCode, e);
+        } catch (ServiceTokenAcquisitionException e) {
+            throw e;
         } catch (Exception e) {
             logger.error("Error calling booking service for bookingId={}; exception type: {}",
                     bookingId, e.getClass().getSimpleName());

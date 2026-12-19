@@ -1,0 +1,188 @@
+package com.healthcare.staffing.shared.security;
+
+import com.healthcare.staffing.shared.error.ApiProblemDetails;
+import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class SanitasSecurityTest {
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void jwtAuthenticationConverterExtractsRolesAndScopes() {
+        Jwt jwt = Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("user-123")
+                .claim("roles", List.of("org_admin", "FACILITY_MANAGER"))
+                .claim("scope", "openid internal:orchestrate")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build();
+
+        var token = new SanitasJwtAuthenticationConverter().convert(jwt);
+        assertEquals("user-123", token.getName());
+        Set<String> authorities = token.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .collect(Collectors.toSet());
+        assertTrue(authorities.contains("ROLE_ORG_ADMIN"));
+        assertTrue(authorities.contains("ROLE_FACILITY_MANAGER"));
+        assertTrue(authorities.contains("SCOPE_openid"));
+        assertTrue(authorities.contains("SCOPE_internal:orchestrate"));
+    }
+
+    @Test
+    void securityProblemHandlersWriteRfc9457JsonFor401And403() throws Exception {
+        var handlers = new SanitasSecurityProblemHandlers();
+        var req = new MockHttpServletRequest("POST", "/api/bookings");
+
+        var res401 = new MockHttpServletResponse();
+        handlers.commence(req, res401, new BadCredentialsException("raw token secret"));
+        assertEquals(401, res401.getStatus());
+        assertTrue(res401.getContentType().startsWith("application/problem+json"));
+        assertTrue(res401.getContentAsString().contains(ApiProblemDetails.TYPE_UNAUTHORIZED));
+        assertFalse(res401.getContentAsString().contains("raw token secret"));
+
+        var res403 = new MockHttpServletResponse();
+        handlers.handle(req, res403, new AccessDeniedException("internal role detail"));
+        assertEquals(403, res403.getStatus());
+        assertTrue(res403.getContentType().startsWith("application/problem+json"));
+        assertTrue(res403.getContentAsString().contains(ApiProblemDetails.TYPE_FORBIDDEN));
+        assertFalse(res403.getContentAsString().contains("internal role detail"));
+    }
+
+    @Test
+    void dualJwtFilterBlocksDirectUserBypassAndAllowsValidDualJwtOrReconciler() throws Exception {
+        JwtDecoder decoder = mock(JwtDecoder.class);
+        var filter = new DualJwtServiceAuthorizationFilter(
+                decoder, req -> req.getRequestURI().endsWith("/book"));
+
+        // 1. Unauthenticated caller passes through so Spring Security returns 401
+        var unauthReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        var unauthRes = new MockHttpServletResponse();
+        FilterChain chain1 = mock(FilterChain.class);
+        filter.doFilter(unauthReq, unauthRes, chain1);
+        verify(chain1).doFilter(unauthReq, unauthRes);
+
+        // 2. Authenticated user WITHOUT X-Service-Authorization -> 403 Forbidden
+        Jwt userJwt = Jwt.withTokenValue("user-tok").header("alg", "RS256").subject("u1").build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(userJwt, List.of(new SimpleGrantedAuthority("ROLE_ORG_ADMIN")), "u1"));
+        var directReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        var directRes = new MockHttpServletResponse();
+        FilterChain chain2 = mock(FilterChain.class);
+        filter.doFilter(directReq, directRes, chain2);
+        assertEquals(403, directRes.getStatus());
+        verifyNoInteractions(chain2);
+
+        // 3. Invalid X-Service-Authorization -> 403 Forbidden
+        when(decoder.decode("bad-m2m")).thenThrow(new JwtException("invalid signature"));
+        var badM2mReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        badM2mReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer bad-m2m");
+        var badM2mRes = new MockHttpServletResponse();
+        FilterChain chain3 = mock(FilterChain.class);
+        filter.doFilter(badM2mReq, badM2mRes, chain3);
+        assertEquals(403, badM2mRes.getStatus());
+        verifyNoInteractions(chain3);
+
+        // 4. Service token lacking internal:orchestrate scope -> 403 Forbidden
+        Jwt wrongScopeJwt = Jwt.withTokenValue("wrong-scope").header("alg", "RS256")
+                .subject("other-svc").claim("scope", "read:only").build();
+        when(decoder.decode("wrong-scope")).thenReturn(wrongScopeJwt);
+        var wrongScopeReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        wrongScopeReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer wrong-scope");
+        var wrongScopeRes = new MockHttpServletResponse();
+        FilterChain chain4 = mock(FilterChain.class);
+        filter.doFilter(wrongScopeReq, wrongScopeRes, chain4);
+        assertEquals(403, wrongScopeRes.getStatus());
+        verifyNoInteractions(chain4);
+
+        // 5. Valid M2M service token with internal:orchestrate -> allowed
+        Jwt validM2mJwt = Jwt.withTokenValue("good-m2m").header("alg", "RS256")
+                .subject("booking-orchestration-service").claim("scope", "internal:orchestrate").build();
+        when(decoder.decode("good-m2m")).thenReturn(validM2mJwt);
+        var dualReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        dualReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer good-m2m");
+        var dualRes = new MockHttpServletResponse();
+        FilterChain chain5 = mock(FilterChain.class);
+        filter.doFilter(dualReq, dualRes, chain5);
+        verify(chain5).doFilter(dualReq, dualRes);
+
+        // 6. Background system reconciler carrying internal:reconcile in Authorization -> allowed directly
+        Jwt reconcilerJwt = Jwt.withTokenValue("rec-tok").header("alg", "RS256").subject("sanitas-reconciler").build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(reconcilerJwt,
+                        List.of(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)),
+                        "sanitas-reconciler"));
+        var recReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        var recRes = new MockHttpServletResponse();
+        FilterChain chain6 = mock(FilterChain.class);
+        filter.doFilter(recReq, recRes, chain6);
+        verify(chain6).doFilter(recReq, recRes);
+
+        // 7. Hybrid user token carrying BOTH roles and internal:reconcile -> 403 Forbidden
+        Jwt hybridJwt = Jwt.withTokenValue("hybrid-tok").header("alg", "RS256")
+                .subject("misconfigured-user")
+                .claim("roles", List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(hybridJwt,
+                        List.of(
+                                new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN),
+                                new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)),
+                        "misconfigured-user"));
+        var hybridReq = new MockHttpServletRequest("POST", "/api/bookings/1/book");
+        var hybridRes = new MockHttpServletResponse();
+        FilterChain chain7 = mock(FilterChain.class);
+        filter.doFilter(hybridReq, hybridRes, chain7);
+        assertEquals(403, hybridRes.getStatus());
+        verifyNoInteractions(chain7);
+    }
+
+    @Test
+    void problemHandlersEmitFlatRfc9457JsonWithCorrelationIdAndTimestamp() throws Exception {
+        SanitasSecurityProblemHandlers handlers = new SanitasSecurityProblemHandlers();
+        var req = new MockHttpServletRequest("GET", "/api/bookings");
+        var res = new MockHttpServletResponse();
+
+        handlers.commence(req, res, new org.springframework.security.authentication.InsufficientAuthenticationException("secret-token-should-not-leak"));
+
+        assertEquals(401, res.getStatus());
+        assertEquals("application/problem+json;charset=UTF-8", res.getContentType());
+        String headerCorrelationId = res.getHeader("X-Correlation-Id");
+        assertNotNull(headerCorrelationId);
+        tools.jackson.databind.JsonNode root = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(res.getContentAsString());
+        assertEquals(com.healthcare.staffing.shared.error.ApiProblemDetails.TYPE_UNAUTHORIZED, root.get("type").asString());
+        assertEquals("Unauthorized", root.get("title").asString());
+        assertEquals(401, root.get("status").asInt());
+        assertEquals("/api/bookings", root.get("instance").asString());
+        assertEquals(headerCorrelationId, root.get("correlationId").asString());
+        assertNotNull(root.get("timestamp"));
+        assertFalse(root.has("properties"));
+        assertFalse(res.getContentAsString().contains("secret-token-should-not-leak"));
+    }
+}

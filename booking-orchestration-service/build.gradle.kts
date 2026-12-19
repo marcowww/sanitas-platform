@@ -12,8 +12,9 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-aspectj")
 
-    // HTTP client for service calls
+    // HTTP client and OAuth2 client_credentials M2M token acquisition for Dual-JWT S2S calls
     implementation("org.springframework.boot:spring-boot-starter-webclient")
+    implementation("org.springframework.boot:spring-boot-starter-security-oauth2-client")
 
     // Circuit breaker and retry (Spring Boot 4 integration; omitted from resilience4j-bom 2.4.0)
     implementation("io.github.resilience4j:resilience4j-spring-boot4:$resilience4jVersion")

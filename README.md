@@ -99,8 +99,8 @@ flowchart TB
 
 Sanitas is actively progressing through **Phase 1 (pilot readiness and safety gate)** and is **not yet ready for real-user pilot or production staffing decisions**:
 
-- **Implemented in the current five-service core:** Flyway-managed PostgreSQL schemas (`V1`–`V4` in `booking-service`, `V1`–`V5` in `carer-service`) with `ddl-auto: validate`, immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors, `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized rollback compensation, and classified 4xx/5xx Resilience4j retries & circuit breakers.
-- **Still prototype-grade / pre-pilot:** Authentication, authorization, and tenancy isolation are not yet implemented (endpoints are open locally and direct `booking-service` calls can bypass orchestration); distance and facility visa checks in `EligibilityRulesEngine` are still placeholders; Redis projections still store whole-list JSON blobs with a 24-hour TTL and no automated rebuild job; and database writes plus Kafka publishing are not yet atomic (transactional outbox, durable saga state, Kafka DLQ, and production infrastructure hardening live in the Pre-Pilot Hardening Gate). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
+- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V4` in `booking-service`, `V1`–`V5` in `carer-service`) with `ddl-auto: validate`, immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (including `401`/`403`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, and vendor-neutral **OIDC JWT Resource Server** auth + baseline RBAC + **Dual-JWT service-to-service enforcement** (blocking direct `/book`, `/pullout`, and `/availability/*` bypass) backed by a `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
+- **Still prototype-grade / pre-pilot:** Resource ownership/organisation scoping (`org_id`/`facility_ids`/`carer_id`, `#25`), replacing free-text `bookedBy`/`cancelledBy`/`pulloutBy` with the authenticated JWT `sub` (`#26`), and switching to Keycloak/external OIDC + TLS for pilot (`#64`) are still pending; distance and facility visa checks in `EligibilityRulesEngine` are still placeholders; Redis projections still store whole-list JSON blobs with a 24-hour TTL and no automated rebuild job; and database writes plus Kafka publishing are not yet atomic (transactional outbox, durable saga state, Kafka DLQ, and production infrastructure hardening live in the Pre-Pilot Hardening Gate). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
 
 ## 📦 Modules
 
@@ -166,6 +166,12 @@ Sanitas is actively progressing through **Phase 1 (pilot readiness and safety ga
   - Attempted compensation on failure
   - Carer availability blocking
   - End-to-end booking coordination
+  - Dual-JWT forwarding (caller `Authorization` JWT + cached OAuth2 `client_credentials` `X-Service-Authorization` M2M JWT)
+
+### 7. **dev-auth-server** (`local` Profile Only — Synthetic Dev IdP)
+- **Port:** 127.0.0.1:8009
+- **Purpose:** Lightweight Spring Security 7 OAuth2 Authorization Server issuing ephemeral RS256 JWKS, `client_credentials` M2M tokens (`POST /oauth2/token`), and synthetic user JWTs (`POST /dev/tokens`) for local Phase 1 development without Docker IdP overhead
+- **Safety guard:** Refuses startup (`IllegalStateException`) unless the `local` profile is active, no non-local/non-test profile is active, and `server.address` is strictly loopback (`127.0.0.1`, `localhost`, or `::1`). Never used in pilot or production (replaced by Keycloak or an external OIDC provider via `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI`; see [API_SUMMARY.md](API_SUMMARY.md)).
 
 ## 🔧 Technology Stack
 
@@ -215,6 +221,9 @@ docker compose ps
 ### 3. Run Services
 
 ```bash
+# Terminal 0 - Local Synthetic Dev Auth Server (local profile required)
+./gradlew :dev-auth-server:bootRun --args='--spring.profiles.active=local'
+
 # Terminal 1 - Booking Service
 ./gradlew :booking-service:bootRun
 
@@ -230,6 +239,8 @@ docker compose ps
 # Terminal 5 - Booking Orchestration Service
 ./gradlew :booking-orchestration-service:bootRun
 ```
+
+> **Authentication note:** All API endpoints require an `Authorization: Bearer <jwt>` header signed by the configured OIDC issuer (`http://127.0.0.1:8009` locally). In local dev, mint a synthetic user token via `POST http://127.0.0.1:8009/dev/tokens` (see [API_SUMMARY.md](API_SUMMARY.md)). Internal coordination endpoints (`/book`, `/pullout`, `/availability/block`, `/availability/unblock`) also enforce Dual-JWT (`X-Service-Authorization`) and must be called through `booking-orchestration-service`.
 
 ### 4. Verify Deployment
 
@@ -332,12 +343,20 @@ KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 # Redis
 REDIS_HOST=localhost
 REDIS_PORT=6379
+
+# OIDC / Dual-JWT Auth (defaults target local dev-auth-server on 127.0.0.1:8009)
+OIDC_ISSUER_URI=http://127.0.0.1:8009
+OIDC_JWK_SET_URI=http://127.0.0.1:8009/oauth2/jwks
+OIDC_TOKEN_URI=http://127.0.0.1:8009/oauth2/token
+ORCHESTRATOR_OAUTH2_CLIENT_ID=booking-orchestration-service
+ORCHESTRATOR_OAUTH2_CLIENT_SECRET=local-dev-orchestrator-secret
 ```
 
 ### Service Ports
 
 | Service | Port | Purpose |
 |---------|------|---------|
+| dev-auth-server | 127.0.0.1:8009 | Local-only synthetic OIDC / M2M auth server (`local` profile) |
 | booking-service | 127.0.0.1:8001 | Booking write operations |
 | carer-service | 127.0.0.1:8002 | Carer write operations |
 | view-maintenance-service | 127.0.0.1:8003 | Event processing |
@@ -453,7 +472,7 @@ The booking orchestration service implements a **synchronous orchestration patte
 - **Resilience**: Clients classify transient `5xx`/`408`/`429`/timeout errors (retried up to 3 attempts with deterministic `Idempotency-Key` headers and counted by circuit breakers) separately from business `4xx` rejections (never retried and never tripping circuit breakers)
 - **Compensation & Unknown Outcomes**: Uses `X-Assignment-Token` on rollback pullouts so stale compensation cannot undo a newer assignment, attempts tokenized cleanup on uncertain Phase 1/Phase 2 timeouts, treats `404` on removal unblock as already satisfied, and surfaces `500 outcome=UNKNOWN` whenever a timed-out write or cleanup cannot be verified (avoiding blind re-booking)
 
-Retries and idempotency keys do **not** make cross-service orchestration atomic: idempotent replays do not re-emit Kafka events lost during a dual-write failure (`RM-01` / `#1`), mid-flight crashes and unknown outcomes still require durable saga recovery (`RM-11` / `#9`), and direct `booking-service` calls remain unauthenticated until Track C (`RM-14`) enforces Dual-JWT service-to-service authorization.
+Retries and idempotency keys do **not** make cross-service orchestration atomic: idempotent replays do not re-emit Kafka events lost during a dual-write failure (`RM-01` / `#1`), mid-flight crashes and unknown outcomes still require durable saga recovery (`RM-11` / `#9`), and while Dual-JWT service-to-service authorization (`RM-14` / `#11`) now blocks direct end-user calls to internal coordination endpoints, resource ownership scoping (`#25`) and JWT-backed actor auditing (`#26`) remain in progress.
 
 ## 📈 Scalability Considerations
 

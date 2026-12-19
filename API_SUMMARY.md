@@ -5,18 +5,24 @@ This document provides a comprehensive API reference for integrating with the He
 
 ## Service Architecture
 
-### Write Services (Command Side)
+### Write & Orchestration Services (Command Side)
 - **Booking Service**: Port 8001 - `/api/bookings`
 - **Carer Service**: Port 8002 - `/api/carers`
+- **Booking Orchestration Service**: Port 8005 - `/api/booking-orchestration`
 
 ### Read Services (Query Side)
 - **Read API Service**: Port 8004 - `/api/read`
 
+### Local Development Identity Provider (`local` profile only)
+- **Dev Auth Server**: Port 8009 (`127.0.0.1` loopback only, requires `--spring.profiles.active=local`) - OIDC discovery, `/oauth2/jwks`, `/oauth2/token`, `/dev/tokens`
+
 ## Base URLs
 ```
-Booking Service:     http://localhost:8001
-Carer Service:       http://localhost:8002
-Read API Service:    http://localhost:8004
+Booking Service:               http://127.0.0.1:8001
+Carer Service:                 http://127.0.0.1:8002
+Read API Service:              http://127.0.0.1:8004
+Booking Orchestration Service: http://127.0.0.1:8005
+Dev Auth Server (local only):  http://127.0.0.1:8009
 ```
 
 ---
@@ -511,22 +517,27 @@ GET /api/read/health
 ## 🚫 Error Handling
 
 ### HTTP Status Codes
-- `200 OK` - Successful GET request
+- `200 OK` - Successful GET/PUT/POST request
 - `201 Created` - Successful POST request (resource created)
 - `204 No Content` - Successful PUT/POST request (no response body)
-- `400 Bad Request` - Invalid request data
+- `400 Bad Request` - Invalid request data or validation error
+- `401 Unauthorized` - Missing, expired, untrusted, or invalid Bearer JWT
+- `403 Forbidden` - Authenticated caller lacks the required role or Dual-JWT service token
 - `404 Not Found` - Resource not found
-- `409 Conflict` - Business rule violation
-- `500 Internal Server Error` - Server error
+- `409 Conflict` - Business rule violation, optimistic-lock conflict, or idempotency key mismatch
+- `500 Internal Server Error` - Server error or unverified failed compensation (`outcome=UNKNOWN`)
+- `503 Service Unavailable` - Downstream dependency unavailable or circuit breaker open
 
-### Error Response Format
+### Error Response Format (RFC 9457 `application/problem+json`)
 ```json
 {
-  "timestamp": "2025-08-19T10:30:00",
+  "type": "urn:sanitas:error:validation",
+  "title": "Validation Failed",
   "status": 400,
-  "error": "Bad Request",
-  "message": "Validation failed",
-  "path": "/api/bookings"
+  "detail": "Request validation failed",
+  "instance": "/api/bookings",
+  "timestamp": "2026-12-18T10:30:00Z",
+  "correlationId": "corr-12345"
 }
 ```
 
@@ -576,12 +587,17 @@ GET /api/read/health
 
 ## 🔧 Integration Guidelines
 
-### Authentication
-Currently no authentication required for development environment.
-Production deployment should implement:
-- JWT token validation
-- Role-based access control
-- API rate limiting
+### Authentication & Service-to-Service Authorization (ADR-0001 / `#11`)
+All HTTP services (`booking-service`, `carer-service`, `read-api-service`, and `booking-orchestration-service`) run as stateless **OIDC JWT Resource Servers** validated via `OIDC_ISSUER_URI` and `OIDC_JWK_SET_URI` (defaulting to `${OIDC_ISSUER_URI}/oauth2/jwks`; `booking-orchestration-service` also uses `OIDC_TOKEN_URI`, defaulting to `${OIDC_ISSUER_URI}/oauth2/token`). When migrating to Keycloak or another external OIDC provider whose paths differ from `/oauth2/jwks` and `/oauth2/token` (for example Keycloak's `/protocol/openid-connect/certs` and `/protocol/openid-connect/token`), set `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI` explicitly.
+
+- **Caller authentication:** Pass `Authorization: Bearer <user-jwt>`. Missing, expired, tampered, or untrusted JWTs return `401 Unauthorized` (`application/problem+json`, `urn:sanitas:error:unauthorized`, with `X-Correlation-Id`). Only `/actuator/health`, `/actuator/health/**`, `/api/read/health`, and `/api/booking-orchestration/health` are unauthenticated; all other `/actuator/**` endpoints require `ORG_ADMIN`.
+- **Standard flat JWT claims (ADR-0001):** `sub`, `roles` (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`, `VERIFIER`), plus optional tenancy claims (`org_id`, `facility_ids`, `carer_id`) and M2M `scope` (`internal:orchestrate`, `internal:reconcile`).
+- **Baseline role matrix (`#11`):**
+  - `POST/PUT /api/bookings/**`, `POST /api/bookings/{id}/cancel`, `POST /api/bookings/{id}/complete`, `POST /api/carers`, `GET /api/carers`, `PUT /api/carers/{id}/status`, `GET /api/read/shift/**`: `ORG_ADMIN` or `FACILITY_MANAGER`.
+  - `GET /api/bookings/**`, `GET /api/carers/{id}`, `PUT /api/carers/{id}`, `GET /api/read/carer/**`, `POST /api/booking-orchestration/assign-carer`, `POST /api/booking-orchestration/remove-carer`: `ORG_ADMIN`, `FACILITY_MANAGER`, or `CARER`.
+  - **Pre-`#25`/`#26`/`#9`/`#64` boundaries:** Until ownership scoping (`PF-33` / `#25`) lands, role checks do not yet enforce `carer_id == request.carerId` (so a `CARER` is not yet restricted to their own assignments/profile) or `facility_ids`/`org_id` tenancy boundaries; replacing caller-supplied `bookedBy`/`cancelledBy`/`pulloutBy` with the authenticated JWT `sub` is tracked in `PF-34` (`#26`); rollback compensation currently forwards the caller's user JWT (so a token expiring mid-saga returns `401` → `500 outcome=UNKNOWN` until system-credential compensation lands in `#9`/`#26`); and `client_id`/`azp` allowlists plus `aud` validation are tracked for the Keycloak cutover (`#64`).
+- **Dual-JWT S2S protection (blocks direct-service bypass):** Internal coordination endpoints (`POST /api/bookings/{id}/book`, `POST /api/bookings/{id}/pullout`, `PUT /api/carers/{id}/availability/block`, `PUT /api/carers/{id}/availability/unblock`) share the same `PathPatternRequestMatcher` between the Dual-JWT filter and authorization rules (blocking encoded-path bypasses) and require **both** the forwarded caller `Authorization: Bearer <user-jwt>` **and** `X-Service-Authorization: Bearer <m2m-jwt>` signed by the trusted issuer with `scope: internal:orchestrate` and zero `roles` — or, for background reconciliation, an `Authorization: Bearer <m2m-jwt>` with `scope: internal:reconcile` and zero `roles`. Direct end-user calls or hybrid user/scope tokens return `403 Forbidden` (`urn:sanitas:error:forbidden`). `booking-orchestration-service` acquires and caches its M2M token automatically via OAuth2 `client_credentials` (`OAuth2AuthorizedClientManager`); Phase 1 token-acquisition outages fail fast with `503 Service Unavailable` (without `outcome=UNKNOWN`, retries, or downstream circuit-breaker failures).
+- **Local synthetic dev IdP (`dev-auth-server`, `127.0.0.1:8009`):** Start with `--spring.profiles.active=local` (refuses startup if `local` is inactive, if any non-local/non-test profile is active, or if `server.address` is non-loopback). Mint synthetic RS256 user tokens via `POST http://127.0.0.1:8009/dev/tokens` (never grants `internal:*` scopes) and M2M tokens via `POST http://127.0.0.1:8009/oauth2/token` (`grant_type=client_credentials`). Pilot/production deployments replace `dev-auth-server` with Keycloak or an external OIDC provider (`#64`).
 
 ### Rate Limiting
 Recommended limits for production:

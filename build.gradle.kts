@@ -59,14 +59,15 @@ subprojects {
     }
 }
 
-// Configure all five Spring Boot services consistently
+// Configure all Spring Boot services consistently (including local-only dev-auth-server)
 configure(subprojects.filter {
     it.name in listOf(
         "booking-service",
         "carer-service",
         "view-maintenance-service",
         "read-api-service",
-        "booking-orchestration-service"
+        "booking-orchestration-service",
+        "dev-auth-server"
     )
 }) {
     apply(plugin = "org.springframework.boot")
@@ -77,6 +78,22 @@ configure(subprojects.filter {
         implementation("org.springframework.boot:spring-boot-starter-actuator")
         testImplementation("org.springframework.boot:spring-boot-starter-test")
         testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+    }
+}
+
+// Configure OIDC JWT Resource Server security on all HTTP-exposed business services (RM-14 / #11)
+configure(subprojects.filter {
+    it.name in listOf(
+        "booking-service",
+        "carer-service",
+        "read-api-service",
+        "booking-orchestration-service"
+    )
+}) {
+    dependencies {
+        implementation("org.springframework.boot:spring-boot-starter-security-oauth2-resource-server")
+        testImplementation("org.springframework.boot:spring-boot-starter-security-test")
+        testImplementation("org.springframework.boot:spring-boot-starter-security-oauth2-resource-server-test")
     }
 }
 
