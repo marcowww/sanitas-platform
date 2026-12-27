@@ -3,9 +3,11 @@ package com.healthcare.staffing.readapi.service;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -47,7 +49,10 @@ public class ReadProjectionService {
         if (carerScope != null) {
             principal.requireCanAccessCarerRecord(carerId, carerScope.organisationId());
         } else if (!rawShifts.isEmpty()) {
-            throw new DomainForbiddenException("Carer ownership metadata is unavailable for this projection");
+            throw new DownstreamServiceException(
+                    "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null);
         }
 
         return filterShiftsForPrincipal(principal, rawShifts);
@@ -71,7 +76,10 @@ public class ReadProjectionService {
         if (bookingScope != null) {
             principal.requireCanManageFacility(bookingScope.organisationId(), bookingScope.facilityId());
         } else if (!rawCarers.isEmpty()) {
-            throw new DomainForbiddenException("Shift ownership metadata is unavailable for this projection");
+            throw new DownstreamServiceException(
+                    "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null);
         }
 
         return rawCarers.stream()

@@ -1,6 +1,8 @@
 package com.healthcare.staffing.booking.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,11 +25,11 @@ public record BookingResponse(
         Booking.BookingStatus status,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
-        String createdBy,
-        String updatedBy,
-        String bookedBy,
-        String cancelledBy,
-        String completedBy
+        @JsonInclude(JsonInclude.Include.NON_NULL) String createdBy,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String updatedBy,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String bookedBy,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String cancelledBy,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String completedBy
 ) {
     public BookingResponse {
         requiredQualifications = requiredQualifications == null ? List.of() : List.copyOf(requiredQualifications);
@@ -56,5 +58,41 @@ public record BookingResponse(
                 booking.getCancelledBy(),
                 booking.getCompletedBy()
         );
+    }
+
+    /**
+     * Builds a caller-appropriate booking response, omitting internal actor identifiers
+     * ({@code createdBy}, {@code updatedBy}, {@code bookedBy}, {@code cancelledBy}, {@code completedBy})
+     * when the caller is a non-administrative {@code CARER} so other users' JWT subjects are not exposed.
+     */
+    public static BookingResponse from(Booking booking, SanitasPrincipal principal) {
+        if (principal != null
+                && !principal.isSystemReconciler()
+                && !principal.isOrgAdmin()
+                && !principal.isFacilityManager()) {
+            return new BookingResponse(
+                    booking.getId(),
+                    booking.getOrganisationId(),
+                    booking.getFacilityId(),
+                    booking.getShift(),
+                    booking.getStartTime(),
+                    booking.getEndTime(),
+                    booking.getGrade(),
+                    booking.getHourlyRate(),
+                    booking.getLocation(),
+                    booking.getSpecialRequirements(),
+                    booking.getRequiredQualifications(),
+                    booking.getAssignedCarerId(),
+                    booking.getStatus(),
+                    booking.getCreatedAt(),
+                    booking.getUpdatedAt(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            );
+        }
+        return from(booking);
     }
 }

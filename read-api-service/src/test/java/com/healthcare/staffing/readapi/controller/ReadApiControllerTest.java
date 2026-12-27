@@ -6,6 +6,7 @@ import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
@@ -240,5 +241,19 @@ class ReadApiControllerTest {
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.detail").value("Carer can only view their own eligible shift feed"));
+    }
+
+    @Test
+    void expiredProjectionOwnershipMetadataMapsToProblemDetail503() throws Exception {
+        UUID shiftId = UUID.randomUUID();
+        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(shiftId)))
+                .thenThrow(new DownstreamServiceException("Shift projection ownership metadata is unavailable; retry after rebuild", 503, null));
+
+        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE))
+                .andExpect(jsonPath("$.status").value(503));
     }
 }

@@ -409,7 +409,7 @@ public class BookingService {
         }
 
         List<BookingResponse> items = result.getContent().stream()
-                .map(BookingResponse::from)
+                .map(booking -> BookingResponse.from(booking, principal))
                 .toList();
         return new PageResponse<>(
                 items,

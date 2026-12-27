@@ -156,17 +156,59 @@ class CarerServiceIntegrationTest {
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(orgBAdmin, carer.getId()));
         assertThrows(DomainForbiddenException.class, () -> carerService.blockAvailability(orgBAdmin, carer.getId(), start.plusDays(3), end.plusDays(3), UUID.randomUUID()));
 
-        // Carer self-scoping: can read/update own profile, CANNOT read another carer or self-change status
+        // Carer self-scoping: can read/update own contact fields, CANNOT read another carer
+        // or self-modify eligibility-affecting fields (status, grade, qualifications, visaStatus, maxTravelDistance)
         SanitasPrincipal selfCarer = carerPrincipal("carer-self-sub", ORG_A, carer.getId());
         SanitasPrincipal otherCarer = carerPrincipal("carer-other-sub", ORG_A, UUID.randomUUID());
         assertEquals(carer.getId(), carerService.getCarer(selfCarer, carer.getId()).getId());
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(otherCarer, carer.getId()));
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(otherCarer, carer.getId()));
 
+        CarerUpdates selfContactUpdate = new CarerUpdates();
+        selfContactUpdate.setPhone("+440000000099");
+        Carer updatedBySelf = carerService.updateCarer(selfCarer, carer.getId(), selfContactUpdate, "Updated phone");
+        assertEquals("+440000000099", updatedBySelf.getPhone());
+        assertEquals("carer-self-sub", updatedBySelf.getUpdatedBy());
+
         CarerUpdates statusEscalation = new CarerUpdates();
         statusEscalation.setStatus(Carer.CarerStatus.ACTIVE);
         assertThrows(DomainForbiddenException.class,
                 () -> carerService.updateCarer(selfCarer, carer.getId(), statusEscalation, "self-promote"));
+
+        CarerUpdates gradeEscalation = new CarerUpdates();
+        gradeEscalation.setGrade("Senior RN");
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), gradeEscalation, "self-grade"));
+
+        CarerUpdates qualEscalation = new CarerUpdates();
+        qualEscalation.setQualifications(List.of("ICU", "ACLS"));
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), qualEscalation, "self-qual"));
+
+        CarerUpdates visaEscalation = new CarerUpdates();
+        visaEscalation.setVisaStatus("CITIZEN");
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), visaEscalation, "self-visa"));
+
+        CarerUpdates distanceEscalation = new CarerUpdates();
+        distanceEscalation.setMaxTravelDistance(200);
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), distanceEscalation, "self-distance"));
+
+        // Facility manager without facility_ids claim fails closed on carer operations
+        SanitasPrincipal unscopedFm = SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("fm-no-facilities")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_A.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarers(unscopedFm, 0, 10));
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(unscopedFm, carer.getId()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.createCarer(
+                unscopedFm, null, "Blocked", "FM", "blocked.fm@example.test", "+440000000088",
+                "London", "RN", List.of("BLS"), "CITIZEN", 25));
 
         assertThrows(ResourceNotFoundException.class, () ->
                 carerService.unblockAvailability(admin, carer.getId(), UUID.randomUUID()));

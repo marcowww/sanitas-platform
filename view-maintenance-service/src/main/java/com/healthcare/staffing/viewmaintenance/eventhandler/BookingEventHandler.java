@@ -136,6 +136,15 @@ public class BookingEventHandler {
             log.warn("Booking data not found for booked booking; event processing aborted");
             return;
         }
+
+        // Defense-in-depth tenancy guard: ignore BookingBooked if carer and booking organisations differ
+        EligibilityRulesEngine.CarerProjection assignedCarer = viewProjectionService.getCarerData(event.getCarerId());
+        if (assignedCarer != null
+                && (bookedBooking.getOrganisationId() == null
+                        || !bookedBooking.getOrganisationId().equals(assignedCarer.getOrganisationId()))) {
+            log.warn("Ignoring BookingBooked event due to organisation mismatch between booking and carer");
+            return;
+        }
         
         // Count eligible carers before processing
         List<EligibleCarerDto> originalEligibleCarers = 

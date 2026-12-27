@@ -47,6 +47,42 @@ public class CarerServiceClient {
                 .build();
     }
 
+    /**
+     * Preflight tenancy and existence check executed before Phase 1 booking so a caller cannot
+     * commit BOOKED (or emit BookingBooked) for a missing or cross-organisation carer (PF-33 / #25).
+     * Forwards the caller's user JWT via {@code WebClientConfig}; carer-service independently
+     * enforces {@code org_id}/{@code carer_id} ownership.
+     */
+    @CircuitBreaker(name = "carer-service", fallbackMethod = "verifyCarerAccessFallback")
+    @Retry(name = "carer-service")
+    public void verifyCarerAccess(UUID carerId) {
+        logger.info("Verifying carer access and tenancy with carer service");
+        try {
+            webClient.get()
+                    .uri("/api/carers/{carerId}", carerId)
+                    .retrieve()
+                    .toBodilessEntity()
+                    .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
+                    .block();
+        } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
+            logger.warn("Carer service rejected preflight carer access check with HTTP status {}", statusCode);
+            String detail = "Carer access check failed: " + ApiProblemDetails.extractDownstreamDetail(
+                    e.getResponseBodyAsString(), statusCode);
+            if (isRetryableStatus(statusCode)) {
+                throw new RetryableCarerServiceException(detail, statusCode, e);
+            }
+            throw new CarerClientException(detail, statusCode, e);
+        } catch (Exception e) {
+            logger.error("Error verifying carer access with carer service; exception type: {}",
+                    e.getClass().getSimpleName());
+            throw new RetryableCarerServiceException(
+                    "Carer service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
+        }
+    }
+
     @CircuitBreaker(name = "carer-service", fallbackMethod = "blockAvailabilityFallback")
     @Retry(name = "carer-service")
     public void blockAvailability(UUID carerId, UUID bookingId, LocalDateTime startTime,
@@ -162,6 +198,14 @@ public class CarerServiceClient {
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
                     e);
         }
+    }
+
+    public void verifyCarerAccessFallback(UUID carerId, CallNotPermittedException ex) {
+        logger.error("Carer service circuit breaker activated during preflight carer access check");
+        throw new CarerServiceException(
+                "Carer service is currently unavailable",
+                HttpStatus.SERVICE_UNAVAILABLE.value(),
+                ex);
     }
 
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime,

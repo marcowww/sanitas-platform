@@ -122,14 +122,30 @@ public class CarerService {
         }
         String actor = principal.auditActor();
 
-        // Fail fast before DB lookup if a CARER targets another carer or attempts to self-change status
+        // Fail fast before DB lookup if a CARER targets another carer or attempts to self-edit
+        // credential, status, or eligibility-deciding fields (PF-33 / #25)
         if (!principal.isOrgAdmin() && !principal.isFacilityManager()) {
             principal.requireCanInitiateCarerOperation(carerId);
             if (updates.getStatus() != null) {
                 throw new DomainForbiddenException("Carer is not permitted to modify their own status");
             }
+            if (updates.getGrade() != null) {
+                throw new DomainForbiddenException("Carer is not permitted to modify their own grade");
+            }
+            if (updates.getQualifications() != null) {
+                throw new DomainForbiddenException("Carer is not permitted to modify their own qualifications");
+            }
+            if (updates.getVisaStatus() != null) {
+                throw new DomainForbiddenException("Carer is not permitted to modify their own visaStatus");
+            }
+            if (updates.getMaxTravelDistance() != null) {
+                throw new DomainForbiddenException("Carer is not permitted to modify their own maxTravelDistance");
+            }
         } else {
             principal.requireOrgId();
+            if (principal.isFacilityManager() && !principal.isOrgAdmin()) {
+                principal.requireFacilityIds();
+            }
         }
 
         Carer carer = carerRepository.findByIdForUpdate(carerId)

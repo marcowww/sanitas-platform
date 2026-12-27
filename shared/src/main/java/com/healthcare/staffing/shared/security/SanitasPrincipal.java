@@ -227,16 +227,21 @@ public final class SanitasPrincipal {
 
     /**
      * Verifies the caller can access organisation-level administrative resources (such as carer
-     * management within the organisation).
+     * management within the organisation). Facility managers must carry non-empty {@code facility_ids}.
      */
     public void requireCanManageOrganisation(UUID targetOrganisationId) {
         UUID callerOrgId = requireOrgId();
         if (targetOrganisationId == null || !callerOrgId.equals(targetOrganisationId)) {
             throw new DomainForbiddenException("Caller is not authorised for this organisation");
         }
-        if (!isOrgAdmin() && !isFacilityManager()) {
-            throw new DomainForbiddenException("Insufficient permissions to manage organisation resources");
+        if (isOrgAdmin()) {
+            return;
         }
+        if (isFacilityManager()) {
+            requireFacilityIds();
+            return;
+        }
+        throw new DomainForbiddenException("Insufficient permissions to manage organisation resources");
     }
 
     /**
@@ -274,7 +279,14 @@ public final class SanitasPrincipal {
             return;
         }
         UUID callerOrgId = requireOrgId();
-        if (isOrgAdmin() || isFacilityManager()) {
+        if (isOrgAdmin()) {
+            if (carerOrganisationId == null || !callerOrgId.equals(carerOrganisationId)) {
+                throw new DomainForbiddenException("Caller is not authorised for this carer's organisation");
+            }
+            return;
+        }
+        if (isFacilityManager()) {
+            requireFacilityIds();
             if (carerOrganisationId == null || !callerOrgId.equals(carerOrganisationId)) {
                 throw new DomainForbiddenException("Caller is not authorised for this carer's organisation");
             }

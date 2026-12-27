@@ -98,11 +98,31 @@ class BookingOrchestrationServiceTest {
 
         assertEquals(500, ex.getStatusCode());
         assertTrue(ex.isUnknownOutcome());
+        verify(carerServiceClient).verifyCarerAccess(carerId);
         verify(bookingServiceClient).bookCarer(bookingId, carerId, clientKey + ":book");
         verify(bookingServiceClient).reconcilePulloutCarer(
                 eq(bookingId), eq(carerId), anyString(),
                 eq(clientKey + ":rollback-pullout"), eq(clientKey + ":book"));
-        verifyNoInteractions(carerServiceClient);
+        verifyNoMoreInteractions(carerServiceClient);
+    }
+
+    @Test
+    void assignCarer_PreflightCarerAccessRejected_AbortsBeforeBooking() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        doThrow(new CarerServiceClient.CarerClientException("Cross-org carer forbidden", 403, null))
+                .when(carerServiceClient)
+                .verifyCarerAccess(carerId);
+
+        BookingOrchestrationService.OrchestrationException ex = assertThrows(
+                BookingOrchestrationService.OrchestrationException.class,
+                () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, "preflight-403"));
+
+        assertEquals(403, ex.getStatusCode());
+        assertFalse(ex.isUnknownOutcome());
+        verify(carerServiceClient).verifyCarerAccess(carerId);
+        verifyNoInteractions(bookingServiceClient);
     }
 
     @Test

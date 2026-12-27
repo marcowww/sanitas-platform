@@ -1025,4 +1025,32 @@ class BookingControllerTest {
         verify(bookingService).cancelBooking(cancelPrincipal.capture(), eq(bookingId), eq("Ward closed"));
         assertEquals("admin-sub-1", cancelPrincipal.getValue().auditActor());
     }
+
+    @Test
+    void carerBookingReadOmitsAuditActorFieldsWhileOrgAdminReceivesThem() throws Exception {
+        Booking booking = new Booking(
+                ORG_ID, FAC_ID, "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-creator-sub");
+        booking.setUpdatedBy("admin-editor-sub");
+        booking.setBookedBy("fm-booker-sub");
+        when(bookingService.getBooking(any(SanitasPrincipal.class), eq(booking.getId()))).thenReturn(booking);
+
+        mockMvc.perform(get("/api/bookings/{id}", booking.getId())
+                        .with(carerJwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(booking.getId().toString()))
+                .andExpect(jsonPath("$.createdBy").doesNotExist())
+                .andExpect(jsonPath("$.updatedBy").doesNotExist())
+                .andExpect(jsonPath("$.bookedBy").doesNotExist())
+                .andExpect(jsonPath("$.cancelledBy").doesNotExist())
+                .andExpect(jsonPath("$.completedBy").doesNotExist());
+
+        mockMvc.perform(get("/api/bookings/{id}", booking.getId())
+                        .with(orgAdminJwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdBy").value("admin-creator-sub"))
+                .andExpect(jsonPath("$.updatedBy").value("admin-editor-sub"))
+                .andExpect(jsonPath("$.bookedBy").value("fm-booker-sub"));
+    }
 }

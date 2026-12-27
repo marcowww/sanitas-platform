@@ -53,6 +53,16 @@ public class BookingOrchestrationService {
         logger.info("Starting carer assignment orchestration for bookingId={}", bookingId);
 
         try {
+            // Preflight: verify carer exists and belongs to the caller's authorised tenancy BEFORE
+            // committing BOOKED or emitting BookingBooked (prevents cross-org booking + projection pollution)
+            carerServiceClient.verifyCarerAccess(carerId);
+        } catch (CarerServiceClient.CarerServiceException e) {
+            logger.error("Carer preflight tenancy/existence check failed for bookingId={} with HTTP status {}",
+                    bookingId, e.getStatusCode());
+            throw new OrchestrationException("Carer not available: " + e.getMessage(), e.getStatusCode(), e);
+        }
+
+        try {
             // Phase 1: Book the carer in the booking service (locks the shift into BOOKED)
             logger.info("Booking carer in booking service for bookingId={}", bookingId);
             bookingServiceClient.bookCarer(bookingId, carerId, bookKey);

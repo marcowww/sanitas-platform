@@ -52,6 +52,20 @@ class SanitasPrincipalTest {
     }
 
     @Test
+    void rejectsFacilityManagerWithoutFacilityIdsFromManagingOrganisationOrCarers() {
+        Jwt jwt = jwtBuilder("user-fm-no-fac")
+                .claim("roles", List.of("FACILITY_MANAGER"))
+                .claim("org_id", ORG_A.toString())
+                .build();
+
+        SanitasPrincipal principal = SanitasPrincipal.fromJwt(jwt);
+        assertThrows(DomainForbiddenException.class, () -> principal.requireCanManageOrganisation(ORG_A));
+        assertThrows(DomainForbiddenException.class, () -> principal.requireCanAccessCarerRecord(CARER_1, ORG_A));
+        assertThrows(DomainForbiddenException.class, () -> principal.requireCanManageFacility(ORG_A, FAC_1));
+        assertThrows(DomainForbiddenException.class, () -> principal.requireCanInitiateCarerOperation(CARER_1));
+    }
+
+    @Test
     void enforcesCarerSelfScopingAndOrgScoping() {
         Jwt jwt = jwtBuilder("user-carer-1")
                 .claim("roles", List.of("CARER"))

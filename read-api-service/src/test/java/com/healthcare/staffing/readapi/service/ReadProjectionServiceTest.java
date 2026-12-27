@@ -3,6 +3,7 @@ package com.healthcare.staffing.readapi.service;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
@@ -131,11 +132,19 @@ class ReadProjectionServiceTest {
         assertThrows(DomainForbiddenException.class,
                 () -> service.getEligibleCarersForShift(orgBAdmin, bookingNear));
 
-        // Orphaned shift projection without BookingData ownership metadata fails closed
+        // Orphaned/expired shift projection without BookingData ownership metadata fails closed with 503
         UUID orphanShift = UUID.randomUUID();
         when(valueOps.get("EligibleCarersPerShift:" + orphanShift)).thenReturn(mapper.writeValueAsString(storedCarers));
-        assertThrows(DomainForbiddenException.class,
+        DownstreamServiceException orphanShiftError = assertThrows(DownstreamServiceException.class,
                 () -> service.getEligibleCarersForShift(orgAdmin(ORG_A), orphanShift));
+        assertEquals(503, orphanShiftError.getStatusCode());
+
+        // Expired CarerData ownership metadata with non-empty shift list fails closed with 503
+        UUID expiredCarer = UUID.randomUUID();
+        when(valueOps.get("AvailableShiftsPerCarer:" + expiredCarer)).thenReturn(mapper.writeValueAsString(storedShifts));
+        DownstreamServiceException expiredCarerError = assertThrows(DownstreamServiceException.class,
+                () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), expiredCarer));
+        assertEquals(503, expiredCarerError.getStatusCode());
 
         // Missing projection returns empty list cleanly
         assertTrue(service.getEligibleShiftsForCarer(orgAdmin(ORG_A), UUID.randomUUID()).isEmpty());

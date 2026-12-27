@@ -127,7 +127,7 @@ public class BookingController {
             @PathVariable UUID bookingId) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         Booking booking = bookingService.getBooking(principal, bookingId);
-        return ResponseEntity.ok(BookingResponse.from(booking));
+        return ResponseEntity.ok(BookingResponse.from(booking, principal));
     }
 
     @GetMapping

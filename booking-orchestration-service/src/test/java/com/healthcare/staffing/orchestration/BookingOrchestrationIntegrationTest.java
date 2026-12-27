@@ -127,6 +127,10 @@ class BookingOrchestrationIntegrationTest {
                 OAuth2ServiceTokenProvider.RECONCILER_PRINCIPAL_NAME,
                 SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE);
         stubOAuth2TokenEndpoint(m2mToken, reconcilerToken);
+        // Default low-priority carer access preflight stub so individual tests only override when testing 403/404/5xx
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlPathMatching("/api/carers/[^/]+"))
+                .atPriority(10)
+                .willReturn(okJson("{\"status\":\"ACTIVE\"}")));
     }
 
     private static String bearer(String token) {
@@ -1658,6 +1662,9 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_CONFLICT));
 
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/carers/" + carerId))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
@@ -1807,6 +1814,52 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.status").value(403));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        assertEquals(0, circuitBreakerRegistry.circuitBreaker("booking-service").getMetrics().getNumberOfFailedCalls());
+    }
+
+    @Test
+    void assignCarer_ForeignOrgOrMissingCarer_FailsPreflightBeforeBookingWithoutTrippingCircuitBreaker() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID foreignCarerId = UUID.randomUUID();
+        UUID missingCarerId = UUID.randomUUID();
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + foreignCarerId))
+                .atPriority(1)
+                .willReturn(aResponse()
+                        .withStatus(403)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"type\":\"urn:sanitas:error:forbidden\",\"status\":403,\"detail\":\"Caller is not authorised for this organisation\"}")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + missingCarerId))
+                .atPriority(1)
+                .willReturn(aResponse()
+                        .withStatus(404)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"type\":\"urn:sanitas:error:not-found\",\"status\":404,\"detail\":\"Carer not found\"}")));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + foreignCarerId + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + missingCarerId + "\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_NOT_FOUND))
+                .andExpect(jsonPath("$.status").value(404));
+
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/carers/" + foreignCarerId))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(adminUserJwt))));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/carers/" + missingCarerId))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(adminUserJwt))));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        assertEquals(0, circuitBreakerRegistry.circuitBreaker("carer-service").getMetrics().getNumberOfFailedCalls());
         assertEquals(0, circuitBreakerRegistry.circuitBreaker("booking-service").getMetrics().getNumberOfFailedCalls());
     }
 

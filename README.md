@@ -350,6 +350,8 @@ OIDC_JWK_SET_URI=http://127.0.0.1:8009/oauth2/jwks
 OIDC_TOKEN_URI=http://127.0.0.1:8009/oauth2/token
 ORCHESTRATOR_OAUTH2_CLIENT_ID=booking-orchestration-service
 ORCHESTRATOR_OAUTH2_CLIENT_SECRET=local-dev-orchestrator-secret
+RECONCILER_OAUTH2_CLIENT_ID=booking-orchestration-reconciler
+RECONCILER_OAUTH2_CLIENT_SECRET=local-dev-reconciler-secret
 ```
 
 ### Service Ports
@@ -376,7 +378,10 @@ ORCHESTRATOR_OAUTH2_CLIENT_SECRET=local-dev-orchestrator-secret
 - **Fresh databases:** Flyway applies `V1` (baseline tables), `V2` (`NOT NULL`, `CHECK`, `UNIQUE`, `FOREIGN KEY` constraints, and query indexes), `V3` (`version BIGINT NOT NULL DEFAULT 0` optimistic locking columns on `bookings` and `carers`), `booking-service` `V4` (`bookings.assignment_token` + `booking_idempotency_records`) & `V5` (`organisation_id` tenancy + `created_by`/`updated_by`/`booked_by`/`cancelled_by`/`completed_by` audit columns), PostgreSQL-only `carer-service` `V4` (`btree_gist` + `EXCLUDE USING gist` enforcing non-overlapping half-open `[start_time, end_time)` availability blocks per carer), `carer-service` `V5` (`carer_idempotency_records`), and `carer-service` `V6` (`organisation_id` tenancy + `created_by`/`updated_by` audit columns).
 - **Pre-existing `ddl-auto: update` databases:** With `spring.flyway.baseline-on-migrate: true` and `baseline-version: 1`, Flyway automatically baselines non-empty schemas at version `1` and applies `V2+` in place without dropping data.
 - **Operational note:** If a pre-existing database contains legacy rows violating `V2` or `V4` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate or overlapping carer availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup. `V4` also requires the `btree_gist` extension to be installed or creatable by the migration role.
-- **Mixed-version cutover & rollback (`V3`/`V4`):** Older `booking-service` and `carer-service` instances do not check or increment `version` and do not acquire `SELECT ... FOR UPDATE` on carer rows. Drain or replace all older writer instances before relying on optimistic locking or serialized carer-row guarantees (do not run mixed-version write pools). Because `V3` is additive (`version BIGINT NOT NULL DEFAULT 0`), an emergency binary rollback can still read/write the schema, though concurrency guarantees resume only once all writers run the upgraded version. `carer-service` also bounds PostgreSQL `lock_timeout` (`3s`) and `statement_timeout` (`4s`) below the orchestrator's `5s` client deadline so lock contention returns HTTP `409 Conflict` rather than committing after client timeout.
+- **Mixed-version cutover & rollback (`V3`–`V6`):**
+  - Drain or replace all older writer instances before migrating (`V3`–`V6`): pre-`V3` writers do not maintain `@Version` or carer row locks, and pre-`V5`/`V6` writers do not populate the non-nullable `organisation_id` / `created_by` columns (which intentionally drop their temporary backfill defaults after migration). An emergency binary rollback past `V5`/`V6` therefore requires restoring a pre-migration backup or applying an explicit operator rollback script rather than running older binaries against the migrated schema.
+  - Pre-existing legacy rows backfilled by `V5`/`V6` receive the sentinel nil UUID (`00000000-0000-0000-0000-000000000000`) for `organisation_id`, which fails closed against every authenticated caller. When upgrading a non-empty database, run a reviewed operator SQL migration to reassign those rows to real organisation UUIDs and flush/rebuild Redis projections created before `organisationId` was included.
+  - Both `booking-service` and `carer-service` bound PostgreSQL `lock_timeout` (`3s`) and `statement_timeout` (`4s`) via JDBC `options` below the orchestrator's `5s` client deadline so DDL or row-lock contention fails cleanly rather than hanging or committing after client timeout.
 
 ## 🎯 Eligibility Rules
 
@@ -447,6 +452,10 @@ The booking orchestration service implements a **synchronous orchestration patte
 ### Two-Phase Booking Assignment
 
 ```
+0. Preflight: Verify Carer Access & Tenancy
+   - GET from carer-service /api/carers/{carerId} with the caller's user JWT
+   - Rejects missing or cross-organisation carers (403/404) before booking
+
 1. Phase 1: Assign Booking
    - POST to booking-service /book (optimistically locked)
    - Transitions OPEN -> BOOKED (locking shift times as immutable)
