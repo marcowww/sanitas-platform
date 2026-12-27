@@ -1,5 +1,6 @@
 package com.healthcare.staffing.booking.domain;
 
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
@@ -15,6 +16,10 @@ public class Booking {
     @Id
     @Column(name = "id", nullable = false)
     private UUID id;
+
+    @NotNull
+    @Column(name = "organisation_id", nullable = false)
+    private UUID organisationId = SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID;
     
     @NotNull
     @Column(name = "facility_id", nullable = false)
@@ -70,6 +75,22 @@ public class Booking {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @NotNull
+    @Column(name = "created_by", nullable = false, length = 255)
+    private String createdBy = "SYSTEM:unspecified";
+
+    @Column(name = "updated_by", length = 255)
+    private String updatedBy;
+
+    @Column(name = "booked_by", length = 255)
+    private String bookedBy;
+
+    @Column(name = "cancelled_by", length = 255)
+    private String cancelledBy;
+
+    @Column(name = "completed_by", length = 255)
+    private String completedBy;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -83,7 +104,15 @@ public class Booking {
     public Booking(UUID facilityId, String shift, LocalDateTime startTime, LocalDateTime endTime,
                   String grade, BigDecimal hourlyRate, String location, String specialRequirements,
                   List<String> requiredQualifications) {
+        this(SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID, facilityId, shift, startTime, endTime,
+                grade, hourlyRate, location, specialRequirements, requiredQualifications, "SYSTEM:unspecified");
+    }
+
+    public Booking(UUID organisationId, UUID facilityId, String shift, LocalDateTime startTime, LocalDateTime endTime,
+                  String grade, BigDecimal hourlyRate, String location, String specialRequirements,
+                  List<String> requiredQualifications, String createdBy) {
         this();
+        this.organisationId = organisationId;
         this.facilityId = facilityId;
         this.shift = shift;
         this.startTime = startTime;
@@ -93,6 +122,7 @@ public class Booking {
         this.location = location;
         this.specialRequirements = specialRequirements;
         this.requiredQualifications = requiredQualifications;
+        this.createdBy = createdBy;
     }
 
     @PreUpdate
@@ -103,6 +133,9 @@ public class Booking {
     // Getters and Setters
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
+
+    public UUID getOrganisationId() { return organisationId; }
+    public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
 
     public UUID getFacilityId() { return facilityId; }
     public void setFacilityId(UUID facilityId) { this.facilityId = facilityId; }
@@ -145,6 +178,21 @@ public class Booking {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public String getCreatedBy() { return createdBy; }
+    public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
+
+    public String getUpdatedBy() { return updatedBy; }
+    public void setUpdatedBy(String updatedBy) { this.updatedBy = updatedBy; }
+
+    public String getBookedBy() { return bookedBy; }
+    public void setBookedBy(String bookedBy) { this.bookedBy = bookedBy; }
+
+    public String getCancelledBy() { return cancelledBy; }
+    public void setCancelledBy(String cancelledBy) { this.cancelledBy = cancelledBy; }
+
+    public String getCompletedBy() { return completedBy; }
+    public void setCompletedBy(String completedBy) { this.completedBy = completedBy; }
 
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }

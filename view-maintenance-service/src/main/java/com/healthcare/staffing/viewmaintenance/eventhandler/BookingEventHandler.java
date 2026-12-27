@@ -74,6 +74,7 @@ public class BookingEventHandler {
         EligibilityRulesEngine.BookingProjection bookingProjection = 
             new EligibilityRulesEngine.BookingProjection(
                 event.getBookingId(),
+                event.getOrganisationId(),
                 event.getFacilityId(),
                 event.getShift(),
                 event.getGrade(),
@@ -531,6 +532,7 @@ public class BookingEventHandler {
         
         return new EligibleCarerDto(
             carer.getCarerId(),
+            carer.getOrganisationId(),
             carer.getFirstName(),
             carer.getLastName(),
             carer.getEmail(),
@@ -548,6 +550,7 @@ public class BookingEventHandler {
     private EligibleShiftDto createEligibleShiftDto(EligibilityRulesEngine.BookingProjection booking) {
         return new EligibleShiftDto(
             booking.getBookingId(),
+            booking.getOrganisationId(),
             booking.getFacilityId(),
             null, // facilityName not available in projection (would need facility service lookup)
             booking.getShift(),

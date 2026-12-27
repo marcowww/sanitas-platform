@@ -8,6 +8,7 @@ import java.util.UUID;
 
 public record CarerResponse(
         UUID id,
+        UUID organisationId,
         String firstName,
         String lastName,
         String email,
@@ -19,7 +20,9 @@ public record CarerResponse(
         Integer maxTravelDistance,
         Carer.CarerStatus status,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        String createdBy,
+        String updatedBy
 ) {
     public CarerResponse {
         qualifications = qualifications == null ? List.of() : List.copyOf(qualifications);
@@ -28,6 +31,7 @@ public record CarerResponse(
     public static CarerResponse from(Carer carer) {
         return new CarerResponse(
                 carer.getId(),
+                carer.getOrganisationId(),
                 carer.getFirstName(),
                 carer.getLastName(),
                 carer.getEmail(),
@@ -39,7 +43,9 @@ public record CarerResponse(
                 carer.getMaxTravelDistance(),
                 carer.getStatus(),
                 carer.getCreatedAt(),
-                carer.getUpdatedAt()
+                carer.getUpdatedAt(),
+                carer.getCreatedBy(),
+                carer.getUpdatedBy()
         );
     }
 }

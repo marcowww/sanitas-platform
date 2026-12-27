@@ -8,13 +8,16 @@ import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordReposi
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
@@ -29,16 +32,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 @Transactional
 public class BookingService {
-    
+
     private final BookingRepository bookingRepository;
     private final BookingIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
-    
+
     private static final String BOOKING_EVENTS_TOPIC = "booking-events";
     private static final String OPERATION_BOOK = "BOOK";
     private static final String OPERATION_PULLOUT = "PULLOUT";
@@ -52,38 +56,75 @@ public class BookingService {
         this.kafkaTemplate = kafkaTemplate;
     }
 
-    public Booking createBooking(UUID facilityId, String shift, LocalDateTime startTime, 
-                               LocalDateTime endTime, String grade, BigDecimal hourlyRate, 
-                               String location, String specialRequirements, 
-                               List<String> requiredQualifications) {
+    public Booking createBooking(
+            SanitasPrincipal principal,
+            UUID requestedOrganisationId,
+            UUID facilityId,
+            String shift,
+            LocalDateTime startTime,
+            LocalDateTime endTime,
+            String grade,
+            BigDecimal hourlyRate,
+            String location,
+            String specialRequirements,
+            List<String> requiredQualifications) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        UUID organisationId = principal.resolveOrganisationIdForWrite(requestedOrganisationId);
+        principal.requireCanManageFacility(organisationId, facilityId);
+        String actor = principal.auditActor();
+
         if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
             throw new DomainValidationException("endTime must be after startTime");
         }
         BigDecimal normalizedRate = validateAndNormalizeHourlyRate(hourlyRate);
-        
+
         List<String> mutableQualifications = requiredQualifications == null ? null : new ArrayList<>(requiredQualifications);
-        Booking booking = new Booking(facilityId, shift, startTime, endTime, grade, 
-                                     normalizedRate, location, specialRequirements, mutableQualifications);
-        
+        Booking booking = new Booking(
+                organisationId,
+                facilityId,
+                shift,
+                startTime,
+                endTime,
+                grade,
+                normalizedRate,
+                location,
+                specialRequirements,
+                mutableQualifications,
+                actor);
+
         Booking savedBooking = bookingRepository.save(booking);
-        
-        // Emit BookingCreated event
+
+        // Emit BookingCreated event carrying tenancy and authenticated actor
         BookingCreated event = new BookingCreated(
-            savedBooking.getId(), facilityId, shift, startTime, endTime,
-            grade, normalizedRate, location, specialRequirements, requiredQualifications
-        );
-        
+                savedBooking.getId(),
+                organisationId,
+                facilityId,
+                shift,
+                startTime,
+                endTime,
+                grade,
+                normalizedRate,
+                location,
+                specialRequirements,
+                requiredQualifications,
+                actor);
+
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
-        
+
         return savedBooking;
     }
 
-    public Booking updateBooking(UUID bookingId, BookingUpdates updates, String modificationReason) {
+    public Booking updateBooking(
+            SanitasPrincipal principal, UUID bookingId, BookingUpdates updates, String modificationReason) {
+        Objects.requireNonNull(principal, "principal must not be null");
         if (updates == null) {
             throw new DomainValidationException("updates must not be null");
         }
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
+        String actor = principal.auditActor();
 
         if (!booking.canEdit()) {
             throw new DomainConflictException(
@@ -97,9 +138,9 @@ public class BookingService {
                 throw new DomainValidationException("endTime must be after startTime");
             }
         }
-        
+
         Map<String, Object> changedFields = new HashMap<>();
-        
+
         if (updates.getShift() != null && !updates.getShift().equals(booking.getShift())) {
             changedFields.put("shift", changeEntry(booking.getShift(), updates.getShift()));
             booking.setShift(updates.getShift());
@@ -114,7 +155,7 @@ public class BookingService {
             changedFields.put("endTime", changeEntry(booking.getEndTime(), updates.getEndTime()));
             booking.setEndTime(updates.getEndTime());
         }
-        
+
         if (updates.getHourlyRate() != null) {
             BigDecimal newRate = validateAndNormalizeHourlyRate(updates.getHourlyRate());
             if (booking.getHourlyRate() == null || newRate.compareTo(booking.getHourlyRate()) != 0) {
@@ -122,24 +163,24 @@ public class BookingService {
                 booking.setHourlyRate(newRate);
             }
         }
-        
+
         if (updates.getSpecialRequirements() != null
                 && !Objects.equals(updates.getSpecialRequirements(), booking.getSpecialRequirements())) {
             changedFields.put("specialRequirements",
                     changeEntry(booking.getSpecialRequirements(), updates.getSpecialRequirements()));
             booking.setSpecialRequirements(updates.getSpecialRequirements());
         }
-        
+
         if (updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation())) {
             changedFields.put("location", changeEntry(booking.getLocation(), updates.getLocation()));
             booking.setLocation(updates.getLocation());
         }
-        
+
         if (updates.getGrade() != null && !updates.getGrade().equals(booking.getGrade())) {
             changedFields.put("grade", changeEntry(booking.getGrade(), updates.getGrade()));
             booking.setGrade(updates.getGrade());
         }
-        
+
         if (updates.getRequiredQualifications() != null
                 && !Objects.equals(updates.getRequiredQualifications(), booking.getRequiredQualifications())) {
             List<String> oldQualifications = booking.getRequiredQualifications() == null
@@ -149,24 +190,29 @@ public class BookingService {
                     changeEntry(oldQualifications, newQualifications));
             booking.setRequiredQualifications(new ArrayList<>(newQualifications));
         }
-        
+
         if (!changedFields.isEmpty()) {
+            booking.setUpdatedBy(actor);
             Booking savedBooking = bookingRepository.saveAndFlush(booking);
-            
-            // Emit BookingModified event
+
+            // Emit BookingModified event with authenticated actor
             BookingModified event = new BookingModified(
-                    bookingId, changedFields, modificationReason != null ? modificationReason : "");
+                    bookingId, changedFields, modificationReason != null ? modificationReason : "", actor);
             kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
-            
+
             return savedBooking;
         }
-        
+
         return booking;
     }
 
-    public void cancelBooking(UUID bookingId, String cancellationReason, String cancelledBy) {
+    public void cancelBooking(SanitasPrincipal principal, UUID bookingId, String cancellationReason) {
+        Objects.requireNonNull(principal, "principal must not be null");
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
+        String actor = principal.auditActor();
 
         if (!booking.canCancel()) {
             throw new DomainConflictException(
@@ -176,21 +222,35 @@ public class BookingService {
         UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
         booking.setAssignmentToken(null);
+        booking.setBookedBy(null);
+        booking.setCancelledBy(actor);
+        booking.setUpdatedBy(actor);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
         bookingRepository.saveAndFlush(booking);
-        
+
         // Emit BookingCancelled event (preserving former carerId for reconciliation/unblocking)
         BookingCancelled event = new BookingCancelled(
-                bookingId, cancellationReason, cancelledBy, previouslyAssignedCarerId);
+                bookingId, cancellationReason, actor, previouslyAssignedCarerId);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
-    public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
-        bookCarer(bookingId, carerId, bookedBy, null);
+    public void bookCarer(SanitasPrincipal principal, UUID bookingId, UUID carerId) {
+        bookCarer(principal, bookingId, carerId, null);
     }
 
-    public void bookCarer(UUID bookingId, UUID carerId, String bookedBy, String rawIdempotencyKey) {
+    public void bookCarer(SanitasPrincipal principal, UUID bookingId, UUID carerId, String rawIdempotencyKey) {
+        Objects.requireNonNull(principal, "principal must not be null");
         String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+        String actor = principal.auditActor();
+
+        // Fail fast before any DB lookup if a CARER targets another carer's ID
+        principal.requireCanInitiateCarerOperation(carerId);
+
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        principal.requireCanOrchestrateBookingForCarer(booking.getOrganisationId(), booking.getFacilityId(), carerId);
+
         String fingerprint = OPERATION_BOOK + ":" + bookingId + ":" + carerId;
         if (idempotencyKey != null) {
             Optional<BookingIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
@@ -203,36 +263,51 @@ public class BookingService {
             }
         }
 
-        Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
-        
         if (!booking.canBook()) {
             throw new DomainConflictException("Booking is not available for assignment");
         }
-        
+
         booking.setAssignedCarerId(carerId);
         booking.setStatus(Booking.BookingStatus.BOOKED);
         booking.setAssignmentToken(idempotencyKey);
+        booking.setBookedBy(actor);
+        booking.setUpdatedBy(actor);
         bookingRepository.saveAndFlush(booking);
 
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
                     new BookingIdempotencyRecord(idempotencyKey, OPERATION_BOOK, bookingId, carerId, fingerprint));
         }
-        
-        // Emit BookingBooked event
-        BookingBooked event = new BookingBooked(bookingId, carerId, bookedBy);
+
+        // Emit BookingBooked event with unspoofable authenticated actor
+        BookingBooked event = new BookingBooked(bookingId, carerId, actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
-    public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
-        pulloutCarer(bookingId, carerId, pulloutReason, pulloutBy, null, null);
+    public void pulloutCarer(SanitasPrincipal principal, UUID bookingId, UUID carerId, String pulloutReason) {
+        pulloutCarer(principal, bookingId, carerId, pulloutReason, null, null);
     }
 
-    public void pulloutCarer(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy,
-                             String rawIdempotencyKey, String rawExpectedAssignmentToken) {
+    public void pulloutCarer(
+            SanitasPrincipal principal,
+            UUID bookingId,
+            UUID carerId,
+            String pulloutReason,
+            String rawIdempotencyKey,
+            String rawExpectedAssignmentToken) {
+        Objects.requireNonNull(principal, "principal must not be null");
         String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
         String expectedToken = IdempotencyKeys.normalizeOptionalAssignmentToken(rawExpectedAssignmentToken);
+        String actor = principal.auditActor();
+
+        // Fail fast before any DB lookup if a CARER targets another carer's ID
+        principal.requireCanInitiateCarerOperation(carerId);
+
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        principal.requireCanOrchestrateBookingForCarer(booking.getOrganisationId(), booking.getFacilityId(), carerId);
+
         String fingerprint = OPERATION_PULLOUT + ":" + bookingId + ":" + carerId + ":"
                 + (expectedToken != null ? expectedToken : "");
         if (idempotencyKey != null) {
@@ -246,14 +321,11 @@ public class BookingService {
             }
         }
 
-        Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
-
         if (!booking.canPullout()) {
             throw new DomainConflictException(
                     "Carer can only be pulled out from a BOOKED booking (current status: " + booking.getStatus() + ")");
         }
-        
+
         if (!carerId.equals(booking.getAssignedCarerId())) {
             throw new DomainConflictException("Carer is not assigned to this booking");
         }
@@ -261,9 +333,11 @@ public class BookingService {
         if (expectedToken != null && !expectedToken.equals(booking.getAssignmentToken())) {
             throw new DomainConflictException("Booking assignment token does not match current assignment");
         }
-        
+
         booking.setAssignedCarerId(null);
         booking.setAssignmentToken(null);
+        booking.setBookedBy(null);
+        booking.setUpdatedBy(actor);
         booking.setStatus(Booking.BookingStatus.OPEN);
         bookingRepository.saveAndFlush(booking);
 
@@ -271,15 +345,19 @@ public class BookingService {
             idempotencyRecordRepository.saveAndFlush(
                     new BookingIdempotencyRecord(idempotencyKey, OPERATION_PULLOUT, bookingId, carerId, fingerprint));
         }
-        
-        // Emit BookingPullout event
-        BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, pulloutBy);
+
+        // Emit BookingPullout event with unspoofable authenticated actor
+        BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
-    public Booking completeBooking(UUID bookingId) {
+    public Booking completeBooking(SanitasPrincipal principal, UUID bookingId) {
+        Objects.requireNonNull(principal, "principal must not be null");
         Booking booking = bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
+        String actor = principal.auditActor();
 
         if (!booking.canComplete()) {
             throw new DomainConflictException(
@@ -287,26 +365,49 @@ public class BookingService {
         }
 
         booking.setStatus(Booking.BookingStatus.COMPLETED);
+        booking.setCompletedBy(actor);
+        booking.setUpdatedBy(actor);
         Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
         // Emit BookingCompleted event so read projections remove the completed shift
-        BookingCompleted event = new BookingCompleted(savedBooking.getId(), savedBooking.getAssignedCarerId());
+        BookingCompleted event = new BookingCompleted(savedBooking.getId(), savedBooking.getAssignedCarerId(), actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
 
         return savedBooking;
     }
 
     @Transactional(readOnly = true)
-    public Booking getBooking(UUID bookingId) {
-        return bookingRepository.findById(bookingId)
-            .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+    public Booking getBooking(SanitasPrincipal principal, UUID bookingId) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+        authorizeBookingRead(principal, booking);
+        return booking;
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<BookingResponse> getBookings(int page, int size) {
+    public PageResponse<BookingResponse> getBookings(SanitasPrincipal principal, int page, int size) {
+        Objects.requireNonNull(principal, "principal must not be null");
         PageResponse.validatePagination(page, size);
-        Page<Booking> result = bookingRepository.findAll(
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id"))));
+        Pageable pageable = PageRequest.of(
+                page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id")));
+
+        Page<Booking> result;
+        if (principal.isOrgAdmin()) {
+            UUID orgId = principal.requireOrgId();
+            result = bookingRepository.findByOrganisationId(orgId, pageable);
+        } else if (principal.isFacilityManager()) {
+            UUID orgId = principal.requireOrgId();
+            Set<UUID> facilityIds = principal.requireFacilityIds();
+            result = bookingRepository.findByOrganisationIdAndFacilityIdIn(orgId, facilityIds, pageable);
+        } else if (principal.isCarer()) {
+            UUID orgId = principal.requireOrgId();
+            UUID carerId = principal.requireCarerId();
+            result = bookingRepository.findVisibleForCarer(orgId, Booking.BookingStatus.OPEN, carerId, pageable);
+        } else {
+            throw new DomainForbiddenException("Insufficient permissions to list bookings");
+        }
+
         List<BookingResponse> items = result.getContent().stream()
                 .map(BookingResponse::from)
                 .toList();
@@ -318,6 +419,36 @@ public class BookingService {
                 result.getTotalPages(),
                 result.isFirst(),
                 result.isLast());
+    }
+
+    private static void authorizeBookingRead(SanitasPrincipal principal, Booking booking) {
+        if (principal.isSystemReconciler()) {
+            return;
+        }
+        UUID callerOrgId = principal.requireOrgId();
+        if (booking.getOrganisationId() == null || !callerOrgId.equals(booking.getOrganisationId())) {
+            throw new DomainForbiddenException("Caller is not authorised for this booking's organisation");
+        }
+        if (principal.isOrgAdmin()) {
+            return;
+        }
+        if (principal.isFacilityManager()) {
+            Set<UUID> allowedFacilities = principal.requireFacilityIds();
+            if (booking.getFacilityId() == null || !allowedFacilities.contains(booking.getFacilityId())) {
+                throw new DomainForbiddenException("Caller is not authorised for this booking's facility");
+            }
+            return;
+        }
+        if (principal.isCarer()) {
+            UUID callerCarerId = principal.requireCarerId();
+            boolean visibleToCarer = booking.getStatus() == Booking.BookingStatus.OPEN
+                    || callerCarerId.equals(booking.getAssignedCarerId());
+            if (!visibleToCarer) {
+                throw new DomainForbiddenException("Carer is not authorised to view another carer's booking");
+            }
+            return;
+        }
+        throw new DomainForbiddenException("Insufficient permissions to view booking");
     }
 
     static BigDecimal validateAndNormalizeHourlyRate(BigDecimal hourlyRate) {

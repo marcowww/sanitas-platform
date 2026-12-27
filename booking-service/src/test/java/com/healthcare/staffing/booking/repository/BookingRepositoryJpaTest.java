@@ -7,6 +7,8 @@ import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -15,9 +17,11 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -41,6 +45,19 @@ import static org.mockito.Mockito.verify;
         "spring.jpa.hibernate.ddl-auto=validate"
 })
 class BookingRepositoryJpaTest {
+
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+
+    private static SanitasPrincipal adminPrincipal(String sub) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
     @Autowired
     private BookingRepository bookingRepository;
@@ -113,8 +130,9 @@ class BookingRepositoryJpaTest {
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
         BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = adminPrincipal("admin-sub-1");
         Booking created = bookingService.createBooking(
-                UUID.randomUUID(), "DAY",
+                admin, null, UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 3, 2, 8, 0), LocalDateTime.of(2027, 3, 2, 16, 0),
                 "RN", new BigDecimal("40.00"), "London", null, List.of("BLS", "ACLS"));
         entityManager.flush();
@@ -122,18 +140,21 @@ class BookingRepositoryJpaTest {
 
         BookingUpdates firstUpdate = new BookingUpdates();
         firstUpdate.setRequiredQualifications(List.of("BLS", "ICU"));
-        bookingService.updateBooking(created.getId(), firstUpdate, "first change");
+        bookingService.updateBooking(admin, created.getId(), firstUpdate, "first change");
         entityManager.flush();
         entityManager.clear();
 
         BookingUpdates secondUpdate = new BookingUpdates();
         secondUpdate.setRequiredQualifications(List.of("FIRST_AID"));
-        bookingService.updateBooking(created.getId(), secondUpdate, "second change");
+        bookingService.updateBooking(admin, created.getId(), secondUpdate, "second change");
         entityManager.flush();
         entityManager.clear();
 
         Booking reloaded = bookingRepository.findById(created.getId()).orElseThrow();
         assertEquals(List.of("FIRST_AID"), reloaded.getRequiredQualifications());
+        assertEquals(ORG_ID, reloaded.getOrganisationId());
+        assertEquals("admin-sub-1", reloaded.getCreatedBy());
+        assertEquals("admin-sub-1", reloaded.getUpdatedBy());
     }
 
     @Test
@@ -141,11 +162,12 @@ class BookingRepositoryJpaTest {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
         BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = adminPrincipal("admin-sub-lifecycle");
         UUID carerId = UUID.randomUUID();
 
         // OPEN -> update times -> BOOKED -> pullout (OPEN) -> BOOKED -> COMPLETED
         Booking booking = bookingService.createBooking(
-                UUID.randomUUID(), "DAY",
+                admin, null, UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         entityManager.flush();
@@ -154,41 +176,43 @@ class BookingRepositoryJpaTest {
         BookingUpdates timeUpdate = new BookingUpdates();
         timeUpdate.setStartTime(LocalDateTime.of(2027, 4, 1, 9, 0));
         timeUpdate.setEndTime(LocalDateTime.of(2027, 4, 1, 17, 0));
-        bookingService.updateBooking(booking.getId(), timeUpdate, "Shifted by 1h");
+        bookingService.updateBooking(admin, booking.getId(), timeUpdate, "Shifted by 1h");
         entityManager.flush();
         entityManager.clear();
 
-        bookingService.bookCarer(booking.getId(), carerId, "admin");
+        bookingService.bookCarer(admin, booking.getId(), carerId);
         entityManager.flush();
         entityManager.clear();
 
-        bookingService.pulloutCarer(booking.getId(), carerId, "Carer ill", "carer");
+        bookingService.pulloutCarer(admin, booking.getId(), carerId, "Carer ill");
         entityManager.flush();
         entityManager.clear();
 
         Booking reopened = bookingRepository.findById(booking.getId()).orElseThrow();
         assertEquals(Booking.BookingStatus.OPEN, reopened.getStatus());
         assertNull(reopened.getAssignedCarerId());
+        assertNull(reopened.getBookedBy());
 
-        bookingService.bookCarer(booking.getId(), carerId, "admin");
+        bookingService.bookCarer(admin, booking.getId(), carerId);
         entityManager.flush();
         entityManager.clear();
 
-        bookingService.completeBooking(booking.getId());
+        bookingService.completeBooking(admin, booking.getId());
         entityManager.flush();
         entityManager.clear();
 
         Booking completed = bookingRepository.findById(booking.getId()).orElseThrow();
         assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
         assertEquals(carerId, completed.getAssignedCarerId());
+        assertEquals("admin-sub-lifecycle", completed.getCompletedBy());
 
         // Separate BOOKED -> CANCELLED releases assignedCarerId under V2 constraints
         Booking toCancel = bookingService.createBooking(
-                UUID.randomUUID(), "NIGHT",
+                admin, null, UUID.randomUUID(), "NIGHT",
                 LocalDateTime.of(2027, 4, 2, 20, 0), LocalDateTime.of(2027, 4, 3, 8, 0),
                 "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
-        bookingService.bookCarer(toCancel.getId(), carerId, "admin");
-        bookingService.cancelBooking(toCancel.getId(), "Hospital cancelled shift", "hospital");
+        bookingService.bookCarer(admin, toCancel.getId(), carerId);
+        bookingService.cancelBooking(admin, toCancel.getId(), "Hospital cancelled shift");
         entityManager.flush();
         entityManager.clear();
 
@@ -196,6 +220,7 @@ class BookingRepositoryJpaTest {
         assertEquals(Booking.BookingStatus.CANCELLED, cancelled.getStatus());
         assertNull(cancelled.getAssignedCarerId());
         assertNull(cancelled.getAssignmentToken());
+        assertEquals("admin-sub-lifecycle", cancelled.getCancelledBy());
     }
 
     @Test
@@ -203,21 +228,22 @@ class BookingRepositoryJpaTest {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
         BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = adminPrincipal("admin-sub-idem");
         UUID carerId = UUID.randomUUID();
         UUID otherCarerId = UUID.randomUUID();
 
         Booking booking = bookingService.createBooking(
-                UUID.randomUUID(), "DAY",
+                admin, null, UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 4, 5, 8, 0), LocalDateTime.of(2027, 4, 5, 16, 0),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         Booking otherBooking = bookingService.createBooking(
-                UUID.randomUUID(), "NIGHT",
+                admin, null, UUID.randomUUID(), "NIGHT",
                 LocalDateTime.of(2027, 4, 6, 20, 0), LocalDateTime.of(2027, 4, 7, 8, 0),
                 "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
         entityManager.flush();
         entityManager.clear();
 
-        bookingService.bookCarer(booking.getId(), carerId, "coordinator", "saga-book-1");
+        bookingService.bookCarer(admin, booking.getId(), carerId, "saga-book-1");
         entityManager.flush();
         entityManager.clear();
 
@@ -225,6 +251,7 @@ class BookingRepositoryJpaTest {
         assertEquals(Booking.BookingStatus.BOOKED, booked.getStatus());
         assertEquals(carerId, booked.getAssignedCarerId());
         assertEquals("saga-book-1", booked.getAssignmentToken());
+        assertEquals("admin-sub-idem", booked.getBookedBy());
         assertEquals(1L, booked.getVersion());
 
         BookingIdempotencyRecord record = idempotencyRecordRepository.findById("saga-book-1").orElseThrow();
@@ -234,7 +261,7 @@ class BookingRepositoryJpaTest {
         assertFalse(record.isNew());
 
         // Idempotent replay: succeeds with no DB mutation and no duplicate Kafka event
-        bookingService.bookCarer(booking.getId(), carerId, "coordinator", "saga-book-1");
+        bookingService.bookCarer(admin, booking.getId(), carerId, "saga-book-1");
         entityManager.flush();
         entityManager.clear();
 
@@ -246,9 +273,9 @@ class BookingRepositoryJpaTest {
 
         // Reusing the same key for a different carer or booking is rejected with 409 Conflict
         assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(booking.getId(), otherCarerId, "coordinator", "saga-book-1"));
+                () -> bookingService.bookCarer(admin, booking.getId(), otherCarerId, "saga-book-1"));
         assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(otherBooking.getId(), carerId, "coordinator", "saga-book-1"));
+                () -> bookingService.bookCarer(admin, otherBooking.getId(), carerId, "saga-book-1"));
     }
 
     @Test
@@ -256,23 +283,24 @@ class BookingRepositoryJpaTest {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
         BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = adminPrincipal("admin-sub-pullout");
         UUID carerId = UUID.randomUUID();
 
         Booking booking = bookingService.createBooking(
-                UUID.randomUUID(), "DAY",
+                admin, null, UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 4, 8, 8, 0), LocalDateTime.of(2027, 4, 8, 16, 0),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         entityManager.flush();
         entityManager.clear();
 
         // First assignment under token-1
-        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-1:book");
+        bookingService.bookCarer(admin, booking.getId(), carerId, "saga-1:book");
         entityManager.flush();
         entityManager.clear();
 
         // Matching tokenized pullout succeeds and clears assignment token
         bookingService.pulloutCarer(
-                booking.getId(), carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+                admin, booking.getId(), carerId, "Compensation", "saga-1:pullout", "saga-1:book");
         entityManager.flush();
         entityManager.clear();
 
@@ -284,7 +312,7 @@ class BookingRepositoryJpaTest {
 
         // Replay of the same pullout key returns cleanly without a second event or version bump
         bookingService.pulloutCarer(
-                booking.getId(), carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+                admin, booking.getId(), carerId, "Compensation", "saga-1:pullout", "saga-1:book");
         entityManager.flush();
         entityManager.clear();
         assertEquals(2L, bookingRepository.findById(booking.getId()).orElseThrow().getVersion());
@@ -293,7 +321,7 @@ class BookingRepositoryJpaTest {
 
         // Replaying the original book key after pullout acts as a replay of the previously accepted
         // operation (no mutation back to BOOKED and no duplicate BookingBooked event)
-        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-1:book");
+        bookingService.bookCarer(admin, booking.getId(), carerId, "saga-1:book");
         entityManager.flush();
         entityManager.clear();
         Booking stillOpenAfterBookReplay = bookingRepository.findById(booking.getId()).orElseThrow();
@@ -303,7 +331,7 @@ class BookingRepositoryJpaTest {
                 .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
 
         // Reassign the SAME carer under a NEW assignment token (saga-2:book)
-        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", "saga-2:book");
+        bookingService.bookCarer(admin, booking.getId(), carerId, "saga-2:book");
         entityManager.flush();
         entityManager.clear();
 
@@ -315,7 +343,7 @@ class BookingRepositoryJpaTest {
 
         // Stale compensation carrying saga-1:book must NOT undo the newer saga-2:book assignment
         assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
-                booking.getId(), carerId, "Stale compensation", "orchestrator", "saga-1:stale-comp", "saga-1:book"));
+                admin, booking.getId(), carerId, "Stale compensation", "saga-1:stale-comp", "saga-1:book"));
 
         Booking stillBooked = bookingRepository.findById(booking.getId()).orElseThrow();
         assertEquals(Booking.BookingStatus.BOOKED, stillBooked.getStatus());
@@ -326,7 +354,7 @@ class BookingRepositoryJpaTest {
                 .send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
 
         // Cancelling a booked shift also clears assignmentToken
-        bookingService.cancelBooking(booking.getId(), "Ward closed", "hospital");
+        bookingService.cancelBooking(admin, booking.getId(), "Ward closed");
         entityManager.flush();
         entityManager.clear();
 

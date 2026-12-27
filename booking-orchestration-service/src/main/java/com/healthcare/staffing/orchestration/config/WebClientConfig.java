@@ -24,7 +24,7 @@ public class WebClientConfig {
                     ClientRequest enrichedRequest = ClientRequest.from(request)
                             .headers(headers -> {
                                 headers.set(CorrelationIds.HEADER_NAME, correlationId);
-                                if (userJwt != null) {
+                                if (headers.getFirst(HttpHeaders.AUTHORIZATION) == null && userJwt != null) {
                                     headers.set(HttpHeaders.AUTHORIZATION, SanitasJwtClaims.BEARER_PREFIX + userJwt);
                                 }
                             })

@@ -20,7 +20,7 @@ public class BookingPullout extends BookingEvent {
     }
 
     public BookingPullout(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
-        super(bookingId, "BookingPullout");
+        super(bookingId, "BookingPullout", pulloutBy);
         this.carerId = carerId;
         this.pulloutReason = pulloutReason;
         this.pulloutBy = pulloutBy;

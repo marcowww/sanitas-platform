@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.UUID;
 
 public class BookingCreated extends BookingEvent {
+    private UUID organisationId;
+
     @NotNull
     private UUID facilityId;
     
@@ -43,7 +45,17 @@ public class BookingCreated extends BookingEvent {
                          LocalDateTime startTime, LocalDateTime endTime, 
                          String grade, BigDecimal hourlyRate, String location,
                          String specialRequirements, List<String> requiredQualifications) {
-        super(bookingId, "BookingCreated");
+        this(bookingId, null, facilityId, shift, startTime, endTime, grade, hourlyRate,
+                location, specialRequirements, requiredQualifications, null);
+    }
+
+    public BookingCreated(UUID bookingId, UUID organisationId, UUID facilityId, String shift,
+                         LocalDateTime startTime, LocalDateTime endTime,
+                         String grade, BigDecimal hourlyRate, String location,
+                         String specialRequirements, List<String> requiredQualifications,
+                         String actorId) {
+        super(bookingId, "BookingCreated", actorId);
+        this.organisationId = organisationId;
         this.facilityId = facilityId;
         this.shift = shift;
         this.startTime = startTime;
@@ -56,6 +68,7 @@ public class BookingCreated extends BookingEvent {
     }
 
     // Getters
+    public UUID getOrganisationId() { return organisationId; }
     public UUID getFacilityId() { return facilityId; }
     public String getShift() { return shift; }
     public LocalDateTime getStartTime() { return startTime; }

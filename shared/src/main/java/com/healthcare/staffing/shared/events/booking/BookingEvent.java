@@ -19,21 +19,30 @@ public abstract class BookingEvent {
     @NotNull
     private String eventId;
 
+    private String actorId;
+
     // Default constructor for Jackson
     protected BookingEvent() {
     }
 
     protected BookingEvent(UUID bookingId, String eventType) {
+        this(bookingId, eventType, null);
+    }
+
+    protected BookingEvent(UUID bookingId, String eventType, String actorId) {
         this.bookingId = bookingId;
         this.eventType = eventType;
         this.timestamp = LocalDateTime.now();
         this.eventId = UUID.randomUUID().toString();
+        this.actorId = actorId;
     }
 
     public UUID getBookingId() { return bookingId; }
     public String getEventType() { return eventType; }
     public LocalDateTime getTimestamp() { return timestamp; }
     public String getEventId() { return eventId; }
+    public String getActorId() { return actorId; }
+    public void setActorId(String actorId) { this.actorId = actorId; }
 
     @Override
     public String toString() {

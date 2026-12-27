@@ -31,6 +31,20 @@ public abstract class BaseApiExceptionHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(BaseApiExceptionHandler.class);
 
+    @ExceptionHandler(DomainForbiddenException.class)
+    public ResponseEntity<ProblemDetail> handleForbidden(
+            DomainForbiddenException ex, HttpServletRequest request) {
+        logger.warn("Access denied on {} {}", request.getMethod(), request.getRequestURI());
+        ProblemDetail problem = ApiProblemDetails.create(
+                HttpStatus.FORBIDDEN,
+                ApiProblemDetails.TYPE_FORBIDDEN,
+                "Forbidden",
+                ex.getMessage(),
+                "Insufficient permissions to access this resource",
+                request);
+        return ApiProblemDetails.response(problem);
+    }
+
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ProblemDetail> handleNotFound(
             ResourceNotFoundException ex, HttpServletRequest request) {
@@ -224,7 +238,17 @@ public abstract class BaseApiExceptionHandler {
         String title;
         String fallback;
 
-        if (code == HttpStatus.NOT_FOUND.value()) {
+        if (code == HttpStatus.FORBIDDEN.value()) {
+            status = HttpStatus.FORBIDDEN;
+            type = ApiProblemDetails.TYPE_FORBIDDEN;
+            title = "Forbidden";
+            fallback = "Insufficient permissions to access this resource";
+        } else if (code == HttpStatus.UNAUTHORIZED.value()) {
+            status = HttpStatus.UNAUTHORIZED;
+            type = ApiProblemDetails.TYPE_UNAUTHORIZED;
+            title = "Unauthorized";
+            fallback = "Authentication is required to access this resource";
+        } else if (code == HttpStatus.NOT_FOUND.value()) {
             status = HttpStatus.NOT_FOUND;
             type = ApiProblemDetails.TYPE_NOT_FOUND;
             title = "Resource Not Found";

@@ -16,6 +16,7 @@ import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -27,13 +28,13 @@ import java.util.UUID;
 
 @Component
 public class BookingServiceClient {
-    
+
     private static final Logger logger = LoggerFactory.getLogger(BookingServiceClient.class);
-    
+
     private final WebClient webClient;
     private final ServiceProperties serviceProperties;
     private final ServiceTokenProvider serviceTokenProvider;
-    
+
     @Autowired
     public BookingServiceClient(
             WebClient.Builder webClientBuilder,
@@ -42,43 +43,52 @@ public class BookingServiceClient {
         this.serviceProperties = serviceProperties;
         this.serviceTokenProvider = serviceTokenProvider;
         this.webClient = webClientBuilder
-            .baseUrl(serviceProperties.getBookingService().getBaseUrl())
-            .build();
-    }
-    
-    @CircuitBreaker(name = "booking-service", fallbackMethod = "bookCarerFallback")
-    @Retry(name = "booking-service")
-    public void bookCarer(UUID bookingId, UUID carerId, String bookedBy) {
-        executeBookCarer(bookingId, carerId, bookedBy, null);
+                .baseUrl(serviceProperties.getBookingService().getBaseUrl())
+                .build();
     }
 
     @CircuitBreaker(name = "booking-service", fallbackMethod = "bookCarerFallback")
     @Retry(name = "booking-service")
-    public void bookCarer(UUID bookingId, UUID carerId, String bookedBy, String idempotencyKey) {
-        executeBookCarer(bookingId, carerId, bookedBy, idempotencyKey);
+    public void bookCarer(UUID bookingId, UUID carerId, String idempotencyKey) {
+        executeBookCarer(bookingId, carerId, idempotencyKey, false);
     }
 
-    private void executeBookCarer(UUID bookingId, UUID carerId, String bookedBy, String idempotencyKey) {
+    /**
+     * System-credential rollback path (e.g. rolling back a failed carer removal) authenticated
+     * strictly with {@code internal:reconcile} so an expired user JWT cannot block compensation.
+     */
+    @Retry(name = "booking-service")
+    public void reconcileBookCarer(UUID bookingId, UUID carerId, String idempotencyKey) {
+        executeBookCarer(bookingId, carerId, idempotencyKey, true);
+    }
+
+    private void executeBookCarer(UUID bookingId, UUID carerId, String idempotencyKey, boolean useReconcilerToken) {
         logger.info("Calling booking service to book carer for bookingId={}", bookingId);
 
-        BookCarerRequest request = new BookCarerRequest(carerId, bookedBy);
-        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
+        BookCarerRequest request = new BookCarerRequest(carerId, null);
+        String serviceJwt = useReconcilerToken
+                ? serviceTokenProvider.getReconcilerToken()
+                : serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.post()
-                .uri("/api/bookings/{bookingId}/book", bookingId)
-                .contentType(MediaType.APPLICATION_JSON)
-                .headers(headers -> {
-                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
-                    if (idempotencyKey != null) {
-                        headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
-                    }
-                })
-                .bodyValue(request)
-                .retrieve()
-                .toBodilessEntity()
-                .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
-                .block();
+                    .uri("/api/bookings/{bookingId}/book", bookingId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(headers -> {
+                        if (useReconcilerToken) {
+                            headers.set(HttpHeaders.AUTHORIZATION, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
+                        } else {
+                            headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
+                        }
+                        if (idempotencyKey != null) {
+                            headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
+                        }
+                    })
+                    .bodyValue(request)
+                    .retrieve()
+                    .toBodilessEntity()
+                    .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
+                    .block();
 
             logger.info("Successfully booked carer for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
@@ -115,12 +125,12 @@ public class BookingServiceClient {
         BookingSummary booking;
         try {
             booking = webClient.get()
-                .uri("/api/bookings/{bookingId}", bookingId)
-                .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
-                .retrieve()
-                .bodyToMono(BookingSummary.class)
-                .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
-                .block();
+                    .uri("/api/bookings/{bookingId}", bookingId)
+                    .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
+                    .retrieve()
+                    .bodyToMono(BookingSummary.class)
+                    .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
+                    .block();
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
             logger.error("Booking service failed to load booking for bookingId={} with HTTP status {}",
@@ -156,44 +166,53 @@ public class BookingServiceClient {
         return booking;
     }
 
-    // Compensation path: intentionally NOT gated by the forward 'booking-service' circuit breaker
-    // so prior booking failures cannot short-circuit rollback and leave a booking stuck BOOKED.
+    // User-initiated pullout path (Dual-JWT)
     @Retry(name = "booking-service")
-    public void pulloutCarer(UUID bookingId, UUID carerId, String reason, String pulloutBy) {
-        executePulloutCarer(bookingId, carerId, reason, pulloutBy, null, null);
-    }
-
-    @Retry(name = "booking-service")
-    public void pulloutCarer(UUID bookingId, UUID carerId, String reason, String pulloutBy,
+    public void pulloutCarer(UUID bookingId, UUID carerId, String reason,
                              String idempotencyKey, String expectedAssignmentToken) {
-        executePulloutCarer(bookingId, carerId, reason, pulloutBy, idempotencyKey, expectedAssignmentToken);
+        executePulloutCarer(bookingId, carerId, reason, idempotencyKey, expectedAssignmentToken, false);
     }
 
-    private void executePulloutCarer(UUID bookingId, UUID carerId, String reason, String pulloutBy,
-                                     String idempotencyKey, String expectedAssignmentToken) {
+    // Compensation/reconciliation pullout path: uses system reconciler M2M credentials (internal:reconcile)
+    // and intentionally bypasses the forward 'booking-service' circuit breaker.
+    @Retry(name = "booking-service")
+    public void reconcilePulloutCarer(UUID bookingId, UUID carerId, String reason,
+                                      String idempotencyKey, String expectedAssignmentToken) {
+        executePulloutCarer(bookingId, carerId, reason, idempotencyKey, expectedAssignmentToken, true);
+    }
+
+    private void executePulloutCarer(UUID bookingId, UUID carerId, String reason,
+                                     String idempotencyKey, String expectedAssignmentToken,
+                                     boolean useReconcilerToken) {
         logger.info("Calling booking service to pull out carer for bookingId={}", bookingId);
 
-        PulloutCarerRequest request = new PulloutCarerRequest(carerId, reason, pulloutBy);
-        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
+        PulloutCarerRequest request = new PulloutCarerRequest(carerId, reason, null);
+        String serviceJwt = useReconcilerToken
+                ? serviceTokenProvider.getReconcilerToken()
+                : serviceTokenProvider.getOrchestratorToken();
 
         try {
             webClient.post()
-                .uri("/api/bookings/{bookingId}/pullout", bookingId)
-                .contentType(MediaType.APPLICATION_JSON)
-                .headers(headers -> {
-                    headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
-                    if (idempotencyKey != null) {
-                        headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
-                    }
-                    if (expectedAssignmentToken != null) {
-                        headers.set(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, expectedAssignmentToken);
-                    }
-                })
-                .bodyValue(request)
-                .retrieve()
-                .toBodilessEntity()
-                .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
-                .block();
+                    .uri("/api/bookings/{bookingId}/pullout", bookingId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(headers -> {
+                        if (useReconcilerToken) {
+                            headers.set(HttpHeaders.AUTHORIZATION, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
+                        } else {
+                            headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
+                        }
+                        if (idempotencyKey != null) {
+                            headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
+                        }
+                        if (expectedAssignmentToken != null) {
+                            headers.set(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, expectedAssignmentToken);
+                        }
+                    })
+                    .bodyValue(request)
+                    .retrieve()
+                    .toBodilessEntity()
+                    .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
+                    .block();
 
             logger.info("Successfully pulled out carer for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
@@ -218,14 +237,7 @@ public class BookingServiceClient {
         }
     }
 
-    // Fallback methods (narrowed to CallNotPermittedException so downstream errors propagate intact
-    // and open-CB failures throw base BookingServiceException without triggering @Retry)
-    public void bookCarerFallback(UUID bookingId, UUID carerId, String bookedBy, CallNotPermittedException ex) {
-        throwCircuitBreakerOpen(bookingId, ex);
-    }
-
-    public void bookCarerFallback(UUID bookingId, UUID carerId, String bookedBy, String idempotencyKey,
-                                  CallNotPermittedException ex) {
+    public void bookCarerFallback(UUID bookingId, UUID carerId, String idempotencyKey, CallNotPermittedException ex) {
         throwCircuitBreakerOpen(bookingId, ex);
     }
 

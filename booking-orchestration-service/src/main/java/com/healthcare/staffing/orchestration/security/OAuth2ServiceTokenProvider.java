@@ -8,7 +8,7 @@ import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 import org.springframework.stereotype.Component;
 
 /**
- * Acquires and caches the orchestrator M2M access token via Spring Security's
+ * Acquires and caches the orchestrator and reconciler M2M access tokens via Spring Security's
  * {@link OAuth2AuthorizedClientManager} ({@code client_credentials} grant).
  */
 @Component
@@ -16,6 +16,9 @@ public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
 
     public static final String CLIENT_REGISTRATION_ID = "orchestrator-m2m";
     public static final String PRINCIPAL_NAME = "booking-orchestration-service";
+
+    public static final String RECONCILER_CLIENT_REGISTRATION_ID = "reconciler-m2m";
+    public static final String RECONCILER_PRINCIPAL_NAME = "booking-orchestration-reconciler";
 
     private static final Logger logger = LoggerFactory.getLogger(OAuth2ServiceTokenProvider.class);
 
@@ -27,17 +30,26 @@ public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
 
     @Override
     public String getOrchestratorToken() {
+        return acquireToken(CLIENT_REGISTRATION_ID, PRINCIPAL_NAME, "orchestrator");
+    }
+
+    @Override
+    public String getReconcilerToken() {
+        return acquireToken(RECONCILER_CLIENT_REGISTRATION_ID, RECONCILER_PRINCIPAL_NAME, "reconciler");
+    }
+
+    private String acquireToken(String registrationId, String principalName, String tokenRole) {
         OAuth2AuthorizeRequest authorizeRequest = OAuth2AuthorizeRequest
-                .withClientRegistrationId(CLIENT_REGISTRATION_ID)
-                .principal(PRINCIPAL_NAME)
+                .withClientRegistrationId(registrationId)
+                .principal(principalName)
                 .build();
 
         OAuth2AuthorizedClient authorizedClient;
         try {
             authorizedClient = authorizedClientManager.authorize(authorizeRequest);
         } catch (RuntimeException e) {
-            logger.error("Failed to acquire orchestrator service access token (exception type: {})",
-                    e.getClass().getSimpleName());
+            logger.error("Failed to acquire {} service access token (exception type: {})",
+                    tokenRole, e.getClass().getSimpleName());
             throw new ServiceTokenAcquisitionException("Service authentication provider is currently unavailable", e);
         }
 
@@ -45,7 +57,7 @@ public class OAuth2ServiceTokenProvider implements ServiceTokenProvider {
                 || authorizedClient.getAccessToken() == null
                 || authorizedClient.getAccessToken().getTokenValue() == null
                 || authorizedClient.getAccessToken().getTokenValue().isBlank()) {
-            logger.error("Failed to acquire orchestrator service access token (empty token response)");
+            logger.error("Failed to acquire {} service access token (empty token response)", tokenRole);
             throw new ServiceTokenAcquisitionException("Service authentication provider is currently unavailable", null);
         }
 

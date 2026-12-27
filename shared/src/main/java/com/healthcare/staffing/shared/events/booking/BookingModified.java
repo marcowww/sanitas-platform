@@ -22,7 +22,11 @@ public class BookingModified extends BookingEvent {
     }
 
     public BookingModified(UUID bookingId, Map<String, Object> changedFields, String modificationReason) {
-        super(bookingId, "BookingModified");
+        this(bookingId, changedFields, modificationReason, null);
+    }
+
+    public BookingModified(UUID bookingId, Map<String, Object> changedFields, String modificationReason, String actorId) {
+        super(bookingId, "BookingModified", actorId);
         this.changedFields = changedFields;
         this.modificationReason = modificationReason;
     }

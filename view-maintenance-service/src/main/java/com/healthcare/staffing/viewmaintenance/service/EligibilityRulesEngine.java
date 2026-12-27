@@ -1,5 +1,6 @@
 package com.healthcare.staffing.viewmaintenance.service;
 
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -12,6 +13,14 @@ public class EligibilityRulesEngine {
      * Determines if a carer is eligible for a specific booking based on business rules
      */
     public boolean isCarerEligibleForBooking(CarerProjection carer, BookingProjection booking) {
+
+        // Rule -1: Organisation isolation (PF-33 / #25) - fail closed on missing, nil, or mismatched org
+        if (carer.getOrganisationId() == null
+                || booking.getOrganisationId() == null
+                || SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID.equals(carer.getOrganisationId())
+                || !carer.getOrganisationId().equals(booking.getOrganisationId())) {
+            return false;
+        }
 
         // Rule 0: Only ACTIVE carers are eligible for shift assignment
         if (!"ACTIVE".equals(carer.getStatus())) {
@@ -94,6 +103,7 @@ public class EligibilityRulesEngine {
     // Supporting classes for projections
     public static class CarerProjection {
         private UUID carerId;
+        private UUID organisationId;
         private String firstName;
         private String lastName;
         private String email;
@@ -111,7 +121,15 @@ public class EligibilityRulesEngine {
         public CarerProjection(UUID carerId, String firstName, String lastName, String email, String phone,
                              String grade, List<String> qualifications, 
                              String location, String visaStatus, Integer maxTravelDistance) {
+            this(carerId, null, firstName, lastName, email, phone, grade, qualifications,
+                    location, visaStatus, maxTravelDistance);
+        }
+
+        public CarerProjection(UUID carerId, UUID organisationId, String firstName, String lastName, String email, String phone,
+                             String grade, List<String> qualifications,
+                             String location, String visaStatus, Integer maxTravelDistance) {
             this.carerId = carerId;
+            this.organisationId = organisationId;
             this.firstName = firstName;
             this.lastName = lastName;
             this.email = email;
@@ -125,7 +143,10 @@ public class EligibilityRulesEngine {
         
         public UUID getCarerId() { return carerId; }
         public void setCarerId(UUID carerId) { this.carerId = carerId; }
-        
+
+        public UUID getOrganisationId() { return organisationId; }
+        public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
+
         public String getFirstName() { return firstName; }
         public void setFirstName(String firstName) { this.firstName = firstName; }
         
@@ -159,6 +180,7 @@ public class EligibilityRulesEngine {
     
     public static class BookingProjection {
         private UUID bookingId;
+        private UUID organisationId;
         private UUID facilityId;
         private String shift;
         private String grade;
@@ -176,7 +198,16 @@ public class EligibilityRulesEngine {
                                java.math.BigDecimal hourlyRate, List<String> requiredQualifications, 
                                String location, String specialRequirements,
                                java.time.LocalDateTime startTime, java.time.LocalDateTime endTime) {
+            this(bookingId, null, facilityId, shift, grade, hourlyRate, requiredQualifications,
+                    location, specialRequirements, startTime, endTime);
+        }
+
+        public BookingProjection(UUID bookingId, UUID organisationId, UUID facilityId, String shift, String grade,
+                               java.math.BigDecimal hourlyRate, List<String> requiredQualifications,
+                               String location, String specialRequirements,
+                               java.time.LocalDateTime startTime, java.time.LocalDateTime endTime) {
             this.bookingId = bookingId;
+            this.organisationId = organisationId;
             this.facilityId = facilityId;
             this.shift = shift;
             this.grade = grade;
@@ -190,7 +221,10 @@ public class EligibilityRulesEngine {
         
         public UUID getBookingId() { return bookingId; }
         public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
-        
+
+        public UUID getOrganisationId() { return organisationId; }
+        public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
+
         public UUID getFacilityId() { return facilityId; }
         public void setFacilityId(UUID facilityId) { this.facilityId = facilityId; }
         

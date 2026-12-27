@@ -1,5 +1,6 @@
 package com.healthcare.staffing.carer.domain;
 
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
@@ -14,6 +15,10 @@ public class Carer {
     @Id
     @Column(name = "id", nullable = false)
     private UUID id;
+
+    @NotNull
+    @Column(name = "organisation_id", nullable = false)
+    private UUID organisationId = SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID;
     
     @NotNull
     @Column(name = "first_name", nullable = false)
@@ -63,6 +68,13 @@ public class Carer {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    @NotNull
+    @Column(name = "created_by", nullable = false, length = 255)
+    private String createdBy = "SYSTEM:unspecified";
+
+    @Column(name = "updated_by", length = 255)
+    private String updatedBy;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -76,7 +88,15 @@ public class Carer {
     public Carer(String firstName, String lastName, String email, String phone, 
                 String location, String grade, List<String> qualifications, 
                 String visaStatus, Integer maxTravelDistance) {
+        this(SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID, firstName, lastName, email, phone,
+                location, grade, qualifications, visaStatus, maxTravelDistance, "SYSTEM:unspecified");
+    }
+
+    public Carer(UUID organisationId, String firstName, String lastName, String email, String phone,
+                String location, String grade, List<String> qualifications,
+                String visaStatus, Integer maxTravelDistance, String createdBy) {
         this();
+        this.organisationId = organisationId;
         this.firstName = firstName;
         this.lastName = lastName;
         this.email = email;
@@ -86,6 +106,7 @@ public class Carer {
         this.qualifications = qualifications;
         this.visaStatus = visaStatus;
         this.maxTravelDistance = maxTravelDistance;
+        this.createdBy = createdBy;
     }
 
     @PreUpdate
@@ -96,6 +117,9 @@ public class Carer {
     // Getters and Setters
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
+
+    public UUID getOrganisationId() { return organisationId; }
+    public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
 
     public String getFirstName() { return firstName; }
     public void setFirstName(String firstName) { this.firstName = firstName; }
@@ -132,6 +156,12 @@ public class Carer {
 
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public String getCreatedBy() { return createdBy; }
+    public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
+
+    public String getUpdatedBy() { return updatedBy; }
+    public void setUpdatedBy(String updatedBy) { this.updatedBy = updatedBy; }
 
     public Long getVersion() { return version; }
 

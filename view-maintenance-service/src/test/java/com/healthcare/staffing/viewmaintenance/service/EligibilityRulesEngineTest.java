@@ -16,6 +16,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @ExtendWith(MockitoExtension.class)
 class EligibilityRulesEngineTest {
 
+    private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID ORG_B = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
     private EligibilityRulesEngine eligibilityRulesEngine;
 
     @BeforeEach
@@ -27,12 +30,12 @@ class EligibilityRulesEngineTest {
     void isCarerEligibleForBooking_SameGradeAndQualifications_ShouldReturnTrue() {
         // Arrange
         EligibilityRulesEngine.CarerProjection carer = new EligibilityRulesEngine.CarerProjection(
-                UUID.randomUUID(), "Test", "Carer", "carer@example.test", "000", "RN",
+                UUID.randomUUID(), ORG_A, "Test", "Carer", "carer@example.test", "000", "RN",
                 List.of("BLS", "ACLS"), "London", "CITIZEN", 50
         );
 
         EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
-                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                UUID.randomUUID(), ORG_A, UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null,
                 LocalDateTime.now().plusDays(1), LocalDateTime.now().plusDays(1).plusHours(8)
         );
@@ -42,6 +45,24 @@ class EligibilityRulesEngineTest {
 
         // Assert
         assertTrue(result);
+    }
+
+    @Test
+    void isCarerEligibleForBooking_CrossOrgOrMissingOrg_ShouldFailClosed() {
+        EligibilityRulesEngine.CarerProjection carerOrgA = new EligibilityRulesEngine.CarerProjection(
+                UUID.randomUUID(), ORG_A, "Test", "Carer", "carer@example.test", "000", "RN",
+                List.of("BLS"), "London", "CITIZEN", 50);
+        EligibilityRulesEngine.BookingProjection bookingOrgB = new EligibilityRulesEngine.BookingProjection(
+                UUID.randomUUID(), ORG_B, UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                List.of("BLS"), "London", null,
+                LocalDateTime.of(2027, 1, 1, 8, 0), LocalDateTime.of(2027, 1, 1, 16, 0));
+        EligibilityRulesEngine.BookingProjection bookingNoOrg = new EligibilityRulesEngine.BookingProjection(
+                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                List.of("BLS"), "London", null,
+                LocalDateTime.of(2027, 1, 1, 8, 0), LocalDateTime.of(2027, 1, 1, 16, 0));
+
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carerOrgA, bookingOrgB));
+        assertFalse(eligibilityRulesEngine.isCarerEligibleForBooking(carerOrgA, bookingNoOrg));
     }
 
     @Test
@@ -89,11 +110,11 @@ class EligibilityRulesEngineTest {
     @Test
     void isCarerEligibleForBooking_NoRequiredQualifications_ShouldAcceptCarerWithoutQualifications() {
         EligibilityRulesEngine.CarerProjection carer = new EligibilityRulesEngine.CarerProjection(
-                UUID.randomUUID(), "Test", "Carer", "carer@example.test", "000", "RN",
+                UUID.randomUUID(), ORG_A, "Test", "Carer", "carer@example.test", "000", "RN",
                 null, "London", "CITIZEN", 50
         );
         EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
-                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                UUID.randomUUID(), ORG_A, UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
                 List.of(), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
                 LocalDateTime.of(2027, 1, 1, 16, 0)
         );
@@ -119,11 +140,11 @@ class EligibilityRulesEngineTest {
     @Test
     void isCarerEligibleForBooking_RejectsInactiveAndSuspendedCarers() {
         EligibilityRulesEngine.CarerProjection carer = new EligibilityRulesEngine.CarerProjection(
-                UUID.randomUUID(), "Test", "Carer", "carer@example.test", "000", "RN",
+                UUID.randomUUID(), ORG_A, "Test", "Carer", "carer@example.test", "000", "RN",
                 List.of("BLS"), "London", "CITIZEN", 50
         );
         EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
-                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                UUID.randomUUID(), ORG_A, UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
                 LocalDateTime.of(2027, 1, 1, 16, 0)
         );
@@ -147,7 +168,7 @@ class EligibilityRulesEngineTest {
     @Test
     void isCarerEligibleForBooking_DistinguishesLegacyMissingStatusFromExplicitNullJson() {
         EligibilityRulesEngine.BookingProjection booking = new EligibilityRulesEngine.BookingProjection(
-                UUID.randomUUID(), UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
+                UUID.randomUUID(), ORG_A, UUID.randomUUID(), "Day", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
                 LocalDateTime.of(2027, 1, 1, 16, 0)
         );
@@ -158,6 +179,7 @@ class EligibilityRulesEngineTest {
         String legacyJson = """
                 {
                   "carerId": "%s",
+                  "organisationId": "%s",
                   "firstName": "Test",
                   "lastName": "Carer",
                   "email": "carer@example.test",
@@ -168,7 +190,7 @@ class EligibilityRulesEngineTest {
                   "visaStatus": "CITIZEN",
                   "maxTravelDistance": 50
                 }
-                """.formatted(carerId);
+                """.formatted(carerId, ORG_A);
         EligibilityRulesEngine.CarerProjection legacyCarer =
                 mapper.readValue(legacyJson, EligibilityRulesEngine.CarerProjection.class);
         assertEquals("ACTIVE", legacyCarer.getStatus());
@@ -178,6 +200,7 @@ class EligibilityRulesEngineTest {
         String explicitNullJson = """
                 {
                   "carerId": "%s",
+                  "organisationId": "%s",
                   "firstName": "Test",
                   "lastName": "Carer",
                   "email": "carer@example.test",
@@ -189,7 +212,7 @@ class EligibilityRulesEngineTest {
                   "maxTravelDistance": 50,
                   "status": null
                 }
-                """.formatted(carerId);
+                """.formatted(carerId, ORG_A);
         EligibilityRulesEngine.CarerProjection nullStatusCarer =
                 mapper.readValue(explicitNullJson, EligibilityRulesEngine.CarerProjection.class);
         assertNull(nullStatusCarer.getStatus());

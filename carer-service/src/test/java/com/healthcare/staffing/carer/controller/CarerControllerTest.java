@@ -9,12 +9,15 @@ import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -37,7 +40,9 @@ import java.util.UUID;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -59,6 +64,9 @@ class CarerControllerTest {
 
     private static final String VALID_M2M_TOKEN = "valid-m2m";
     private static final String VALID_M2M_HEADER = SanitasJwtClaims.BEARER_PREFIX + VALID_M2M_TOKEN;
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID FAC_ID = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static final UUID CARER_ID = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
 
     @Autowired
     private MockMvc mockMvc;
@@ -83,11 +91,27 @@ class CarerControllerTest {
     }
 
     private static SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtWithRole(String role) {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role));
+        return jwt()
+                .jwt(j -> {
+                    j.subject("user-" + role.toLowerCase())
+                            .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(role))
+                            .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString());
+                    if (SanitasJwtClaims.ROLE_FACILITY_MANAGER.equals(role)) {
+                        j.claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(FAC_ID.toString()));
+                    }
+                    if (SanitasJwtClaims.ROLE_CARER.equals(role)) {
+                        j.claim(SanitasJwtClaims.CLAIM_CARER_ID, CARER_ID.toString());
+                    }
+                })
+                .authorities(new SimpleGrantedAuthority("ROLE_" + role));
     }
 
     private static SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtWithAuthority(String authority) {
-        return jwt().authorities(new SimpleGrantedAuthority(authority));
+        return jwt()
+                .jwt(j -> j.subject("booking-orchestration-reconciler")
+                        .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, "booking-orchestration-reconciler")
+                        .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE))
+                .authorities(new SimpleGrantedAuthority(authority));
     }
 
     @Test
@@ -168,7 +192,7 @@ class CarerControllerTest {
         Carer carer = new Carer(
                 "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
-        when(carerService.getCarers(0, 10)).thenReturn(new PageResponse<>(
+        when(carerService.getCarers(any(SanitasPrincipal.class), eq(0), eq(10))).thenReturn(new PageResponse<>(
                 List.of(CarerResponse.from(carer)), 0, 10, 1L, 1, true, true));
 
         mockMvc.perform(get("/api/carers")
@@ -181,7 +205,7 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.page").value(0))
                 .andExpect(jsonPath("$.size").value(10));
 
-        when(carerService.getCarers(-1, 20))
+        when(carerService.getCarers(any(SanitasPrincipal.class), eq(-1), eq(20)))
                 .thenThrow(new DomainValidationException("page must be greater than or equal to 0"));
         mockMvc.perform(get("/api/carers")
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -215,7 +239,7 @@ class CarerControllerTest {
                 carerId, bookingId,
                 LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
                 "admin");
-        when(carerService.getCarerAvailabilityBlocks(carerId)).thenReturn(List.of(block));
+        when(carerService.getCarerAvailabilityBlocks(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of(block));
 
         mockMvc.perform(get("/api/carers/{id}/availability/blocks", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
@@ -227,7 +251,7 @@ class CarerControllerTest {
     @Test
     void missingCarerReturnsProblemDetailNotFound() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(carerService.getCarer(carerId))
+        when(carerService.getCarer(any(SanitasPrincipal.class), eq(carerId)))
                 .thenThrow(new ResourceNotFoundException("Carer not found: " + carerId));
 
         mockMvc.perform(get("/api/carers/{id}", carerId)
@@ -273,7 +297,7 @@ class CarerControllerTest {
     @Test
     void duplicateEmailDataIntegrityViolationDoesNotExposeEmailOrSqlConstraint() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(carerService.updateCarer(any(), any(CarerUpdates.class), any()))
+        when(carerService.updateCarer(any(SanitasPrincipal.class), any(), any(CarerUpdates.class), any()))
                 .thenThrow(new DataIntegrityViolationException(
                         "duplicate key value violates unique constraint \"carers_email_key\" Detail: Key (email)=(private.nurse@example.test)"));
 
@@ -292,7 +316,7 @@ class CarerControllerTest {
     @Test
     void unexpectedExceptionReturnsGenericProblemDetail() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(carerService.getCarer(carerId))
+        when(carerService.getCarer(any(SanitasPrincipal.class), eq(carerId)))
                 .thenThrow(new RuntimeException("Sensitive DB failure for +447700900999"));
 
         mockMvc.perform(get("/api/carers/{id}", carerId)
@@ -328,7 +352,7 @@ class CarerControllerTest {
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
         suspended.setId(carerId);
         suspended.setStatus(Carer.CarerStatus.SUSPENDED);
-        when(carerService.updateCarerStatus(carerId, Carer.CarerStatus.SUSPENDED, "Compliance check"))
+        when(carerService.updateCarerStatus(any(SanitasPrincipal.class), eq(carerId), eq(Carer.CarerStatus.SUSPENDED), eq("Compliance check")))
                 .thenReturn(suspended);
 
         mockMvc.perform(put("/api/carers/{id}/status", carerId)
@@ -343,7 +367,7 @@ class CarerControllerTest {
     @Test
     void optimisticLockingFailureReturnsProblemDetailConflict() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(carerService.updateCarer(any(), any(CarerUpdates.class), any()))
+        when(carerService.updateCarer(any(SanitasPrincipal.class), any(), any(CarerUpdates.class), any()))
                 .thenThrow(new ObjectOptimisticLockingFailureException(Carer.class, carerId));
 
         mockMvc.perform(put("/api/carers/{id}", carerId)
@@ -463,7 +487,7 @@ class CarerControllerTest {
                                 """.formatted(bookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).blockAvailability(carerId, start, end, bookingId, "admin", "idem-block-key-1");
+        verify(carerService).blockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(start), eq(end), eq(bookingId), eq("idem-block-key-1"));
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -478,7 +502,7 @@ class CarerControllerTest {
                                 """.formatted(bookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(carerId, bookingId, "admin", "idem-unblock-key-1");
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), eq("idem-unblock-key-1"));
     }
 
     @Test
@@ -730,6 +754,7 @@ class CarerControllerTest {
         LocalDateTime start = LocalDateTime.of(2027, 4, 3, 8, 0);
         LocalDateTime end = LocalDateTime.of(2027, 4, 3, 16, 0);
 
+        // blockedBy/unblockedBy omitted; actor is derived from JWT sub / reconciler client_id
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
                         .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
@@ -738,13 +763,14 @@ class CarerControllerTest {
                                 {
                                   "bookingId": "%s",
                                   "startTime": "2027-04-03T08:00:00",
-                                  "endTime": "2027-04-03T16:00:00",
-                                  "blockedBy": "manager-1"
+                                  "endTime": "2027-04-03T16:00:00"
                                 }
                                 """.formatted(dualBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).blockAvailability(carerId, start, end, dualBookingId, "manager-1", null);
+        ArgumentCaptor<SanitasPrincipal> fmPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
+        verify(carerService).blockAvailability(fmPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(dualBookingId), isNull());
+        assertEquals("user-facility_manager", fmPrincipal.getValue().auditActor());
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -752,13 +778,12 @@ class CarerControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "bookingId": "%s",
-                                  "unblockedBy": "manager-1"
+                                  "bookingId": "%s"
                                 }
                                 """.formatted(dualBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(carerId, dualBookingId, "manager-1", null);
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(dualBookingId), isNull());
 
         // Background system reconciler carries SCOPE_internal:reconcile directly without X-Service-Authorization
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
@@ -769,25 +794,26 @@ class CarerControllerTest {
                                   "bookingId": "%s",
                                   "startTime": "2027-04-03T08:00:00",
                                   "endTime": "2027-04-03T16:00:00",
-                                  "blockedBy": "reconciler"
+                                  "blockedBy": "spoofed-actor"
                                 }
                                 """.formatted(reconcileBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).blockAvailability(carerId, start, end, reconcileBookingId, "reconciler", null);
+        ArgumentCaptor<SanitasPrincipal> recPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
+        verify(carerService).blockAvailability(recPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(reconcileBookingId), isNull());
+        assertEquals("SYSTEM:booking-orchestration-reconciler", recPrincipal.getValue().auditActor());
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
                         .with(jwtWithAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "bookingId": "%s",
-                                  "unblockedBy": "reconciler"
+                                  "bookingId": "%s"
                                 }
                                 """.formatted(reconcileBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(carerId, reconcileBookingId, "reconciler", null);
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(reconcileBookingId), isNull());
     }
 
     @Test
@@ -867,12 +893,27 @@ class CarerControllerTest {
                 .andExpect(status().isNoContent());
 
         verify(carerService).blockAvailability(
-                carerId,
-                LocalDateTime.of(2027, 4, 3, 8, 0),
-                LocalDateTime.of(2027, 4, 3, 16, 0),
-                bookingId,
-                "admin",
-                null);
-        verify(carerService).unblockAvailability(carerId, bookingId, "admin", null);
+                any(SanitasPrincipal.class),
+                eq(carerId),
+                eq(LocalDateTime.of(2027, 4, 3, 8, 0)),
+                eq(LocalDateTime.of(2027, 4, 3, 16, 0)),
+                eq(bookingId),
+                isNull());
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), isNull());
+    }
+
+    @Test
+    void domainForbiddenMapsToProblemDetail403() throws Exception {
+        UUID otherCarerId = UUID.randomUUID();
+        when(carerService.getCarer(any(SanitasPrincipal.class), eq(otherCarerId)))
+                .thenThrow(new DomainForbiddenException("Carer caller can only access their own record"));
+
+        mockMvc.perform(get("/api/carers/{id}", otherCarerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Carer caller can only access their own record"));
     }
 }

@@ -1,13 +1,21 @@
 package com.healthcare.staffing.orchestration.security;
 
 /**
- * Provides the booking orchestrator's OAuth2 M2M service access token for
- * Dual-JWT outbound service-to-service authorization.
+ * Provides OAuth2 M2M service access tokens for outbound Dual-JWT orchestration
+ * ({@code internal:orchestrate}) and system-credential rollback compensation
+ * ({@code internal:reconcile}).
  */
 public interface ServiceTokenProvider {
 
     /**
-     * Acquires (or returns a cached) Bearer access token value for the orchestrator service identity.
+     * Acquires (or returns a cached) Bearer access token value for the orchestrator service identity
+     * ({@code internal:orchestrate}).
      */
     String getOrchestratorToken();
+
+    /**
+     * Acquires (or returns a cached) Bearer access token value for the system reconciler identity
+     * ({@code internal:reconcile}) used on compensation and cleanup paths.
+     */
+    String getReconcilerToken();
 }

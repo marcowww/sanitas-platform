@@ -102,8 +102,12 @@ class BookingOrchestrationIntegrationTest {
     @Autowired
     private TestJwtSupport jwtTestSupport;
 
+    private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID FAC_1 = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+
     private String adminUserJwt;
     private String m2mToken;
+    private String reconcilerToken;
 
     @BeforeEach
     void resetState() {
@@ -112,19 +116,26 @@ class BookingOrchestrationIntegrationTest {
         authorizedClientService.removeAuthorizedClient(
                 OAuth2ServiceTokenProvider.CLIENT_REGISTRATION_ID,
                 OAuth2ServiceTokenProvider.PRINCIPAL_NAME);
+        authorizedClientService.removeAuthorizedClient(
+                OAuth2ServiceTokenProvider.RECONCILER_CLIENT_REGISTRATION_ID,
+                OAuth2ServiceTokenProvider.RECONCILER_PRINCIPAL_NAME);
         adminUserJwt = jwtTestSupport.signUserJwt("synthetic-admin-sub", SanitasJwtClaims.ROLE_ORG_ADMIN);
         m2mToken = jwtTestSupport.signM2mJwt(
                 OAuth2ServiceTokenProvider.PRINCIPAL_NAME,
                 SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE);
-        stubOAuth2TokenEndpoint(m2mToken);
+        reconcilerToken = jwtTestSupport.signM2mJwt(
+                OAuth2ServiceTokenProvider.RECONCILER_PRINCIPAL_NAME,
+                SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE);
+        stubOAuth2TokenEndpoint(m2mToken, reconcilerToken);
     }
 
     private static String bearer(String token) {
         return SanitasJwtClaims.BEARER_PREFIX + token;
     }
 
-    private void stubOAuth2TokenEndpoint(String accessToken) {
+    private void stubOAuth2TokenEndpoint(String orchestratorAccessToken, String reconcilerAccessToken) {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                .withRequestBody(containing("orchestrate"))
                 .willReturn(okJson("""
                         {
                           "access_token": "%s",
@@ -132,7 +143,17 @@ class BookingOrchestrationIntegrationTest {
                           "expires_in": 3600,
                           "scope": "%s"
                         }
-                        """.formatted(accessToken, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE))));
+                        """.formatted(orchestratorAccessToken, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                .withRequestBody(containing("reconcile"))
+                .willReturn(okJson("""
+                        {
+                          "access_token": "%s",
+                          "token_type": "Bearer",
+                          "expires_in": 3600,
+                          "scope": "%s"
+                        }
+                        """.formatted(reconcilerAccessToken, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE))));
     }
 
     private void stubBookingLookup(UUID bookingId, UUID carerId, String startTime, String endTime) {
@@ -195,7 +216,7 @@ class BookingOrchestrationIntegrationTest {
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-01-15T08:00:00")))
                 .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-01-15T16:00:00")))
-                .withRequestBody(matchingJsonPath("$.blockedBy", equalTo("synthetic-admin"))));
+                .withRequestBody(notContaining("synthetic-admin")));
     }
 
     @Test
@@ -232,7 +253,7 @@ class BookingOrchestrationIntegrationTest {
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-02-10T09:00:00")))
                 .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-02-10T17:30:00")))
-                .withRequestBody(matchingJsonPath("$.blockedBy", equalTo("synthetic-admin"))));
+                .withRequestBody(notContaining("synthetic-admin")));
     }
 
     @Test
@@ -270,7 +291,7 @@ class BookingOrchestrationIntegrationTest {
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-03-20T07:00:00")))
                 .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-03-20T19:00:00")))
-                .withRequestBody(matchingJsonPath("$.blockedBy", equalTo("synthetic-admin"))));
+                .withRequestBody(notContaining("synthetic-admin")));
     }
 
     @Test
@@ -287,7 +308,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.title").value("Validation Failed"))
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.correlationId").value("corr-orch-400"))
-                .andExpect(jsonPath("$.errors", hasSize(3)));
+                .andExpect(jsonPath("$.errors", hasSize(2)));
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
@@ -296,14 +317,12 @@ class BookingOrchestrationIntegrationTest {
                                 {
                                   "bookingId": "%s",
                                   "carerId": "%s",
-                                  "bookedBy": "   ",
-                                  "startTime": "2027-01-15T16:00:00",
-                                  "endTime": "2027-01-15T08:00:00"
+                                  "bookedBy": "%s"
                                 }
-                                """.formatted(UUID.randomUUID(), UUID.randomUUID())))
+                                """.formatted(UUID.randomUUID(), UUID.randomUUID(), "x".repeat(256))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors", hasSize(1)))
-                .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy is required")));
+                .andExpect(jsonPath("$.errors[*].message", hasItem("bookedBy must be at most 255 characters")));
 
         mockMvc.perform(post("/api/booking-orchestration/remove-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
@@ -311,7 +330,7 @@ class BookingOrchestrationIntegrationTest {
                         .content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.errors", hasSize(4)));
+                .andExpect(jsonPath("$.errors", hasSize(3)));
     }
 
     @Test
@@ -1648,17 +1667,20 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+        // Rollback compensation authenticates with system reconciler M2M credentials (internal:reconcile)
+        // rather than forwarding the user JWT (PF-34 / #26)
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
-                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
-                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(reconcilerToken)))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
 
-        // M2M token must be cached in memory across all 4 downstream HTTP calls
-        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+        // Orchestrator M2M token cached across forward calls (1 call) + reconciler M2M token (1 call) = 2 calls
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/oauth2/token")));
 
-        // Raw user JWT and M2M JWT must never appear in logs
+        // Raw user JWT, orchestrator M2M JWT, and reconciler M2M JWT must never appear in logs
         String logs = output.getAll();
         assertFalse(logs.contains(facilityManagerJwt));
         assertFalse(logs.contains(m2mToken));
+        assertFalse(logs.contains(reconcilerToken));
     }
 
     @Test
@@ -1675,7 +1697,10 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED));
 
-        String carerJwt = jwtTestSupport.signUserJwt("synthetic-carer-sub", SanitasJwtClaims.ROLE_CARER);
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String carerJwt = jwtTestSupport.signUserJwt(
+                "synthetic-carer-sub", ORG_A, List.of(), carerId, SanitasJwtClaims.ROLE_CARER);
         mockMvc.perform(get("/actuator/info")
                         .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt)))
                 .andExpect(status().isForbidden())
@@ -1686,22 +1711,20 @@ class BookingOrchestrationIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt)))
                 .andExpect(status().isOk());
 
-        UUID bookingId = UUID.randomUUID();
-        UUID carerId = UUID.randomUUID();
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         stubBookingLookup(bookingId, carerId, "2027-05-02T08:00:00", "2027-05-02T16:00:00");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
+        // Carer acting for themselves succeeds without legacy bookedBy field
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "carerId": "%s",
-                                  "bookedBy": "synthetic-carer"
+                                  "carerId": "%s"
                                 }
                                 """.formatted(bookingId, carerId)))
                 .andExpect(status().isOk())
@@ -1711,6 +1734,80 @@ class BookingOrchestrationIntegrationTest {
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(carerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+    }
+
+    @Test
+    void carerTargetingAnotherCarerOrMissingTenancyClaimsReturns403WithoutDownstreamCalls() throws Exception {
+        UUID ownCarerId = UUID.randomUUID();
+        UUID otherCarerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+
+        String carerJwt = jwtTestSupport.signUserJwt(
+                "synthetic-carer-sub", ORG_A, List.of(), ownCarerId, SanitasJwtClaims.ROLE_CARER);
+        String unscopedAdminJwt = jwtTestSupport.signUserJwt(
+                "unscoped-admin-sub", null, List.of(), null, SanitasJwtClaims.ROLE_ORG_ADMIN);
+        String fmMissingFacilitiesJwt = jwtTestSupport.signUserJwt(
+                "unscoped-fm-sub", ORG_A, List.of(), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
+
+        // CARER cannot assign another carerId
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + otherCarerId + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // CARER cannot remove another carerId
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + otherCarerId + "\",\"pulloutReason\":\"Sick\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        // Missing org_id fails closed
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(unscopedAdminJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + ownCarerId + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        // Facility manager missing facility_ids fails closed
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(fmMissingFacilitiesJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + ownCarerId + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        wireMock.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void downstreamForbiddenPropagatesAs403AndDoesNotTripCircuitBreaker() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+                .willReturn(aResponse()
+                        .withStatus(403)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"type\":\"urn:sanitas:error:forbidden\",\"status\":403,\"detail\":\"Caller is not authorised for this booking's facility\"}")));
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + carerId + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+        assertEquals(0, circuitBreakerRegistry.circuitBreaker("booking-service").getMetrics().getNumberOfFailedCalls());
     }
 
     @Test
@@ -1786,7 +1883,7 @@ class BookingOrchestrationIntegrationTest {
                         .withStatus(409)
                         .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
                         .withBody("{\"status\":409,\"detail\":\"Overlapping availability block\"}")));
-        // Simulate caller's forwarded user JWT expiring before compensating pullout runs (tracked in #9 / #26)
+        // Simulate reconciler credential rejected with 401 before compensating pullout runs
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(aResponse()
                         .withStatus(401)
@@ -1852,17 +1949,29 @@ class BookingOrchestrationIntegrationTest {
 
         String signUserJwt(String subject, String... roles) {
             Instant now = Instant.now();
-            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now, now.plusSeconds(3600), roles);
+            List<UUID> defaultFacilities = java.util.Arrays.asList(roles).contains(SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                    ? List.of(FAC_1)
+                    : List.of();
+            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now, now.plusSeconds(3600),
+                    ORG_A, defaultFacilities, null, roles);
+        }
+
+        String signUserJwt(String subject, UUID orgId, List<UUID> facilityIds, UUID carerId, String... roles) {
+            Instant now = Instant.now();
+            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now, now.plusSeconds(3600),
+                    orgId, facilityIds, carerId, roles);
         }
 
         String signExpiredUserJwt(String subject, String... roles) {
             Instant now = Instant.now();
-            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now.minusSeconds(600), now.minusSeconds(300), roles);
+            return encodeUserJwt(trustedEncoder, KEY_ID, subject, now.minusSeconds(600), now.minusSeconds(300),
+                    ORG_A, List.of(), null, roles);
         }
 
         String signUntrustedUserJwt(String subject, String... roles) {
             Instant now = Instant.now();
-            return encodeUserJwt(untrustedEncoder, "untrusted-rsa-key", subject, now, now.plusSeconds(3600), roles);
+            return encodeUserJwt(untrustedEncoder, "untrusted-rsa-key", subject, now, now.plusSeconds(3600),
+                    ORG_A, List.of(), null, roles);
         }
 
         String signM2mJwt(String clientId, String scope) {
@@ -1885,16 +1994,28 @@ class BookingOrchestrationIntegrationTest {
                 String subject,
                 Instant issuedAt,
                 Instant expiresAt,
+                UUID orgId,
+                List<UUID> facilityIds,
+                UUID carerId,
                 String... roles) {
             JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(keyId).build();
-            JwtClaimsSet claims = JwtClaimsSet.builder()
+            JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                     .issuer(TEST_ISSUER)
                     .subject(subject)
                     .issuedAt(issuedAt)
                     .expiresAt(expiresAt)
-                    .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(roles))
-                    .build();
-            return encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+                    .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(roles));
+            if (orgId != null) {
+                claimsBuilder.claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString());
+            }
+            if (facilityIds != null && !facilityIds.isEmpty()) {
+                claimsBuilder.claim(SanitasJwtClaims.CLAIM_FACILITY_IDS,
+                        facilityIds.stream().map(UUID::toString).toList());
+            }
+            if (carerId != null) {
+                claimsBuilder.claim(SanitasJwtClaims.CLAIM_CARER_ID, carerId.toString());
+            }
+            return encoder.encode(JwtEncoderParameters.from(header, claimsBuilder.build())).getTokenValue();
         }
 
         private static KeyPair generateRsaKeyPair() {

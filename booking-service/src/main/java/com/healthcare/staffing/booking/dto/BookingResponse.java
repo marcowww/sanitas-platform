@@ -9,6 +9,7 @@ import java.util.UUID;
 
 public record BookingResponse(
         UUID id,
+        UUID organisationId,
         UUID facilityId,
         String shift,
         LocalDateTime startTime,
@@ -21,7 +22,12 @@ public record BookingResponse(
         UUID assignedCarerId,
         Booking.BookingStatus status,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        String createdBy,
+        String updatedBy,
+        String bookedBy,
+        String cancelledBy,
+        String completedBy
 ) {
     public BookingResponse {
         requiredQualifications = requiredQualifications == null ? List.of() : List.copyOf(requiredQualifications);
@@ -30,6 +36,7 @@ public record BookingResponse(
     public static BookingResponse from(Booking booking) {
         return new BookingResponse(
                 booking.getId(),
+                booking.getOrganisationId(),
                 booking.getFacilityId(),
                 booking.getShift(),
                 booking.getStartTime(),
@@ -42,7 +49,12 @@ public record BookingResponse(
                 booking.getAssignedCarerId(),
                 booking.getStatus(),
                 booking.getCreatedAt(),
-                booking.getUpdatedAt()
+                booking.getUpdatedAt(),
+                booking.getCreatedBy(),
+                booking.getUpdatedBy(),
+                booking.getBookedBy(),
+                booking.getCancelledBy(),
+                booking.getCompletedBy()
         );
     }
 }

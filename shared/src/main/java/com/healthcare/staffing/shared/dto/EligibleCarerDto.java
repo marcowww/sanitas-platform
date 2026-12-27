@@ -5,6 +5,7 @@ import java.util.UUID;
 
 public class EligibleCarerDto {
     private UUID carerId;
+    private UUID organisationId;
     private String firstName;
     private String lastName;
     private String email;
@@ -23,7 +24,15 @@ public class EligibleCarerDto {
     public EligibleCarerDto(UUID carerId, String firstName, String lastName, String email,
                            String phone, String location, String grade, List<String> qualifications,
                            String visaStatus, Integer maxTravelDistance, Double distanceKm, boolean available) {
+        this(carerId, null, firstName, lastName, email, phone, location, grade, qualifications,
+                visaStatus, maxTravelDistance, distanceKm, available);
+    }
+
+    public EligibleCarerDto(UUID carerId, UUID organisationId, String firstName, String lastName, String email,
+                           String phone, String location, String grade, List<String> qualifications,
+                           String visaStatus, Integer maxTravelDistance, Double distanceKm, boolean available) {
         this.carerId = carerId;
+        this.organisationId = organisationId;
         this.firstName = firstName;
         this.lastName = lastName;
         this.email = email;
@@ -40,6 +49,9 @@ public class EligibleCarerDto {
     // Getters and Setters
     public UUID getCarerId() { return carerId; }
     public void setCarerId(UUID carerId) { this.carerId = carerId; }
+
+    public UUID getOrganisationId() { return organisationId; }
+    public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
 
     public String getFirstName() { return firstName; }
     public void setFirstName(String firstName) { this.firstName = firstName; }

@@ -38,28 +38,32 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(4, result.migrationsExecuted);
-        assertEquals("5", result.targetSchemaVersion);
+        assertEquals(5, result.migrationsExecuted);
+        assertEquals("6", result.targetSchemaVersion);
 
         UUID carerId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         Timestamp start = Timestamp.valueOf(LocalDateTime.of(2027, 5, 2, 8, 0));
         Timestamp end = Timestamp.valueOf(LocalDateTime.of(2027, 5, 2, 16, 0));
 
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO carers (id, first_name, last_name, email, phone, location, grade, visa_status, max_travel_distance, status, created_at) " +
-                    "VALUES (?, 'Synthetic', 'Nurse', 'nurse1@example.test', '+440000000001', 'London', 'RN', 'CITIZEN', 30, 'ACTIVE', ?)")) {
+                    "INSERT INTO carers (id, organisation_id, first_name, last_name, email, phone, location, grade, visa_status, max_travel_distance, status, created_at, created_by) " +
+                    "VALUES (?, ?, 'Synthetic', 'Nurse', 'nurse1@example.test', '+440000000001', 'London', 'RN', 'CITIZEN', 30, 'ACTIVE', ?, 'admin-sub-1')")) {
                 ps.setObject(1, carerId);
-                ps.setTimestamp(2, start);
+                ps.setObject(2, orgId);
+                ps.setTimestamp(3, start);
                 assertEquals(1, ps.executeUpdate());
             }
 
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT version FROM carers WHERE id = ?")) {
+                    "SELECT organisation_id, created_by, version FROM carers WHERE id = ?")) {
                 ps.setObject(1, carerId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
+                    assertEquals(orgId, rs.getObject("organisation_id", UUID.class));
+                    assertEquals("admin-sub-1", rs.getString("created_by"));
                     assertEquals(0L, rs.getLong("version"));
                 }
             }
@@ -124,10 +128,11 @@ class CarerFlywayMigrationTest {
             // Negative check 4: negative max_travel_distance fails chk_carers_max_travel_distance
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO carers (id, first_name, last_name, email, phone, location, grade, visa_status, max_travel_distance, status, created_at) " +
-                        "VALUES (?, 'Synthetic', 'BadDist', 'baddist@example.test', '+440000000002', 'London', 'RN', 'CITIZEN', -1, 'ACTIVE', ?)")) {
+                        "INSERT INTO carers (id, organisation_id, first_name, last_name, email, phone, location, grade, visa_status, max_travel_distance, status, created_at, created_by) " +
+                        "VALUES (?, ?, 'Synthetic', 'BadDist', 'baddist@example.test', '+440000000002', 'London', 'RN', 'CITIZEN', -1, 'ACTIVE', ?, 'admin-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setTimestamp(2, start);
+                    ps.setObject(2, orgId);
+                    ps.setTimestamp(3, start);
                     ps.executeUpdate();
                 }
             });
@@ -257,16 +262,18 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(3, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5 executed");
-        assertEquals("5", migrateResult.targetSchemaVersion);
+        assertEquals(4, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5+V6 executed");
+        assertEquals("6", migrateResult.targetSchemaVersion);
 
         // 3. Verify existing carer, qualification, and availability-block data survived intact
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT email, location, max_travel_distance, version FROM carers WHERE id = ?")) {
+                    "SELECT organisation_id, created_by, email, location, max_travel_distance, version FROM carers WHERE id = ?")) {
                 ps.setObject(1, carerId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
+                    assertEquals(new UUID(0L, 0L), rs.getObject("organisation_id", UUID.class));
+                    assertEquals("SYSTEM:legacy", rs.getString("created_by"));
                     assertEquals("legacy@example.test", rs.getString("email"));
                     assertEquals("Bristol", rs.getString("location"));
                     assertEquals(45, rs.getInt("max_travel_distance"));
