@@ -54,6 +54,11 @@ management:
     health:
       show-details: always
 
+sanitas:
+  carer:
+    # SaaS-configured ceiling on carer travel radius preference (km); per-organisation overrides belong in organisation-service (Phase 3)
+    max-travel-distance-limit: ${CARER_MAX_TRAVEL_DISTANCE_LIMIT:250}
+
 logging:
   level:
     com.healthcare.staffing: INFO

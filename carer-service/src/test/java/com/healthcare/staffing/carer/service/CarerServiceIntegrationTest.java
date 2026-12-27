@@ -156,18 +156,21 @@ class CarerServiceIntegrationTest {
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(orgBAdmin, carer.getId()));
         assertThrows(DomainForbiddenException.class, () -> carerService.blockAvailability(orgBAdmin, carer.getId(), start.plusDays(3), end.plusDays(3), UUID.randomUUID()));
 
-        // Carer self-scoping: can read/update own contact fields, CANNOT read another carer
-        // or self-modify eligibility-affecting fields (status, grade, qualifications, visaStatus, maxTravelDistance)
+        // Carer self-scoping: can read/update own contact fields and travel preference within the SaaS cap,
+        // CANNOT read another carer or self-modify admin-verified fields (status, grade, qualifications, visaStatus)
         SanitasPrincipal selfCarer = carerPrincipal("carer-self-sub", ORG_A, carer.getId());
         SanitasPrincipal otherCarer = carerPrincipal("carer-other-sub", ORG_A, UUID.randomUUID());
         assertEquals(carer.getId(), carerService.getCarer(selfCarer, carer.getId()).getId());
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(otherCarer, carer.getId()));
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(otherCarer, carer.getId()));
 
-        CarerUpdates selfContactUpdate = new CarerUpdates();
-        selfContactUpdate.setPhone("+440000000099");
-        Carer updatedBySelf = carerService.updateCarer(selfCarer, carer.getId(), selfContactUpdate, "Updated phone");
+        CarerUpdates selfContactAndDistanceUpdate = new CarerUpdates();
+        selfContactAndDistanceUpdate.setPhone("+440000000099");
+        selfContactAndDistanceUpdate.setMaxTravelDistance(60);
+        Carer updatedBySelf = carerService.updateCarer(
+                selfCarer, carer.getId(), selfContactAndDistanceUpdate, "Updated phone and travel radius");
         assertEquals("+440000000099", updatedBySelf.getPhone());
+        assertEquals(60, updatedBySelf.getMaxTravelDistance());
         assertEquals("carer-self-sub", updatedBySelf.getUpdatedBy());
 
         CarerUpdates statusEscalation = new CarerUpdates();
@@ -190,10 +193,13 @@ class CarerServiceIntegrationTest {
         assertThrows(DomainForbiddenException.class,
                 () -> carerService.updateCarer(selfCarer, carer.getId(), visaEscalation, "self-visa"));
 
-        CarerUpdates distanceEscalation = new CarerUpdates();
-        distanceEscalation.setMaxTravelDistance(200);
-        assertThrows(DomainForbiddenException.class,
-                () -> carerService.updateCarer(selfCarer, carer.getId(), distanceEscalation, "self-distance"));
+        // Exceeding the SaaS maxTravelDistance ceiling is rejected with 400 validation error
+        CarerUpdates overCapDistance = new CarerUpdates();
+        overCapDistance.setMaxTravelDistance(CarerService.DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT + 1);
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), overCapDistance, "over-cap"));
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(admin, carer.getId(), overCapDistance, "over-cap-admin"));
 
         // Facility manager without facility_ids claim fails closed on carer operations
         SanitasPrincipal unscopedFm = SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")

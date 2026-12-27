@@ -17,6 +17,7 @@ import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -41,22 +42,38 @@ public class CarerService {
     private final CarerAvailabilityBlockRepository availabilityBlockRepository;
     private final CarerIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final int maxTravelDistanceLimit;
 
+    public static final int DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT = 250;
     private static final String CARER_EVENTS_TOPIC = "carer-events";
     private static final String OPERATION_BLOCK = "BLOCK";
     private static final String OPERATION_UNBLOCK = "UNBLOCK";
     private static final String IDEMPOTENCY_CONFLICT_MESSAGE =
             "Idempotency-Key was already used with different request parameters";
 
-    @Autowired
     public CarerService(CarerRepository carerRepository,
                        CarerAvailabilityBlockRepository availabilityBlockRepository,
                        CarerIdempotencyRecordRepository idempotencyRecordRepository,
                        KafkaTemplate<String, Object> kafkaTemplate) {
+        this(carerRepository, availabilityBlockRepository, idempotencyRecordRepository,
+                kafkaTemplate, DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT);
+    }
+
+    @Autowired
+    public CarerService(CarerRepository carerRepository,
+                       CarerAvailabilityBlockRepository availabilityBlockRepository,
+                       CarerIdempotencyRecordRepository idempotencyRecordRepository,
+                       KafkaTemplate<String, Object> kafkaTemplate,
+                       @Value("${sanitas.carer.max-travel-distance-limit:" + DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT + "}")
+                       int maxTravelDistanceLimit) {
+        if (maxTravelDistanceLimit <= 0) {
+            throw new IllegalArgumentException("sanitas.carer.max-travel-distance-limit must be positive");
+        }
         this.carerRepository = carerRepository;
         this.availabilityBlockRepository = availabilityBlockRepository;
         this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.maxTravelDistanceLimit = maxTravelDistanceLimit;
     }
 
     public Carer createCarer(
@@ -123,7 +140,8 @@ public class CarerService {
         String actor = principal.auditActor();
 
         // Fail fast before DB lookup if a CARER targets another carer or attempts to self-edit
-        // credential, status, or eligibility-deciding fields (PF-33 / #25)
+        // admin-verified credential or status fields (PF-33 / #25). Carers may update their own
+        // travel preference (maxTravelDistance) within the configured SaaS admin ceiling.
         if (!principal.isOrgAdmin() && !principal.isFacilityManager()) {
             principal.requireCanInitiateCarerOperation(carerId);
             if (updates.getStatus() != null) {
@@ -137,9 +155,6 @@ public class CarerService {
             }
             if (updates.getVisaStatus() != null) {
                 throw new DomainForbiddenException("Carer is not permitted to modify their own visaStatus");
-            }
-            if (updates.getMaxTravelDistance() != null) {
-                throw new DomainForbiddenException("Carer is not permitted to modify their own maxTravelDistance");
             }
         } else {
             principal.requireOrgId();
@@ -411,9 +426,16 @@ public class CarerService {
         }
     }
 
-    private static void validateMaxTravelDistance(Integer maxTravelDistance) {
-        if (maxTravelDistance != null && maxTravelDistance < 0) {
+    private void validateMaxTravelDistance(Integer maxTravelDistance) {
+        if (maxTravelDistance == null) {
+            return;
+        }
+        if (maxTravelDistance < 0) {
             throw new DomainValidationException("maxTravelDistance must be non-negative");
+        }
+        if (maxTravelDistance > maxTravelDistanceLimit) {
+            throw new DomainValidationException(
+                    "maxTravelDistance must not exceed " + maxTravelDistanceLimit);
         }
     }
 
