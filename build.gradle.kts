@@ -47,10 +47,10 @@ subprojects {
             }
             testImplementation("at.yawk.lz4:lz4-java:1.16.0")
             // CVE-2026-93451 / CVE-2026-108106 / CVE-2026-116590 (fixed >= 1.1.10.9)
-            implementation("org.xerial.snappy:snappy-java:1.1.10.12") {
+            implementation("org.xerial.snappy:snappy-java:1.1.10.13") {
                 because("Fixes GHSA-gwq9-9ffj-mvrv, GHSA-q233-g92q-qxp6, GHSA-xqrx-qh46-34m7 in kafka-clients transitive snappy-java 1.1.10.7")
             }
-            testImplementation("org.xerial.snappy:snappy-java:1.1.10.12")
+            testImplementation("org.xerial.snappy:snappy-java:1.1.10.13")
         }
     }
 
