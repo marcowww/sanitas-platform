@@ -2,11 +2,11 @@ import io.spring.gradle.dependencymanagement.dsl.DependencyManagementExtension
 
 plugins {
     java
-    id("org.springframework.boot") version "4.1.3" apply false
+    id("org.springframework.boot") version "4.2.1" apply false
     id("io.spring.dependency-management") version "1.1.7" apply false
 }
 
-val springBootVersion = "4.1.3"
+val springBootVersion = "4.2.1"
 
 allprojects {
     group = "com.healthcare.staffing"
