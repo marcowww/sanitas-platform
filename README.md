@@ -1,6 +1,6 @@
 # Sanitas Platform
 
-An open-source healthcare staffing platform using **Command Query Responsibility Segregation (CQRS)** and event-driven microservices, built with **Java 25 LTS**, **Spring Boot 4.1**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 18**.
+An open-source healthcare staffing platform using **Command Query Responsibility Segregation (CQRS)** and event-driven microservices, built with **Java 25 LTS**, **Spring Boot 4.2**, **Apache Kafka 4 (KRaft)**, **Redis 8**, and **PostgreSQL 18**.
 
 ## 🎯 Mission
 
@@ -176,7 +176,7 @@ Sanitas is actively progressing through **Phase 1 (pilot readiness and safety ga
 ## 🔧 Technology Stack
 
 - **Java 25 LTS** (Temurin 25; enforced via Gradle Java Toolchain)
-- **Spring Boot 4.1.3** (Spring Framework 7, Jackson 3, Hibernate 7, Spring Kafka 4, Spring Data Redis 4)
+- **Spring Boot 4.2.1** (Spring Framework 7, Jackson 3, Hibernate 7, Spring Kafka 4, Spring Data Redis 4)
 - **Resilience4j 2.4.0** (`resilience4j-spring-boot4` + AspectJ) & **Spring Cloud Contract WireMock 5.0.3**
 - **Apache Kafka 4.4.0** (KRaft mode — ZooKeeper-free)
 - **Redis 8.12.2** (Read projections)
