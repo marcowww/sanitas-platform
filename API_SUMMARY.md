@@ -358,7 +358,7 @@ GET /api/read/shift/{shiftId}/eligible-carers?maxDistance=30&sortByDistance=true
       "grade": "RN",
       "qualifications": ["BLS", "ACLS"],
       "maxTravelDistance": 50,
-      "distanceMiles": 15.32,
+      "distanceMiles": 15.08,
       "available": true
     }
   ],
@@ -400,7 +400,7 @@ GET /api/read/carer/{carerId}/eligible-shifts?maxDistance=30&sortByDistance=true
       "specialRequirements": "Control Watford RN open shift",
       "requiredQualifications": ["BLS"],
       "status": "OPEN",
-      "distanceMiles": 15.32
+      "distanceMiles": 15.08
     }
   ],
   "page": 0,

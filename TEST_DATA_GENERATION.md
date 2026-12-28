@@ -64,11 +64,13 @@ python3 scripts/generate-synthetic-data.py --seed 42 --scenario edge-cases --ver
 
 | Control Carer | Location / Radius | Verified Behaviour (`--verify`) |
 |---|---|---|
-| `ctrl_rn_primary` | London Central (`50` mi) | Matches London RN (`0.0` mi) and Watford RN (`~15.3` mi); excluded from Oxford RN (`~51.3` mi > `50` mi platform catchment) and London HCA |
-| `ctrl_rn_narrow_radius` | London Central (`10` mi) | Matches London RN (positive control); soft-excluded from Watford RN (`~15.3` mi > `10` mi carer preference) |
+| `ctrl_rn_primary` | London Central (`50` mi) | Matches London RN (`~0.2` mi) and Watford RN (`~15.1` mi); excluded from Oxford RN (`~51.2` mi > `50` mi platform catchment) and London HCA |
+| `ctrl_rn_narrow_radius` | London Central (`10` mi) | Matches London RN (positive control); soft-excluded from Watford RN (`~15.1` mi > `10` mi carer preference) |
 | `ctrl_hca` | London Central (`50` mi) | Matches London HCA (positive control); excluded from all RN shifts |
-| `ctrl_oxford_rn` | Oxford (`50` mi) | Matches Oxford RN overnight shift (positive control); hard-excluded from London shifts (`~51.3` mi > `50` mi platform catchment) |
+| `ctrl_oxford_rn` | Oxford (`50` mi) | Matches Oxford RN overnight shift (positive control); hard-excluded from London shifts (`~51.4` mi > `50` mi platform catchment) |
 | `ctrl_visa_ineligible` | London Central (`VISA_REQUIRED` -> `NONE`) | Projected `CarerData` returns `200 OK` empty page (`totalElements: 0`), while an unknown UUID returns `404 Not Found` |
+
+Distances are approximate: carer coordinates are rounded to 2 decimal places in events, so a carer and a shift at the same site are not exactly `0.0` miles apart.
 
 ---
 

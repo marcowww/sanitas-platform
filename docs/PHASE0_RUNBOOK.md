@@ -130,6 +130,7 @@ The following items remain intentionally deferred to **Milestone #22 (Pre-Pilot 
 
 ### Write-Side Revalidation & Saga Recovery
 - **Write-side compliance revalidation (`PF-20`, `PF-21`, `#47`, `#48`):** Booking assignment currently enforces `OPEN` status, `ACTIVE` carer, org/facility tenancy, and non-overlapping booked availability on the write side; full write-side revalidation of clinical grade, qualifications, work authorization, shift-time document expiry, and platform catchment lands in Phase 5 (`shared-eligibility`).
+- **Cancellation does not release the availability block (`#9`):** Cancelling a `BOOKED` shift restores the carer's overlapping `OPEN` shifts to the feeds, but the block in `carer_db` remains, so assigning one of them returns `409 Conflict`. An `ORG_ADMIN` token cannot release it (`403`), and `remove-carer` rejects a cancelled shift (`409`). Until `#9`, release it with `PUT /api/carers/{carerId}/availability/unblock` and body `{"bookingId": "<cancelled booking id>"}`, authenticated with an `internal:reconcile` service token (issued locally by `dev-auth-server`).
 - **Best-effort in-memory saga (`RM-11` / `#9`):** Orchestration has no durable `orchestration_db` saga log or crash-recovery reconciliation job yet; uncertain cleanup outcomes surface explicitly as HTTP `500` with `outcome=UNKNOWN`.
 
 ### Events & Advisory Read Projections
