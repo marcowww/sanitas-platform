@@ -41,8 +41,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(5, result.migrationsExecuted);
-        assertEquals("5", result.targetSchemaVersion);
+        assertEquals(6, result.migrationsExecuted);
+        assertEquals("6", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -241,8 +241,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(4, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V5 executed");
-        assertEquals("5", migrateResult.targetSchemaVersion);
+        assertEquals(5, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V6 executed");
+        assertEquals("6", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications (and V5 legacy backfill)
         try (Connection conn = ds.getConnection()) {

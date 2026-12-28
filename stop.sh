@@ -57,6 +57,7 @@ SERVICES=(
   "carer-service"
   "booking-service"
   "booking-orchestration-service"
+  "dev-auth-server"
 )
 
 if [ "$MODE" = "all" ]; then

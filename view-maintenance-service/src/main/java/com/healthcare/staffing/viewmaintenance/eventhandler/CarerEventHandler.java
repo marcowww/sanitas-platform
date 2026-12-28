@@ -85,6 +85,8 @@ public class CarerEventHandler {
                         event.getGrade(),
                         event.getQualifications(),
                         event.getLocation(),
+                        event.getLatitude(),
+                        event.getLongitude(),
                         event.getWorkAuthorization(),
                         event.getMaxTravelDistance(),
                         event.getStatus()
@@ -159,6 +161,13 @@ public class CarerEventHandler {
             }
         }
 
+        EligibilityRulesEngine.CarerScheduleSummary schedule = new EligibilityRulesEngine.CarerScheduleSummary(
+                preservedBookedShifts.stream()
+                        .filter(s -> s.getStartTime() != null && s.getEndTime() != null)
+                        .map(s -> new EligibilityRulesEngine.ScheduledInterval(
+                                s.getBookingId(), s.getStartTime(), s.getEndTime()))
+                        .toList());
+
         Set<UUID> nowEligibleOpenShiftIds = new HashSet<>();
         Set<String> allBookingIds = viewProjectionService.getAllBookingIds();
 
@@ -170,18 +179,21 @@ public class CarerEventHandler {
             EligibilityRulesEngine.BookingProjection booking =
                     viewProjectionService.getBookingData(bookingId);
 
-            if (booking != null
-                    && booking.isOpen()
-                    && !hasTimeConflictWithBookedShifts(booking, preservedBookedShifts)
-                    && eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking)) {
-                nowEligibleOpenShiftIds.add(bookingId);
-                viewProjectionService.putAvailableShiftForCarer(carerId, createEligibleShiftDto(booking, carer));
-                viewProjectionService.putEligibleCarerForShift(bookingId, createEligibleCarerDto(carer, booking));
-            } else {
-                viewProjectionService.removeEligibleCarerFromShift(bookingId, carerId);
-                if (previousOpenShiftIds.contains(bookingId)) {
-                    viewProjectionService.removeAvailableShiftForCarer(carerId, bookingId);
+            if (booking != null && booking.isOpen()) {
+                EligibilityRulesEngine.EligibilityEvaluation evaluation =
+                        eligibilityRulesEngine.evaluate(carer, schedule, booking);
+                if (evaluation.isDefaultFeedMatch()) {
+                    nowEligibleOpenShiftIds.add(bookingId);
+                    viewProjectionService.putAvailableShiftForCarer(
+                            carerId, createEligibleShiftDto(booking, evaluation.distanceMiles()));
+                    viewProjectionService.putEligibleCarerForShift(
+                            bookingId, createEligibleCarerDto(carer, evaluation.distanceMiles()));
+                    continue;
                 }
+            }
+            viewProjectionService.removeEligibleCarerFromShift(bookingId, carerId);
+            if (previousOpenShiftIds.contains(bookingId)) {
+                viewProjectionService.removeAvailableShiftForCarer(carerId, bookingId);
             }
         }
 
@@ -206,22 +218,6 @@ public class CarerEventHandler {
         }
     }
 
-    private static boolean hasTimeConflictWithBookedShifts(
-            EligibilityRulesEngine.BookingProjection candidate,
-            List<EligibleShiftDto> bookedShifts) {
-        if (candidate.getStartTime() == null || candidate.getEndTime() == null) {
-            return false;
-        }
-        for (EligibleShiftDto booked : bookedShifts) {
-            if (booked.getStartTime() != null && booked.getEndTime() != null
-                    && candidate.getStartTime().isBefore(booked.getEndTime())
-                    && booked.getStartTime().isBefore(candidate.getEndTime())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private boolean applyCarerChanges(EligibilityRulesEngine.CarerProjection carer, CarerChanges changes) {
         boolean significantChange = false;
 
@@ -233,6 +229,14 @@ public class CarerEventHandler {
         }
         if (changes.getLocation() != null) {
             carer.setLocation(changes.getLocation());
+            significantChange = true;
+        }
+        if (changes.getLatitude() != null) {
+            carer.setLatitude(changes.getLatitude());
+            significantChange = true;
+        }
+        if (changes.getLongitude() != null) {
+            carer.setLongitude(changes.getLongitude());
             significantChange = true;
         }
         if (changes.getGrade() != null) {
@@ -260,9 +264,7 @@ public class CarerEventHandler {
     }
 
     private EligibleShiftDto createEligibleShiftDto(EligibilityRulesEngine.BookingProjection booking,
-                                                    EligibilityRulesEngine.CarerProjection carer) {
-        double distance = calculateDistance(carer.getLocation(), booking.getLocation());
-
+                                                    Double distanceMiles) {
         return new EligibleShiftDto(
                 booking.getBookingId(),
                 booking.getOrganisationId(),
@@ -277,15 +279,13 @@ public class CarerEventHandler {
                 booking.getSpecialRequirements(),
                 booking.getRequiredQualifications(),
                 "OPEN",
-                distance
+                distanceMiles
         );
     }
 
     private EligibleCarerDto createEligibleCarerDto(
             EligibilityRulesEngine.CarerProjection carer,
-            EligibilityRulesEngine.BookingProjection booking) {
-        double distance = calculateDistance(carer.getLocation(), booking.getLocation());
-
+            Double distanceMiles) {
         return new EligibleCarerDto(
                 carer.getCarerId(),
                 carer.getOrganisationId(),
@@ -295,15 +295,8 @@ public class CarerEventHandler {
                 carer.getGrade(),
                 carer.getQualifications(),
                 carer.getMaxTravelDistance(),
-                distance,
+                distanceMiles,
                 true
         );
-    }
-
-    private double calculateDistance(String location1, String location2) {
-        if (location1 != null && location1.equals(location2)) {
-            return 0.0;
-        }
-        return Math.random() * 50;
     }
 }

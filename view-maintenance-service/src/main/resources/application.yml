@@ -33,6 +33,9 @@ spring:
         spring.json.trusted.packages: "com.healthcare.staffing.shared.events,com.healthcare.staffing.shared.events.booking,com.healthcare.staffing.shared.events.carer"
 
 sanitas:
+  matching:
+    # UK-first hard platform catchment radius in statute miles; carers may only narrow maxTravelDistance below this limit
+    platform-catchment-radius-miles: ${PLATFORM_CATCHMENT_RADIUS_MILES:50}
   kafka:
     topics:
       booking-events:

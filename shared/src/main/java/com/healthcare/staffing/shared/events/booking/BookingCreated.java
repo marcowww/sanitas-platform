@@ -32,6 +32,10 @@ public class BookingCreated extends BookingEvent {
     @NotNull
     private String location;
 
+    private Double latitude;
+
+    private Double longitude;
+
     private String specialRequirements;
 
     @NotNull
@@ -47,6 +51,16 @@ public class BookingCreated extends BookingEvent {
                          String grade, BigDecimal hourlyRate, String location,
                          String specialRequirements, List<String> requiredQualifications,
                          long aggregateVersion, String actorId) {
+        this(bookingId, organisationId, facilityId, shift, startTime, endTime, grade, hourlyRate,
+                location, null, null, specialRequirements, requiredQualifications, aggregateVersion, actorId);
+    }
+
+    public BookingCreated(UUID bookingId, UUID organisationId, UUID facilityId, String shift,
+                         LocalDateTime startTime, LocalDateTime endTime,
+                         String grade, BigDecimal hourlyRate, String location,
+                         Double latitude, Double longitude,
+                         String specialRequirements, List<String> requiredQualifications,
+                         long aggregateVersion, String actorId) {
         super(bookingId, aggregateVersion, actorId);
         this.organisationId = organisationId;
         this.facilityId = facilityId;
@@ -56,6 +70,8 @@ public class BookingCreated extends BookingEvent {
         this.grade = grade;
         this.hourlyRate = hourlyRate;
         this.location = location;
+        this.latitude = latitude;
+        this.longitude = longitude;
         this.specialRequirements = specialRequirements;
         this.requiredQualifications = requiredQualifications;
     }
@@ -83,6 +99,12 @@ public class BookingCreated extends BookingEvent {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    public Double getLatitude() { return latitude; }
+    public void setLatitude(Double latitude) { this.latitude = latitude; }
+
+    public Double getLongitude() { return longitude; }
+    public void setLongitude(Double longitude) { this.longitude = longitude; }
 
     public String getSpecialRequirements() { return specialRequirements; }
     public void setSpecialRequirements(String specialRequirements) { this.specialRequirements = specialRequirements; }

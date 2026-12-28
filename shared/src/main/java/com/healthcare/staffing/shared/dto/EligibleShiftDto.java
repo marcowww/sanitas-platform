@@ -19,7 +19,7 @@ public class EligibleShiftDto {
     private String specialRequirements;
     private List<String> requiredQualifications;
     private String status;
-    private Double distanceKm;
+    private Double distanceMiles;
 
     // Constructors
     public EligibleShiftDto() {}
@@ -27,15 +27,15 @@ public class EligibleShiftDto {
     public EligibleShiftDto(UUID bookingId, UUID facilityId, String facilityName, String shift,
                            LocalDateTime startTime, LocalDateTime endTime, String grade,
                            BigDecimal hourlyRate, String location, String specialRequirements,
-                           List<String> requiredQualifications, String status, Double distanceKm) {
+                           List<String> requiredQualifications, String status, Double distanceMiles) {
         this(bookingId, null, facilityId, facilityName, shift, startTime, endTime, grade,
-                hourlyRate, location, specialRequirements, requiredQualifications, status, distanceKm);
+                hourlyRate, location, specialRequirements, requiredQualifications, status, distanceMiles);
     }
 
     public EligibleShiftDto(UUID bookingId, UUID organisationId, UUID facilityId, String facilityName, String shift,
                            LocalDateTime startTime, LocalDateTime endTime, String grade,
                            BigDecimal hourlyRate, String location, String specialRequirements,
-                           List<String> requiredQualifications, String status, Double distanceKm) {
+                           List<String> requiredQualifications, String status, Double distanceMiles) {
         this.bookingId = bookingId;
         this.organisationId = organisationId;
         this.facilityId = facilityId;
@@ -49,7 +49,7 @@ public class EligibleShiftDto {
         this.specialRequirements = specialRequirements;
         this.requiredQualifications = requiredQualifications;
         this.status = status;
-        this.distanceKm = distanceKm;
+        this.distanceMiles = distanceMiles;
     }
 
     // Getters and Setters
@@ -92,6 +92,6 @@ public class EligibleShiftDto {
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
 
-    public Double getDistanceKm() { return distanceKm; }
-    public void setDistanceKm(Double distanceKm) { this.distanceKm = distanceKm; }
+    public Double getDistanceMiles() { return distanceMiles; }
+    public void setDistanceMiles(Double distanceMiles) { this.distanceMiles = distanceMiles; }
 }

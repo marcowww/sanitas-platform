@@ -18,6 +18,8 @@ public class BookingChanges {
     private BigDecimal hourlyRate;
     private String specialRequirements;
     private String location;
+    private Double latitude;
+    private Double longitude;
     private String grade;
     private List<String> requiredQualifications;
 
@@ -31,6 +33,8 @@ public class BookingChanges {
                 && hourlyRate == null
                 && specialRequirements == null
                 && location == null
+                && latitude == null
+                && longitude == null
                 && grade == null
                 && requiredQualifications == null;
     }
@@ -52,6 +56,12 @@ public class BookingChanges {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    public Double getLatitude() { return latitude; }
+    public void setLatitude(Double latitude) { this.latitude = latitude; }
+
+    public Double getLongitude() { return longitude; }
+    public void setLongitude(Double longitude) { this.longitude = longitude; }
 
     public String getGrade() { return grade; }
     public void setGrade(String grade) { this.grade = grade; }

@@ -392,14 +392,14 @@ CARER_MAX_TRAVEL_DISTANCE_LIMIT=250
 
 The current view-maintenance rules engine evaluates these matching inputs:
 
-1. **Carer Status**: Only `ACTIVE` carers are eligible (`INACTIVE`, `SUSPENDED`, or explicit `null` fail closed)
-2. **Grade Matching**: Carer grade must match booking grade
-3. **Qualifications**: Carer must have all required qualifications
-4. **Distance (Placeholder)**: A mock hash-based distance calculation is compared with the carer's travel limit (replacement tracked in `RM-26` / `#54`)
-5. **Visa Status (Placeholder)**: Hardcoded visa checks and mock facility restrictions are applied (replacement tracked in `RM-26` / `#54` and Phase 5)
-6. **Availability**: Booking assignment, pullout, and shift-time updates apply half-open `[start, end)` overlap checks against projected booked shifts; full availability-block integration and non-mocked rules remain in Phase 1 Track E
+1. **Organisation & Status**: Same non-nil `organisationId`, `OPEN` shift, and `ACTIVE` carer (`INACTIVE`, `SUSPENDED`, or explicit `null` fail closed)
+2. **Grade Matching**: Exact clinical grade match between carer and shift
+3. **Qualifications**: Carer must hold all required qualifications
+4. **Distance & Platform Catchment (UK-first miles, `RM-26` / `#54`)**: Bird's-flight WGS84 Haversine distance (`distanceMiles`) using optional `latitude`/`longitude` (or `0.0` for matching location labels). Distances beyond the configurable hard platform catchment (`PLATFORM_CATCHMENT_RADIUS_MILES`, default **`50` miles**) are hard-excluded (`OUTSIDE_PLATFORM_CATCHMENT`). Carers with no `maxTravelDistance` preference inherit the platform catchment; carers may narrow `maxTravelDistance` below it as a **D-17** soft preference (`EXCEEDS_CARER_TRAVEL_RADIUS`)
+5. **Work Authorization**: Derived `WorkAuthorization` tier (`UNRESTRICTED`/`RESTRICTED` pass; `NONE`/missing fail closed; facility-specific sponsorship and UK Student visa weekly hour rules land in Phase 3/5)
+6. **Hard Availability**: Half-open `[startTime, endTime)` overlap checks against the carer's committed `BOOKED` shifts (back-to-back shifts allowed)
 
-These are interim pre-pilot rules, not an exhaustive or final eligibility policy. See [docs/PHASE0_RUNBOOK.md](docs/PHASE0_RUNBOOK.md) and [ROADMAP.md](ROADMAP.md) for current limitations and planned eligibility phases.
+See [ROADMAP.md](ROADMAP.md) (**D-17**) and [API_SUMMARY.md](API_SUMMARY.md) for the structured hard/soft evaluation contract and planned Phase 2–5 extensions.
 
 ## 🧪 Testing
 
@@ -410,11 +410,15 @@ These are interim pre-pilot rules, not an exhaustive or final eligibility policy
 # Run specific module tests
 ./gradlew :booking-service:test
 
-# Verify wrapper checksums, pinned Compose images/ports, and OSV dependency advisories
-python3 -m unittest scripts/test_check_stack_security.py
+# Run Python unit tests (synthetic generator + stack security & Compose checks)
+python3 -m unittest scripts/test_generate_synthetic_data.py scripts/test_check_stack_security.py -v
 python3 scripts/check-stack-security.py --osv
 
-# Run repeatable Phase 0 synthetic end-to-end check against running local services
+# Preview or run the deterministic, auth-aware synthetic data generator (requires ./start.sh)
+python3 scripts/generate-synthetic-data.py --seed 42 --dry-run
+python3 scripts/generate-synthetic-data.py --seed 42 --verify --yes
+
+# Run repeatable synthetic end-to-end check against running local services (including dev-auth-server)
 python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30
 ```
 

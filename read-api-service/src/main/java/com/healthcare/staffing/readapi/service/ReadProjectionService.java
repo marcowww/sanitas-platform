@@ -2,11 +2,16 @@ package com.healthcare.staffing.readapi.service;
 
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.projection.ProjectionRedisKeys;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +29,25 @@ import java.util.UUID;
 
 @Service
 public class ReadProjectionService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReadProjectionService.class);
+
+    private static final Comparator<EligibleShiftDto> DEFAULT_SHIFT_ORDER = Comparator
+            .comparing(EligibleShiftDto::getStartTime, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(EligibleShiftDto::getBookingId, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private static final Comparator<EligibleShiftDto> DISTANCE_SHIFT_ORDER = Comparator
+            .comparing(EligibleShiftDto::getDistanceMiles, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(DEFAULT_SHIFT_ORDER);
+
+    private static final Comparator<EligibleCarerDto> DEFAULT_CARER_ORDER = Comparator
+            .comparing(EligibleCarerDto::getLastName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+            .thenComparing(EligibleCarerDto::getFirstName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+            .thenComparing(EligibleCarerDto::getCarerId, Comparator.nullsLast(Comparator.naturalOrder()));
+
+    private static final Comparator<EligibleCarerDto> DISTANCE_CARER_ORDER = Comparator
+            .comparing(EligibleCarerDto::getDistanceMiles, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(DEFAULT_CARER_ORDER);
 
     private final RedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
@@ -34,14 +59,29 @@ public class ReadProjectionService {
     }
 
     /**
+     * Verifies Redis connectivity by executing a real {@code PING} command (RM-23 / #36).
+     */
+    public boolean isRedisHealthy() {
+        try {
+            String pong = redisTemplate.execute((RedisCallback<String>) connection -> connection.ping());
+            return "PONG".equalsIgnoreCase(pong);
+        } catch (RuntimeException ex) {
+            log.warn("Read API Redis health check failed: {}", ex.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
      * Retrieves eligible shifts for a specific carer, enforcing caller tenancy and carer self-scoping.
+     * Distinguishes a missing projection ({@link ResourceNotFoundException} -> HTTP 404) from a known
+     * carer with zero eligible shifts (empty list -> HTTP 200) (RM-23 / #36).
      */
     public List<EligibleShiftDto> getEligibleShiftsForCarer(SanitasPrincipal principal, UUID carerId) {
         Objects.requireNonNull(principal, "principal must not be null");
         authorizeCarerProjectionRequest(principal, carerId);
 
-        List<EligibleShiftDto> rawShifts = loadRawEligibleShiftsForCarer(carerId);
         CarerScope carerScope = loadCarerScope(carerId);
+        List<EligibleShiftDto> rawShifts = loadRawEligibleShiftsForCarer(carerId);
         if (carerScope != null) {
             principal.requireCanAccessCarerRecord(carerId, carerScope.organisationId());
         } else if (!rawShifts.isEmpty()) {
@@ -49,13 +89,44 @@ public class ReadProjectionService {
                     "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
                     null);
+        } else {
+            throw new ResourceNotFoundException("Carer projection not found: " + carerId);
         }
 
-        return filterShiftsForPrincipal(principal, rawShifts);
+        return filterShiftsForPrincipal(principal, rawShifts).stream()
+                .sorted(DEFAULT_SHIFT_ORDER)
+                .toList();
+    }
+
+    /**
+     * Retrieves a bounded page of eligible shifts for a carer with optional distance filtering and sorting.
+     */
+    public PageResponse<EligibleShiftDto> getEligibleShiftsForCarerPage(
+            SanitasPrincipal principal,
+            UUID carerId,
+            Double maxDistanceMiles,
+            boolean sortByDistance,
+            int page,
+            int size) {
+        PageResponse.validatePagination(page, size);
+        List<EligibleShiftDto> shifts = getEligibleShiftsForCarer(principal, carerId);
+        if (maxDistanceMiles != null) {
+            shifts = shifts.stream()
+                    .filter(shift -> shift.getDistanceMiles() != null && shift.getDistanceMiles() <= maxDistanceMiles)
+                    .toList();
+        }
+        if (sortByDistance) {
+            shifts = shifts.stream()
+                    .sorted(DISTANCE_SHIFT_ORDER)
+                    .toList();
+        }
+        return PageResponse.slice(shifts, page, size);
     }
 
     /**
      * Retrieves eligible carers for a specific shift, enforcing organisation and facility scoping.
+     * Distinguishes a missing projection ({@link ResourceNotFoundException} -> HTTP 404) from a known
+     * shift with zero eligible carers (empty list -> HTTP 200) (RM-23 / #36).
      */
     public List<EligibleCarerDto> getEligibleCarersForShift(SanitasPrincipal principal, UUID shiftId) {
         Objects.requireNonNull(principal, "principal must not be null");
@@ -67,8 +138,8 @@ public class ReadProjectionService {
             principal.requireFacilityIds();
         }
 
-        List<EligibleCarerDto> rawCarers = loadRawEligibleCarersForShift(shiftId);
         BookingScope bookingScope = loadBookingScope(shiftId);
+        List<EligibleCarerDto> rawCarers = loadRawEligibleCarersForShift(shiftId);
         if (bookingScope != null) {
             principal.requireCanManageFacility(bookingScope.organisationId(), bookingScope.facilityId());
         } else if (!rawCarers.isEmpty()) {
@@ -76,15 +147,44 @@ public class ReadProjectionService {
                     "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
                     null);
+        } else {
+            throw new ResourceNotFoundException("Shift projection not found: " + shiftId);
         }
 
         return rawCarers.stream()
                 .filter(carer -> callerOrgId.equals(carer.getOrganisationId()))
+                .sorted(DEFAULT_CARER_ORDER)
                 .toList();
     }
 
     /**
+     * Retrieves a bounded page of eligible carers for a shift with optional distance filtering and sorting.
+     */
+    public PageResponse<EligibleCarerDto> getEligibleCarersForShiftPage(
+            SanitasPrincipal principal,
+            UUID shiftId,
+            Double maxDistanceMiles,
+            boolean sortByDistance,
+            int page,
+            int size) {
+        PageResponse.validatePagination(page, size);
+        List<EligibleCarerDto> carers = getEligibleCarersForShift(principal, shiftId);
+        if (maxDistanceMiles != null) {
+            carers = carers.stream()
+                    .filter(carer -> carer.getDistanceMiles() != null && carer.getDistanceMiles() <= maxDistanceMiles)
+                    .toList();
+        }
+        if (sortByDistance) {
+            carers = carers.stream()
+                    .sorted(DISTANCE_CARER_ORDER)
+                    .toList();
+        }
+        return PageResponse.slice(carers, page, size);
+    }
+
+    /**
      * Checks if a specific carer-shift combination exists in scoped projections.
+     * Fails with HTTP 404 when either the carer or shift projection does not exist.
      */
     public boolean isCarerEligibleForShift(SanitasPrincipal principal, UUID carerId, UUID shiftId) {
         Objects.requireNonNull(principal, "principal must not be null");
@@ -97,6 +197,13 @@ public class ReadProjectionService {
             } else if (!principal.requireOrgId().equals(bookingScope.organisationId())) {
                 throw new DomainForbiddenException("Caller is not authorised for this shift's organisation");
             }
+        } else if (!loadRawEligibleCarersForShift(shiftId).isEmpty()) {
+            throw new DownstreamServiceException(
+                    "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null);
+        } else {
+            throw new ResourceNotFoundException("Shift projection not found: " + shiftId);
         }
 
         List<EligibleShiftDto> eligibleShifts = getEligibleShiftsForCarer(principal, carerId);
@@ -128,6 +235,15 @@ public class ReadProjectionService {
     }
 
     /**
+     * Paginates scoped eligible shifts filtered by location.
+     */
+    public PageResponse<EligibleShiftDto> getEligibleShiftsForCarerByLocationPage(
+            SanitasPrincipal principal, UUID carerId, String location, int page, int size) {
+        PageResponse.validatePagination(page, size);
+        return PageResponse.slice(getEligibleShiftsForCarerByLocation(principal, carerId, location), page, size);
+    }
+
+    /**
      * Filters scoped eligible carers by grade.
      */
     public List<EligibleCarerDto> getEligibleCarersForShiftByGrade(
@@ -138,42 +254,49 @@ public class ReadProjectionService {
     }
 
     /**
-     * Filters scoped eligible shifts by maximum distance.
+     * Paginates scoped eligible carers filtered by grade.
+     */
+    public PageResponse<EligibleCarerDto> getEligibleCarersForShiftByGradePage(
+            SanitasPrincipal principal, UUID shiftId, String grade, int page, int size) {
+        PageResponse.validatePagination(page, size);
+        return PageResponse.slice(getEligibleCarersForShiftByGrade(principal, shiftId, grade), page, size);
+    }
+
+    /**
+     * Filters scoped eligible shifts by maximum distance in statute miles.
      */
     public List<EligibleShiftDto> getEligibleShiftsForCarerWithinDistance(
-            SanitasPrincipal principal, UUID carerId, double maxDistanceKm) {
+            SanitasPrincipal principal, UUID carerId, double maxDistanceMiles) {
         return getEligibleShiftsForCarer(principal, carerId).stream()
-                .filter(shift -> shift.getDistanceKm() != null && shift.getDistanceKm() <= maxDistanceKm)
+                .filter(shift -> shift.getDistanceMiles() != null && shift.getDistanceMiles() <= maxDistanceMiles)
                 .toList();
     }
 
     /**
-     * Filters scoped eligible carers by maximum distance.
+     * Filters scoped eligible carers by maximum distance in statute miles.
      */
     public List<EligibleCarerDto> getEligibleCarersForShiftWithinDistance(
-            SanitasPrincipal principal, UUID shiftId, double maxDistanceKm) {
+            SanitasPrincipal principal, UUID shiftId, double maxDistanceMiles) {
         return getEligibleCarersForShift(principal, shiftId).stream()
-                .filter(carer -> carer.getDistanceKm() != null && carer.getDistanceKm() <= maxDistanceKm)
+                .filter(carer -> carer.getDistanceMiles() != null && carer.getDistanceMiles() <= maxDistanceMiles)
                 .toList();
     }
 
     /**
-     * Sorts scoped eligible shifts by distance (ascending).
+     * Sorts scoped eligible shifts by distance in statute miles (ascending, nulls last).
      */
     public List<EligibleShiftDto> getEligibleShiftsForCarerSortedByDistance(SanitasPrincipal principal, UUID carerId) {
         return getEligibleShiftsForCarer(principal, carerId).stream()
-                .filter(shift -> shift.getDistanceKm() != null)
-                .sorted((s1, s2) -> Double.compare(s1.getDistanceKm(), s2.getDistanceKm()))
+                .sorted(DISTANCE_SHIFT_ORDER)
                 .toList();
     }
 
     /**
-     * Sorts scoped eligible carers by distance (ascending).
+     * Sorts scoped eligible carers by distance in statute miles (ascending, nulls last).
      */
     public List<EligibleCarerDto> getEligibleCarersForShiftSortedByDistance(SanitasPrincipal principal, UUID shiftId) {
         return getEligibleCarersForShift(principal, shiftId).stream()
-                .filter(carer -> carer.getDistanceKm() != null)
-                .sorted((c1, c2) -> Double.compare(c1.getDistanceKm(), c2.getDistanceKm()))
+                .sorted(DISTANCE_CARER_ORDER)
                 .toList();
     }
 

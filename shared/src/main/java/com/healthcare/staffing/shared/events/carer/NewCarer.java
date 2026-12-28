@@ -23,6 +23,10 @@ public class NewCarer extends CarerEvent {
     @NotNull
     private String location;
 
+    private Double latitude;
+
+    private Double longitude;
+
     @NotNull
     private String grade;
 
@@ -46,11 +50,21 @@ public class NewCarer extends CarerEvent {
                    String location, String grade, List<String> qualifications,
                    WorkAuthorization workAuthorization, Integer maxTravelDistance, String status,
                    long aggregateVersion, String actorId) {
+        this(carerId, organisationId, firstName, lastName, location, null, null, grade,
+                qualifications, workAuthorization, maxTravelDistance, status, aggregateVersion, actorId);
+    }
+
+    public NewCarer(UUID carerId, UUID organisationId, String firstName, String lastName,
+                   String location, Double latitude, Double longitude, String grade, List<String> qualifications,
+                   WorkAuthorization workAuthorization, Integer maxTravelDistance, String status,
+                   long aggregateVersion, String actorId) {
         super(carerId, aggregateVersion, actorId);
         this.organisationId = organisationId;
         this.firstName = firstName;
         this.lastName = lastName;
         this.location = location;
+        this.latitude = latitude;
+        this.longitude = longitude;
         this.grade = grade;
         this.qualifications = qualifications;
         this.workAuthorization = workAuthorization;
@@ -69,6 +83,12 @@ public class NewCarer extends CarerEvent {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    public Double getLatitude() { return latitude; }
+    public void setLatitude(Double latitude) { this.latitude = latitude; }
+
+    public Double getLongitude() { return longitude; }
+    public void setLongitude(Double longitude) { this.longitude = longitude; }
 
     public String getGrade() { return grade; }
     public void setGrade(String grade) { this.grade = grade; }

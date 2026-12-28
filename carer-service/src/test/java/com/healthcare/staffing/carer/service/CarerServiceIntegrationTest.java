@@ -143,10 +143,14 @@ class CarerServiceIntegrationTest {
                 carerService.blockAvailability(admin, carer.getId(), end, start, UUID.randomUUID()));
 
         CarerUpdates updates = new CarerUpdates();
-        updates.setMaxTravelDistance(75);
+        updates.setMaxTravelDistance(45);
+        updates.setLatitude(51.5074);
+        updates.setLongitude(-0.1278);
         updates.setQualifications(List.of("BLS", "ACLS"));
         Carer updated = carerService.updateCarer(admin, carer.getId(), updates, "Relocated");
-        assertEquals(75, updated.getMaxTravelDistance());
+        assertEquals(45, updated.getMaxTravelDistance());
+        assertEquals(51.5074, updated.getLatitude());
+        assertEquals(-0.1278, updated.getLongitude());
         assertEquals("admin-sub-1", updated.getUpdatedBy());
         entityManager.flush();
         entityManager.clear();
@@ -162,7 +166,9 @@ class CarerServiceIntegrationTest {
 
         PageResponse<CarerResponse> page = carerService.getCarers(admin, 0, 10);
         assertEquals(1, page.content().size());
-        assertEquals(75, page.content().get(0).maxTravelDistance());
+        assertEquals(45, page.content().get(0).maxTravelDistance());
+        assertEquals(51.5074, page.content().get(0).latitude());
+        assertEquals(-0.1278, page.content().get(0).longitude());
         assertEquals(ORG_A, page.content().get(0).organisationId());
 
         // Cross-org admin sees 0 carers in ORG_B and cannot read/mutate ORG_A carer
@@ -182,11 +188,11 @@ class CarerServiceIntegrationTest {
 
         CarerUpdates selfContactAndDistanceUpdate = new CarerUpdates();
         selfContactAndDistanceUpdate.setPhone("+440000000099");
-        selfContactAndDistanceUpdate.setMaxTravelDistance(60);
+        selfContactAndDistanceUpdate.setMaxTravelDistance(35);
         Carer updatedBySelf = carerService.updateCarer(
                 selfCarer, carer.getId(), selfContactAndDistanceUpdate, "Updated phone and travel radius");
         assertEquals("+440000000099", updatedBySelf.getPhone());
-        assertEquals(60, updatedBySelf.getMaxTravelDistance());
+        assertEquals(35, updatedBySelf.getMaxTravelDistance());
         assertEquals("carer-self-sub", updatedBySelf.getUpdatedBy());
 
         CarerUpdates statusEscalation = new CarerUpdates();
@@ -366,13 +372,13 @@ class CarerServiceIntegrationTest {
         assertEquals(0L, created.getVersion());
 
         CarerUpdates updates = new CarerUpdates();
-        updates.setMaxTravelDistance(60);
+        updates.setMaxTravelDistance(45);
         Carer afterFirstUpdate = carerService.updateCarer(admin, created.getId(), updates, "Relocated");
         assertEquals(1L, afterFirstUpdate.getVersion());
 
         // No-op update must not bump version
         CarerUpdates noOp = new CarerUpdates();
-        noOp.setMaxTravelDistance(60);
+        noOp.setMaxTravelDistance(45);
         Carer afterNoOp = carerService.updateCarer(admin, created.getId(), noOp, "No change");
         assertEquals(1L, afterNoOp.getVersion());
 

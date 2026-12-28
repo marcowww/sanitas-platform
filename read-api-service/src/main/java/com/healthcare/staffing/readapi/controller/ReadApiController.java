@@ -3,14 +3,15 @@ package com.healthcare.staffing.readapi.controller;
 import com.healthcare.staffing.readapi.service.ReadProjectionService;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -25,83 +26,77 @@ public class ReadApiController {
     }
 
     /**
-     * Get eligible shifts for a carer with optional distance filtering and sorting.
+     * Get a paginated list of eligible shifts for a carer with optional distance filtering (miles) and sorting.
      */
     @GetMapping("/carer/{carerId}/eligible-shifts")
-    public ResponseEntity<List<EligibleShiftDto>> getEligibleShiftsForCarer(
+    public ResponseEntity<PageResponse<EligibleShiftDto>> getEligibleShiftsForCarer(
             Authentication authentication,
             @PathVariable UUID carerId,
             @RequestParam(value = "maxDistance", required = false) Double maxDistance,
-            @RequestParam(value = "sortByDistance", defaultValue = "false") boolean sortByDistance) {
+            @RequestParam(value = "sortByDistance", defaultValue = "false") boolean sortByDistance,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
-
-        List<EligibleShiftDto> eligibleShifts;
-
         if (maxDistance != null) {
             validateMaxDistance(maxDistance);
-            eligibleShifts = readProjectionService.getEligibleShiftsForCarerWithinDistance(principal, carerId, maxDistance);
-        } else if (sortByDistance) {
-            eligibleShifts = readProjectionService.getEligibleShiftsForCarerSortedByDistance(principal, carerId);
-        } else {
-            eligibleShifts = readProjectionService.getEligibleShiftsForCarer(principal, carerId);
         }
-
-        return ResponseEntity.ok(eligibleShifts);
+        PageResponse.validatePagination(page, size);
+        return ResponseEntity.ok(readProjectionService.getEligibleShiftsForCarerPage(
+                principal, carerId, maxDistance, sortByDistance, page, size));
     }
 
     /**
-     * Get eligible carers for a shift with optional distance filtering and sorting.
+     * Get a paginated list of eligible carers for a shift with optional distance filtering (miles) and sorting.
      */
     @GetMapping("/shift/{shiftId}/eligible-carers")
-    public ResponseEntity<List<EligibleCarerDto>> getEligibleCarersForShift(
+    public ResponseEntity<PageResponse<EligibleCarerDto>> getEligibleCarersForShift(
             Authentication authentication,
             @PathVariable UUID shiftId,
             @RequestParam(value = "maxDistance", required = false) Double maxDistance,
-            @RequestParam(value = "sortByDistance", defaultValue = "false") boolean sortByDistance) {
+            @RequestParam(value = "sortByDistance", defaultValue = "false") boolean sortByDistance,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
-
-        List<EligibleCarerDto> eligibleCarers;
-
         if (maxDistance != null) {
             validateMaxDistance(maxDistance);
-            eligibleCarers = readProjectionService.getEligibleCarersForShiftWithinDistance(principal, shiftId, maxDistance);
-        } else if (sortByDistance) {
-            eligibleCarers = readProjectionService.getEligibleCarersForShiftSortedByDistance(principal, shiftId);
-        } else {
-            eligibleCarers = readProjectionService.getEligibleCarersForShift(principal, shiftId);
         }
-
-        return ResponseEntity.ok(eligibleCarers);
+        PageResponse.validatePagination(page, size);
+        return ResponseEntity.ok(readProjectionService.getEligibleCarersForShiftPage(
+                principal, shiftId, maxDistance, sortByDistance, page, size));
     }
 
     /**
-     * Get eligible shifts for a carer filtered by location.
+     * Get a paginated list of eligible shifts for a carer filtered by location.
      */
     @GetMapping("/carer/{carerId}/eligible-shifts/location/{location}")
-    public ResponseEntity<List<EligibleShiftDto>> getEligibleShiftsForCarerByLocation(
+    public ResponseEntity<PageResponse<EligibleShiftDto>> getEligibleShiftsForCarerByLocation(
             Authentication authentication,
             @PathVariable UUID carerId,
-            @PathVariable String location) {
+            @PathVariable String location,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         validateBoundedFilter(location, "location", 255);
-        List<EligibleShiftDto> eligibleShifts =
-                readProjectionService.getEligibleShiftsForCarerByLocation(principal, carerId, location);
-        return ResponseEntity.ok(eligibleShifts);
+        PageResponse.validatePagination(page, size);
+        return ResponseEntity.ok(readProjectionService.getEligibleShiftsForCarerByLocationPage(
+                principal, carerId, location, page, size));
     }
 
     /**
-     * Get eligible carers for a shift filtered by grade.
+     * Get a paginated list of eligible carers for a shift filtered by grade.
      */
     @GetMapping("/shift/{shiftId}/eligible-carers/grade/{grade}")
-    public ResponseEntity<List<EligibleCarerDto>> getEligibleCarersForShiftByGrade(
+    public ResponseEntity<PageResponse<EligibleCarerDto>> getEligibleCarersForShiftByGrade(
             Authentication authentication,
             @PathVariable UUID shiftId,
-            @PathVariable String grade) {
+            @PathVariable String grade,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "20") int size) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         validateBoundedFilter(grade, "grade", 64);
-        List<EligibleCarerDto> eligibleCarers =
-                readProjectionService.getEligibleCarersForShiftByGrade(principal, shiftId, grade);
-        return ResponseEntity.ok(eligibleCarers);
+        PageResponse.validatePagination(page, size);
+        return ResponseEntity.ok(readProjectionService.getEligibleCarersForShiftByGradePage(
+                principal, shiftId, grade, page, size));
     }
 
     /**
@@ -114,8 +109,7 @@ public class ReadApiController {
             @PathVariable UUID shiftId) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         boolean isEligible = readProjectionService.isCarerEligibleForShift(principal, carerId, shiftId);
-        EligibilityCheckResponse response = new EligibilityCheckResponse(carerId, shiftId, isEligible);
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(new EligibilityCheckResponse(carerId, shiftId, isEligible));
     }
 
     /**
@@ -143,11 +137,17 @@ public class ReadApiController {
     }
 
     /**
-     * Health check endpoint.
+     * Honest health check backed by a real Redis PING probe (RM-23 / #36).
+     * Returns HTTP 200 UP when Redis responds PONG and HTTP 503 DOWN when Redis is unreachable.
      */
     @GetMapping("/health")
     public ResponseEntity<HealthResponse> health() {
-        return ResponseEntity.ok(new HealthResponse("Read API Service is healthy", System.currentTimeMillis()));
+        long now = System.currentTimeMillis();
+        if (readProjectionService.isRedisHealthy()) {
+            return ResponseEntity.ok(new HealthResponse("UP", "UP", now));
+        }
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new HealthResponse("DOWN", "DOWN", now));
     }
 
     private static void validateMaxDistance(Double maxDistance) {
@@ -200,15 +200,20 @@ public class ReadApiController {
 
     public static class HealthResponse {
         private String status;
+        private String redis;
         private long timestamp;
 
-        public HealthResponse(String status, long timestamp) {
+        public HealthResponse(String status, String redis, long timestamp) {
             this.status = status;
+            this.redis = redis;
             this.timestamp = timestamp;
         }
 
         public String getStatus() { return status; }
         public void setStatus(String status) { this.status = status; }
+
+        public String getRedis() { return redis; }
+        public void setRedis(String redis) { this.redis = redis; }
 
         public long getTimestamp() { return timestamp; }
         public void setTimestamp(long timestamp) { this.timestamp = timestamp; }

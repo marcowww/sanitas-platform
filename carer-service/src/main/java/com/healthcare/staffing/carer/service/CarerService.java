@@ -16,6 +16,7 @@ import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import com.healthcare.staffing.shared.util.GeoCoordinates;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,7 +46,7 @@ public class CarerService {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final int maxTravelDistanceLimit;
 
-    public static final int DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT = 250;
+    public static final int DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT = 50;
     private static final String CARER_EVENTS_TOPIC = "carer-events";
     private static final String OPERATION_BLOCK = "BLOCK";
     private static final String OPERATION_UNBLOCK = "UNBLOCK";
@@ -89,12 +90,32 @@ public class CarerService {
             List<String> qualifications,
             String visaStatus,
             Integer maxTravelDistance) {
+        return createCarer(
+                principal, requestedOrganisationId, firstName, lastName, email, phone,
+                location, null, null, grade, qualifications, visaStatus, maxTravelDistance);
+    }
+
+    public Carer createCarer(
+            SanitasPrincipal principal,
+            UUID requestedOrganisationId,
+            String firstName,
+            String lastName,
+            String email,
+            String phone,
+            String location,
+            Double latitude,
+            Double longitude,
+            String grade,
+            List<String> qualifications,
+            String visaStatus,
+            Integer maxTravelDistance) {
         Objects.requireNonNull(principal, "principal must not be null");
         UUID organisationId = principal.resolveOrganisationIdForWrite(requestedOrganisationId);
         principal.requireCanManageOrganisation(organisationId);
         String actor = principal.auditActor();
 
         validateMaxTravelDistance(maxTravelDistance);
+        GeoCoordinates.validateOptionalPair(latitude, longitude);
 
         List<String> mutableQualifications = qualifications == null ? null : new ArrayList<>(qualifications);
         Carer carer = new Carer(
@@ -109,6 +130,8 @@ public class CarerService {
                 visaStatus,
                 maxTravelDistance,
                 actor);
+        carer.setLatitude(latitude);
+        carer.setLongitude(longitude);
 
         Carer savedCarer = carerRepository.saveAndFlush(carer);
 
@@ -119,6 +142,8 @@ public class CarerService {
                 firstName,
                 lastName,
                 location,
+                latitude,
+                longitude,
                 grade,
                 qualifications,
                 WorkAuthorization.fromVisaStatus(visaStatus),
@@ -199,6 +224,22 @@ public class CarerService {
             eventChanges.setLocation(updates.getLocation());
             carer.setLocation(updates.getLocation());
             dbChanged = true;
+        }
+
+        if (updates.getLatitude() != null || updates.getLongitude() != null) {
+            Double effectiveLatitude = updates.getLatitude() != null ? updates.getLatitude() : carer.getLatitude();
+            Double effectiveLongitude = updates.getLongitude() != null ? updates.getLongitude() : carer.getLongitude();
+            GeoCoordinates.validateOptionalPair(effectiveLatitude, effectiveLongitude);
+            if (!Objects.equals(effectiveLatitude, carer.getLatitude())) {
+                eventChanges.setLatitude(effectiveLatitude);
+                carer.setLatitude(effectiveLatitude);
+                dbChanged = true;
+            }
+            if (!Objects.equals(effectiveLongitude, carer.getLongitude())) {
+                eventChanges.setLongitude(effectiveLongitude);
+                carer.setLongitude(effectiveLongitude);
+                dbChanged = true;
+            }
         }
 
         if (updates.getGrade() != null && !updates.getGrade().equals(carer.getGrade())) {
