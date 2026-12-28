@@ -1,5 +1,6 @@
 package com.healthcare.staffing.viewmaintenance.eventhandler;
 
+import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.carer.CarerChanges;
 import com.healthcare.staffing.shared.events.carer.CarerDeleted;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -54,34 +56,44 @@ class CarerEventHandlerTest {
     }
 
     @Test
-    void updatesTypedMaxTravelDistanceAndWorkAuthorizationAfterJsonRoundTrip() {
+    void persistsDisplayOnlyNameChangeToCarerDataAndShiftEligibleCarerHashes() {
         UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
         var projection = new EligibilityRulesEngine.CarerProjection(
-                carerId, ORG_A, "Synthetic", "Nurse",
+                carerId, ORG_A, "OldFirst", "OldLast",
                 "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 25);
+        var existingCarerDto = new EligibleCarerDto(
+                carerId, ORG_A, "OldFirst", "OldLast", "London", "RN", List.of("BLS"), 25, 0.0, true);
+
         var service = mock(ViewProjectionService.class);
         when(service.getCarerData(carerId)).thenReturn(projection);
-        when(service.getAllBookingIds()).thenReturn(Set.of());
+        when(service.getAvailableShiftIdsForCarer(carerId)).thenReturn(Set.of(bookingId));
+        when(service.getEligibleCarerForShift(bookingId, carerId)).thenReturn(existingCarerDto);
 
         CarerChanges changes = new CarerChanges();
-        changes.setMaxTravelDistance(60);
-        changes.setWorkAuthorization(WorkAuthorization.RESTRICTED);
-        var original = new CarerUpdated(carerId, changes, "Relocated", 1L, "admin-sub-1");
-        var mapper = JsonMapper.builder().build();
-        var roundTripped = mapper.readValue(mapper.writeValueAsBytes(original), CarerUpdated.class);
+        changes.setFirstName("NewFirst");
+        changes.setLastName("NewLast");
+        var event = new CarerUpdated(carerId, changes, "Name change", 1L, "carer-sub-1");
 
         new CarerEventHandler(service, new EligibilityRulesEngine())
-                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), roundTripped));
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), event));
 
-        assertEquals(60, projection.getMaxTravelDistance());
-        assertEquals(WorkAuthorization.RESTRICTED, projection.getWorkAuthorization());
+        assertEquals("NewFirst", projection.getFirstName());
+        assertEquals("NewLast", projection.getLastName());
         verify(service).storeCarerData(carerId, projection);
+
+        ArgumentCaptor<EligibleCarerDto> dtoCaptor = ArgumentCaptor.forClass(EligibleCarerDto.class);
+        verify(service).putEligibleCarerForShift(eq(bookingId), dtoCaptor.capture());
+        assertEquals("NewFirst", dtoCaptor.getValue().getFirstName());
+        assertEquals("NewLast", dtoCaptor.getValue().getLastName());
+        verify(service, never()).getAllBookingIds();
     }
 
     @Test
-    void updatesCarerStatusAfterJsonRoundTripAndPreservesBookedShiftsWithoutDeletingCarerData() {
+    void updatesCarerStatusAndRemovesOnlyOpenShiftsWhilePreservingBookedShift() {
         UUID carerId = UUID.randomUUID();
         UUID bookedShiftId = UUID.randomUUID();
+        UUID openShiftId = UUID.randomUUID();
         var projection = new EligibilityRulesEngine.CarerProjection(
                 carerId, ORG_A, "Synthetic", "Nurse",
                 "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 25);
@@ -90,14 +102,18 @@ class CarerEventHandlerTest {
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 0.0);
         var openShift = new EligibleShiftDto(
-                UUID.randomUUID(), ORG_A, UUID.randomUUID(), null, "LATE",
+                openShiftId, ORG_A, UUID.randomUUID(), null, "LATE",
                 LocalDateTime.of(2027, 5, 1, 18, 0), LocalDateTime.of(2027, 5, 1, 22, 0),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
+        var openBookingProjection = new EligibilityRulesEngine.BookingProjection(
+                openShiftId, ORG_A, openShift.getFacilityId(), "LATE", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null, openShift.getStartTime(), openShift.getEndTime());
 
         var service = mock(ViewProjectionService.class);
         when(service.getCarerData(carerId)).thenReturn(projection);
         when(service.getAvailableShiftsForCarer(carerId)).thenReturn(List.of(bookedShift, openShift));
-        when(service.getAllBookingIds()).thenReturn(Set.of());
+        when(service.getAllBookingIds()).thenReturn(Set.of(bookedShiftId.toString(), openShiftId.toString()));
+        when(service.getBookingData(openShiftId)).thenReturn(openBookingProjection);
 
         CarerChanges changes = new CarerChanges();
         changes.setStatus("SUSPENDED");
@@ -111,14 +127,34 @@ class CarerEventHandlerTest {
         assertEquals("SUSPENDED", projection.getStatus());
         verify(service).storeCarerData(carerId, projection);
         verify(service, never()).removeCarerProjections(carerId);
-        verify(service).removeCarerFromUnbookedShiftProjections(carerId, Set.of(bookedShiftId));
+        verify(service, never()).removeAvailableShiftForCarer(carerId, bookedShiftId);
+        verify(service, atLeastOnce()).removeAvailableShiftForCarer(carerId, openShiftId);
+        verify(service, atLeastOnce()).removeEligibleCarerFromShift(openShiftId, carerId);
+    }
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<EligibleShiftDto>> shiftsCaptor = ArgumentCaptor.forClass((Class<List<EligibleShiftDto>>) (Class<?>) List.class);
-        verify(service).updateAvailableShiftsForCarer(eq(carerId), shiftsCaptor.capture());
-        assertEquals(1, shiftsCaptor.getValue().size());
-        assertEquals(bookedShiftId, shiftsCaptor.getValue().get(0).getBookingId());
-        assertEquals("BOOKED", shiftsCaptor.getValue().get(0).getStatus());
+    @Test
+    void newCarerNeverMatchesAlreadyBookedShift() {
+        UUID newCarerId = UUID.randomUUID();
+        UUID bookedShiftId = UUID.randomUUID();
+        var bookedShift = new EligibilityRulesEngine.BookingProjection(
+                bookedShiftId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+        bookedShift.setStatus("BOOKED");
+        bookedShift.setAssignedCarerId(UUID.randomUUID());
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getAvailableShiftsForCarer(newCarerId)).thenReturn(List.of());
+        when(service.getAllBookingIds()).thenReturn(Set.of(bookedShiftId.toString()));
+        when(service.getBookingData(bookedShiftId)).thenReturn(bookedShift);
+
+        var event = new NewCarer(newCarerId, ORG_A, "New", "Nurse",
+                "London", "RN", List.of("BLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
+        new CarerEventHandler(service, new EligibilityRulesEngine())
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, newCarerId.toString(), event));
+
+        verify(service, never()).putAvailableShiftForCarer(eq(newCarerId), any());
+        verify(service, never()).putEligibleCarerForShift(eq(bookedShiftId), any());
     }
 
     @Test

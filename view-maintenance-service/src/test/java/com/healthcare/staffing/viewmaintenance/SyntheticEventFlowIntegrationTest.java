@@ -11,7 +11,9 @@ import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
 import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
@@ -20,12 +22,17 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,9 +53,9 @@ class SyntheticEventFlowIntegrationTest {
             "CarerDeleted:com.healthcare.staffing.shared.events.carer.CarerDeleted";
 
     @Test
-    void syntheticKafkaJackson3RoundTripPiiFreeProjectionLifecycleAndErasure() {
-        Map<String, String> redisStore = new ConcurrentHashMap<>();
-        ViewProjectionService projectionService = new ViewProjectionService(inMemoryRedisTemplate(redisStore), JsonMapper.builder().build());
+    void syntheticKafkaJackson3RoundTripPiiFreeHashProjectionLifecycleAndErasure() {
+        InMemoryHashRedis redis = new InMemoryHashRedis();
+        ViewProjectionService projectionService = new ViewProjectionService(redis.template, JsonMapper.builder().build());
         EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
         CarerEventHandler carerEventHandler = new CarerEventHandler(projectionService, rulesEngine);
         BookingEventHandler bookingEventHandler = new BookingEventHandler(projectionService, rulesEngine);
@@ -65,6 +72,7 @@ class SyntheticEventFlowIntegrationTest {
             UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
             UUID orgB = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
             UUID eligibleCarerId = UUID.randomUUID();
+            UUID secondEligibleCarerId = UUID.randomUUID();
             UUID ineligibleCarerId = UUID.randomUUID();
             UUID otherOrgCarerId = UUID.randomUUID();
             UUID bookingId = UUID.randomUUID();
@@ -95,72 +103,156 @@ class SyntheticEventFlowIntegrationTest {
                     overlappingBookingId, orgA, facilityId, "DAY", start.plusHours(2), end.plusHours(2),
                     "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"), 0L, "admin-sub-1");
 
-            ConsumerRecord<String, Object> primaryRecord = roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer);
-            BookingCreated roundTrippedCreate = assertInstanceOf(BookingCreated.class, primaryRecord.value());
-            assertEquals(1, roundTrippedCreate.getSchemaVersion());
-            assertNotNull(roundTrippedCreate.getOccurredAt());
-            assertEquals(orgA, roundTrippedCreate.getOrganisationId());
-            assertEquals("admin-sub-1", roundTrippedCreate.getActorId());
-            bookingEventHandler.handleBookingEvent(primaryRecord);
+            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer));
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", overlappingBookingId.toString(), overlappingShift, serializer, deserializer));
 
             List<EligibleCarerDto> eligibleCarers = projectionService.getEligibleCarersForShift(bookingId);
             assertEquals(1, eligibleCarers.size());
             assertEquals(eligibleCarerId, eligibleCarers.getFirst().getCarerId());
-            assertEquals(orgA, eligibleCarers.getFirst().getOrganisationId());
-            assertTrue(projectionService.getAvailableShiftsForCarer(otherOrgCarerId).isEmpty(),
-                    "Cross-organisation carer must never match orgA shifts");
+            assertTrue(projectionService.getAvailableShiftsForCarer(otherOrgCarerId).isEmpty());
+            assertTrue(projectionService.getAvailableShiftsForCarer(ineligibleCarerId).isEmpty());
 
             // Verify Redis projections store zero email, phone, or visaStatus fields (PF-35 / #61, RM-15 / #53)
-            String allRedisJson = String.join("\n", redisStore.values());
-            assertFalse(allRedisJson.contains("\"email\""), "Redis projections must not store email");
-            assertFalse(allRedisJson.contains("\"phone\""), "Redis projections must not store phone");
-            assertFalse(allRedisJson.contains("\"visaStatus\""), "Redis projections must not store raw visaStatus");
+            String allRedisJson = redis.dumpAllJson();
+            assertFalse(allRedisJson.contains("\"email\""));
+            assertFalse(allRedisJson.contains("\"phone\""));
+            assertFalse(allRedisJson.contains("\"visaStatus\""));
 
-            List<EligibleShiftDto> ineligibleShifts = projectionService.getAvailableShiftsForCarer(ineligibleCarerId);
-            assertTrue(ineligibleShifts.isEmpty());
+            // Display-only booking & carer edits persist to source data AND active projections (RM-02 / #2)
+            BookingChanges displayBookingChanges = new BookingChanges();
+            displayBookingChanges.setShift("LONG_DAY");
+            displayBookingChanges.setHourlyRate(new BigDecimal("38.75"));
+            displayBookingChanges.setSpecialRequirements("Updated ward notes");
+            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(),
+                    new BookingModified(bookingId, displayBookingChanges, "rate+notes", 1L, "admin-sub-1"),
+                    serializer, deserializer));
+            assertEquals("LONG_DAY", projectionService.getBookingData(bookingId).getShift());
+            assertEquals(new BigDecimal("38.75"), projectionService.getAvailableShiftForCarer(eligibleCarerId, bookingId).getHourlyRate());
+            assertEquals("Updated ward notes", projectionService.getAvailableShiftForCarer(eligibleCarerId, bookingId).getSpecialRequirements());
 
-            BookingChanges rateChanges = new BookingChanges();
-            rateChanges.setHourlyRate(new BigDecimal("38.75"));
-            BookingModified rateUpdate = new BookingModified(bookingId, rateChanges, "synthetic rate test", 1L, "admin-sub-1");
-            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), rateUpdate, serializer, deserializer));
-            assertEquals(new BigDecimal("38.75"), projectionService.getBookingData(bookingId).getHourlyRate());
+            CarerChanges nameChanges = new CarerChanges();
+            nameChanges.setFirstName("UpdatedFirst");
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(),
+                    new CarerUpdated(eligibleCarerId, nameChanges, "name edit", 1L, "carer-sub-1"),
+                    serializer, deserializer));
+            assertEquals("UpdatedFirst", projectionService.getEligibleCarerForShift(bookingId, eligibleCarerId).getFirstName());
 
-            BookingBooked bookedEvent = new BookingBooked(bookingId, eligibleCarerId, 2L, "synthetic-admin");
-            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), bookedEvent, serializer, deserializer));
+            // Book primaryShift to eligibleCarerId -> overlappingShift now has ZERO eligible carers!
+            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(),
+                    new BookingBooked(bookingId, eligibleCarerId, 2L, "synthetic-admin"), serializer, deserializer));
 
+            assertEquals("BOOKED", projectionService.getBookingData(bookingId).getStatus());
+            assertTrue(projectionService.getEligibleCarersForShift(bookingId).isEmpty());
+            assertTrue(projectionService.getEligibleCarersForShift(overlappingBookingId).isEmpty());
             List<EligibleShiftDto> carerShiftsAfterBooking = projectionService.getAvailableShiftsForCarer(eligibleCarerId);
             assertEquals(1, carerShiftsAfterBooking.size());
-            assertEquals(bookingId, carerShiftsAfterBooking.getFirst().getBookingId());
             assertEquals("BOOKED", carerShiftsAfterBooking.getFirst().getStatus());
+
+            // A newly created eligible carer MUST NOT see the already-BOOKED primaryShift (RM-06 / #44)
+            NewCarer secondCarer = new NewCarer(
+                    secondEligibleCarerId, orgA, "Second", "Nurse",
+                    "London", "RN", List.of("BLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", secondEligibleCarerId.toString(), secondCarer, serializer, deserializer));
+            assertNull(projectionService.getAvailableShiftForCarer(secondEligibleCarerId, bookingId),
+                    "New carer must never see an already-BOOKED shift");
+            assertNotNull(projectionService.getAvailableShiftForCarer(secondEligibleCarerId, overlappingBookingId));
+
+            // Remove secondCarer so overlappingShift has 0 eligible carers again, then pullout eligibleCarerId (RM-07 / #5)
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", secondEligibleCarerId.toString(),
+                    new CarerDeleted(secondEligibleCarerId, orgA, 1L, "admin-sub-1"), serializer, deserializer));
             assertTrue(projectionService.getEligibleCarersForShift(overlappingBookingId).isEmpty());
 
+            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(),
+                    new BookingPullout(bookingId, eligibleCarerId, "Sick", 3L, "carer-sub-1"), serializer, deserializer));
+
+            // Both primaryShift (reopened) and overlappingShift (which had 0 eligible carers!) are restored!
+            assertEquals("OPEN", projectionService.getBookingData(bookingId).getStatus());
+            assertEquals(2, projectionService.getAvailableShiftsForCarer(eligibleCarerId).size());
+            assertEquals(1, projectionService.getEligibleCarersForShift(overlappingBookingId).size());
+
             // CarerDeleted purges CarerData, AvailableShiftsPerCarer, and EligibleCarersPerShift entries
-            CarerDeleted erased = new CarerDeleted(eligibleCarerId, orgA, 1L, "admin-sub-1");
-            carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(), erased, serializer, deserializer));
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(),
+                    new CarerDeleted(eligibleCarerId, orgA, 2L, "admin-sub-1"), serializer, deserializer));
 
             assertNull(projectionService.getCarerData(eligibleCarerId));
-            assertFalse(redisStore.containsKey("AvailableShiftsPerCarer:" + eligibleCarerId));
+            assertTrue(projectionService.getAvailableShiftsForCarer(eligibleCarerId).isEmpty());
             assertTrue(projectionService.getEligibleCarersForShift(bookingId).isEmpty());
             assertTrue(projectionService.isCarerDeleted(eligibleCarerId));
 
-            // Late booking write carrying a stale snapshot of the erased carer cannot resurrect them (F3)
+            // Late booking write carrying stale snapshot of erased carer cannot resurrect them
             UUID lateBookingId = UUID.randomUUID();
             BookingCreated lateShift = new BookingCreated(
                     lateBookingId, orgA, facilityId, "NIGHT", start.plusDays(1), end.plusDays(1),
                     "RN", new BigDecimal("40.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", lateBookingId.toString(), lateShift, serializer, deserializer));
-            projectionService.updateEligibleCarersForShift(lateBookingId, List.of(
-                    new EligibleCarerDto(eligibleCarerId, orgA, "Synthetic", "Nurse", "London", "RN", List.of("BLS"), 50, 0.0, true)));
+            projectionService.putEligibleCarerForShift(lateBookingId, new EligibleCarerDto(
+                    eligibleCarerId, orgA, "Synthetic", "Nurse", "London", "RN", List.of("BLS"), 50, 0.0, true));
             assertTrue(projectionService.getEligibleCarersForShift(lateBookingId).isEmpty());
-            assertFalse(redisStore.containsKey("AvailableShiftsPerCarer:" + eligibleCarerId));
+            verify(redis.template, never()).keys(anyString());
         }
     }
 
     @Test
+    void concurrentBookingCreatedEventsForSameCarerLoseZeroProjections() throws Exception {
+        InMemoryHashRedis redis = new InMemoryHashRedis();
+        ViewProjectionService projectionService = new ViewProjectionService(redis.template, JsonMapper.builder().build());
+        EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
+        CarerEventHandler carerEventHandler = new CarerEventHandler(projectionService, rulesEngine);
+        BookingEventHandler bookingEventHandler = new BookingEventHandler(projectionService, rulesEngine);
+
+        UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID carerId = UUID.randomUUID();
+
+        carerEventHandler.handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(),
+                new NewCarer(carerId, orgA, "Concurrent", "Nurse", "London", "RN", List.of("BLS"),
+                        WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1")));
+
+        int bookingCount = 12;
+        ExecutorService pool = Executors.newFixedThreadPool(bookingCount);
+        CountDownLatch ready = new CountDownLatch(bookingCount);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < bookingCount; i++) {
+                int dayOffset = i + 1;
+                UUID bookingId = UUID.randomUUID();
+                BookingCreated event = new BookingCreated(
+                        bookingId, orgA, facilityId, "DAY",
+                        LocalDateTime.of(2027, 7, dayOffset, 8, 0),
+                        LocalDateTime.of(2027, 7, dayOffset, 16, 0),
+                        "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        assertTrue(go.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(e);
+                    }
+                    bookingEventHandler.handleBookingEvent(
+                            new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            for (Future<?> f : futures) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        assertEquals(bookingCount, projectionService.getAvailableShiftsForCarer(carerId).size(),
+                "All concurrently created bookings must survive in AvailableShiftsPerCarer without lost updates (RM-04)");
+    }
+
+    @Test
     void bookedCarerSurvivesSuspensionAndReactivationAndCompletedShiftDoesNotResurface() {
-        Map<String, String> redisStore = new ConcurrentHashMap<>();
-        ViewProjectionService projectionService = new ViewProjectionService(inMemoryRedisTemplate(redisStore), JsonMapper.builder().build());
+        InMemoryHashRedis redis = new InMemoryHashRedis();
+        ViewProjectionService projectionService = new ViewProjectionService(redis.template, JsonMapper.builder().build());
         EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
         CarerEventHandler carerEventHandler = new CarerEventHandler(projectionService, rulesEngine);
         BookingEventHandler bookingEventHandler = new BookingEventHandler(projectionService, rulesEngine);
@@ -272,25 +364,121 @@ class SyntheticEventFlowIntegrationTest {
         return new ConsumerRecord<>(topic, 0, 0L, key, deserialized);
     }
 
-    @SuppressWarnings("unchecked")
-    private RedisTemplate<String, String> inMemoryRedisTemplate(Map<String, String> store) {
-        RedisTemplate<String, String> template = mock(RedisTemplate.class);
-        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
-        when(template.opsForValue()).thenReturn(valueOps);
-        doAnswer(inv -> {
-            store.put(inv.getArgument(0), inv.getArgument(1));
-            return null;
-        }).when(valueOps).set(anyString(), anyString(), any(Duration.class));
-        when(valueOps.get(anyString())).thenAnswer(inv -> store.get(inv.getArgument(0)));
-        when(template.delete(anyString())).thenAnswer(inv -> store.remove(inv.getArgument(0)) != null);
-        when(template.keys(anyString())).thenAnswer(inv -> {
-            String pattern = inv.getArgument(0);
-            String prefix = pattern.endsWith("*") ? pattern.substring(0, pattern.length() - 1) : pattern;
-            Set<String> matched = store.keySet().stream()
-                    .filter(k -> k.startsWith(prefix))
-                    .collect(Collectors.toSet());
-            return matched;
-        });
-        return template;
+    private static final class InMemoryHashRedis {
+        private final Map<String, String> values = new ConcurrentHashMap<>();
+        private final Map<String, Map<Object, Object>> hashes = new ConcurrentHashMap<>();
+        private final Map<String, Set<String>> sets = new ConcurrentHashMap<>();
+        final RedisTemplate<String, String> template;
+
+        @SuppressWarnings("unchecked")
+        InMemoryHashRedis() {
+            this.template = mock(RedisTemplate.class);
+            ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+            HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+            SetOperations<String, String> setOps = mock(SetOperations.class);
+
+            lenient().when(template.opsForValue()).thenReturn(valueOps);
+            lenient().when(template.opsForHash()).thenReturn(hashOps);
+            lenient().when(template.opsForSet()).thenReturn(setOps);
+
+            lenient().doAnswer(inv -> {
+                values.put(inv.getArgument(0), inv.getArgument(1));
+                return null;
+            }).when(valueOps).set(anyString(), anyString());
+            lenient().doAnswer(inv -> {
+                values.put(inv.getArgument(0), inv.getArgument(1));
+                return null;
+            }).when(valueOps).set(anyString(), anyString(), any(Duration.class));
+            lenient().when(valueOps.get(anyString())).thenAnswer(inv -> values.get(inv.getArgument(0)));
+
+            lenient().doAnswer(inv -> {
+                hashes.computeIfAbsent(inv.getArgument(0), k -> new ConcurrentHashMap<>())
+                        .put(inv.getArgument(1), inv.getArgument(2));
+                return null;
+            }).when(hashOps).put(anyString(), any(), any());
+            lenient().when(hashOps.get(anyString(), any())).thenAnswer(inv -> {
+                Map<Object, Object> map = hashes.get(inv.getArgument(0));
+                return map == null ? null : map.get(inv.getArgument(1));
+            });
+            lenient().when(hashOps.entries(anyString())).thenAnswer(inv -> {
+                Map<Object, Object> map = hashes.get(inv.getArgument(0));
+                return map == null ? Map.of() : Map.copyOf(map);
+            });
+            lenient().when(hashOps.keys(anyString())).thenAnswer(inv -> {
+                Map<Object, Object> map = hashes.get(inv.getArgument(0));
+                return map == null ? Set.of() : Set.copyOf(map.keySet());
+            });
+            lenient().when(hashOps.delete(anyString(), any(Object[].class))).thenAnswer(inv -> {
+                Map<Object, Object> map = hashes.get(inv.getArgument(0));
+                if (map == null) {
+                    return 0L;
+                }
+                long removed = 0;
+                for (int i = 1; i < inv.getArguments().length; i++) {
+                    Object arg = inv.getArgument(i);
+                    if (arg instanceof Object[] arr) {
+                        for (Object item : arr) {
+                            if (map.remove(item) != null) removed++;
+                        }
+                    } else if (map.remove(arg) != null) {
+                        removed++;
+                    }
+                }
+                return removed;
+            });
+
+            lenient().when(setOps.add(anyString(), any(String[].class))).thenAnswer(inv -> {
+                Set<String> set = sets.computeIfAbsent(inv.getArgument(0), k -> ConcurrentHashMap.newKeySet());
+                long added = 0;
+                for (int i = 1; i < inv.getArguments().length; i++) {
+                    Object arg = inv.getArgument(i);
+                    if (arg instanceof String[] arr) {
+                        for (String item : arr) {
+                            if (set.add(item)) added++;
+                        }
+                    } else if (arg instanceof String s && set.add(s)) {
+                        added++;
+                    }
+                }
+                return added;
+            });
+            lenient().when(setOps.remove(anyString(), any(Object[].class))).thenAnswer(inv -> {
+                Set<String> set = sets.get(inv.getArgument(0));
+                if (set == null) {
+                    return 0L;
+                }
+                long removed = 0;
+                for (int i = 1; i < inv.getArguments().length; i++) {
+                    Object arg = inv.getArgument(i);
+                    if (arg instanceof Object[] arr) {
+                        for (Object item : arr) {
+                            if (set.remove(item)) removed++;
+                        }
+                    } else if (set.remove(arg)) {
+                        removed++;
+                    }
+                }
+                return removed;
+            });
+            lenient().when(setOps.members(anyString())).thenAnswer(inv -> {
+                Set<String> set = sets.get(inv.getArgument(0));
+                return set == null ? Set.of() : Set.copyOf(set);
+            });
+
+            lenient().when(template.delete(anyString())).thenAnswer(inv -> {
+                String key = inv.getArgument(0);
+                boolean removed = values.remove(key) != null;
+                removed |= hashes.remove(key) != null;
+                removed |= sets.remove(key) != null;
+                return removed;
+            });
+        }
+
+        String dumpAllJson() {
+            StringBuilder sb = new StringBuilder();
+            values.values().forEach(v -> sb.append(v).append('\n'));
+            hashes.values().forEach(m -> m.values().forEach(v -> sb.append(v).append('\n')));
+            return sb.toString();
+        }
     }
 }

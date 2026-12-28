@@ -8,23 +8,25 @@ import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.stereotype.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 @Component
 public class BookingEventHandler {
-    
+
     private static final Logger log = LoggerFactory.getLogger(BookingEventHandler.class);
-    
+
     private final ViewProjectionService viewProjectionService;
     private final EligibilityRulesEngine eligibilityRulesEngine;
 
@@ -58,18 +60,18 @@ public class BookingEventHandler {
                 return;
             }
 
-            if (event instanceof BookingCreated) {
-                handleBookingCreated((BookingCreated) event);
-            } else if (event instanceof BookingModified) {
-                handleBookingModified((BookingModified) event);
-            } else if (event instanceof BookingCancelled) {
-                handleBookingCancelled((BookingCancelled) event);
-            } else if (event instanceof BookingBooked) {
-                handleBookingBooked((BookingBooked) event);
-            } else if (event instanceof BookingPullout) {
-                handleBookingPullout((BookingPullout) event);
-            } else if (event instanceof BookingCompleted) {
-                handleBookingCompleted((BookingCompleted) event);
+            if (event instanceof BookingCreated bookingCreated) {
+                handleBookingCreated(bookingCreated);
+            } else if (event instanceof BookingModified bookingModified) {
+                handleBookingModified(bookingModified);
+            } else if (event instanceof BookingCancelled bookingCancelled) {
+                handleBookingCancelled(bookingCancelled);
+            } else if (event instanceof BookingBooked bookingBooked) {
+                handleBookingBooked(bookingBooked);
+            } else if (event instanceof BookingPullout bookingPullout) {
+                handleBookingPullout(bookingPullout);
+            } else if (event instanceof BookingCompleted bookingCompleted) {
+                handleBookingCompleted(bookingCompleted);
             } else {
                 log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
             }
@@ -80,29 +82,28 @@ public class BookingEventHandler {
 
     private void handleBookingCreated(BookingCreated event) {
         log.info("Processing BookingCreated event");
-        
-        // Create booking projection data
-        EligibilityRulesEngine.BookingProjection bookingProjection = 
-            new EligibilityRulesEngine.BookingProjection(
-                event.getBookingId(),
-                event.getOrganisationId(),
-                event.getFacilityId(),
-                event.getShift(),
-                event.getGrade(),
-                event.getHourlyRate(),
-                event.getRequiredQualifications(),
-                event.getLocation(),
-                event.getSpecialRequirements(),
-                event.getStartTime(),
-                event.getEndTime()
-            );
-        
-        // Store booking data
+
+        EligibilityRulesEngine.BookingProjection bookingProjection =
+                new EligibilityRulesEngine.BookingProjection(
+                        event.getBookingId(),
+                        event.getOrganisationId(),
+                        event.getFacilityId(),
+                        event.getShift(),
+                        event.getGrade(),
+                        event.getHourlyRate(),
+                        event.getRequiredQualifications(),
+                        event.getLocation(),
+                        event.getSpecialRequirements(),
+                        event.getStartTime(),
+                        event.getEndTime()
+                );
+        bookingProjection.setStatus("OPEN");
+        bookingProjection.setAssignedCarerId(null);
+
         viewProjectionService.storeBookingData(event.getBookingId(), bookingProjection);
         log.info("Stored booking projection");
-        
-        // Find all eligible carers for this new booking
-        updateEligibilityProjectionsForNewBooking(event.getBookingId(), bookingProjection);
+
+        reconcileEligibilityForOpenBooking(event.getBookingId(), bookingProjection);
         log.info("Updated eligibility projections for new booking");
     }
 
@@ -120,158 +121,172 @@ public class BookingEventHandler {
         }
 
         boolean significantChange = applyBookingChanges(existingBooking, changes);
+        // Always persist source projection changes even for display-only edits (RM-02 / #2)
+        viewProjectionService.storeBookingData(event.getBookingId(), existingBooking);
+
+        // Never re-open or re-broadcast eligibility for a BOOKED shift (RM-06 / #44)
+        if (!existingBooking.isOpen()) {
+            if (existingBooking.getAssignedCarerId() != null) {
+                refreshShiftDetailsForCarer(existingBooking.getAssignedCarerId(), existingBooking);
+            }
+            return;
+        }
 
         if (significantChange) {
-            updateEligibilityProjectionsForModifiedBooking(event.getBookingId(), existingBooking);
+            reconcileEligibilityForOpenBooking(event.getBookingId(), existingBooking);
         } else {
-            viewProjectionService.storeBookingData(event.getBookingId(), existingBooking);
-            if (changes.getHourlyRate() != null) {
-                updateHourlyRateInCarerProjections(event.getBookingId(), existingBooking.getHourlyRate());
-            }
+            refreshDisplayFieldsInCarerProjections(event.getBookingId(), existingBooking);
         }
     }
 
     private void handleBookingCancelled(BookingCancelled event) {
-        // Remove all projections related to this booking
         viewProjectionService.removeBookingProjections(event.getBookingId());
     }
 
     private void handleBookingCompleted(BookingCompleted event) {
-        // Remove completed booking from active projections so it neither stays BOOKED nor resurfaces as OPEN
         viewProjectionService.removeBookingProjections(event.getBookingId());
     }
 
     private void handleBookingBooked(BookingBooked event) {
         log.info("Processing BookingBooked event");
-        
-        // Get the booking details to check time overlap
-        EligibilityRulesEngine.BookingProjection bookedBooking = 
-            viewProjectionService.getBookingData(event.getBookingId());
-        
+
+        UUID bookingId = event.getBookingId();
+        UUID assignedCarerId = event.getCarerId();
+
+        EligibilityRulesEngine.BookingProjection bookedBooking =
+                viewProjectionService.getBookingData(bookingId);
+
         if (bookedBooking == null) {
             log.warn("Booking data not found for booked booking; event processing aborted");
             return;
         }
 
         // Defense-in-depth tenancy guard: ignore BookingBooked if carer and booking organisations differ
-        EligibilityRulesEngine.CarerProjection assignedCarer = viewProjectionService.getCarerData(event.getCarerId());
+        EligibilityRulesEngine.CarerProjection assignedCarer = viewProjectionService.getCarerData(assignedCarerId);
         if (assignedCarer != null
                 && (bookedBooking.getOrganisationId() == null
                         || !bookedBooking.getOrganisationId().equals(assignedCarer.getOrganisationId()))) {
             log.warn("Ignoring BookingBooked event due to organisation mismatch between booking and carer");
             return;
         }
-        
-        // Count eligible carers before processing
-        List<EligibleCarerDto> originalEligibleCarers = 
-            viewProjectionService.getEligibleCarersForShift(event.getBookingId());
-        int originalEligibleCount = originalEligibleCarers.size();
-        
-        // Count carer's available shifts before processing
-        List<EligibleShiftDto> carerOriginalShifts = 
-            viewProjectionService.getAvailableShiftsForCarer(event.getCarerId());
-        int carerOriginalShiftCount = carerOriginalShifts.size();
-        
-        log.info("Processing booking projection with {} eligible carers and {} available shifts",
-                originalEligibleCount, carerOriginalShiftCount);
-        
-        // 1. Remove this booking from all carer availability lists except the assigned carer
-        log.info("Removing booking from other carer availability projections");
-        removeBookingFromCarerProjectionsExcept(event.getBookingId(), event.getCarerId());
-        
-        // 2. Update the booking status to show it's no longer available
-        log.info("Updating booking projection status");
-        updateBookingStatusInProjections(event.getBookingId(), "BOOKED");
-        
-        // 3. CRITICAL: Remove the assigned carer from all OTHER bookings that overlap in time
-        log.info("Resolving availability conflicts");
-        int conflictingBookingsRemoved = removeCarerFromConflictingBookings(event.getCarerId(), bookedBooking);
-        
-        // Post-processing metrics
-        List<EligibleCarerDto> remainingEligibleCarers = 
-            viewProjectionService.getEligibleCarersForShift(event.getBookingId());
-        List<EligibleShiftDto> carerRemainingShifts = 
-            viewProjectionService.getAvailableShiftsForCarer(event.getCarerId());
-        
-        int carersRemoved = originalEligibleCount - remainingEligibleCarers.size();
-        int shiftsRemovedFromCarer = carerOriginalShiftCount - carerRemainingShifts.size();
-        
-        log.info("Booking projection processing completed; removed carers: {}, resolved conflicts: {}, remaining shifts: {}",
-                carersRemoved, conflictingBookingsRemoved, carerRemainingShifts.size());
+
+        // Persist BOOKED status + assignedCarerId in BookingData so rebuilds never re-open this shift (RM-06 / #44)
+        bookedBooking.setStatus("BOOKED");
+        bookedBooking.setAssignedCarerId(assignedCarerId);
+        viewProjectionService.storeBookingData(bookingId, bookedBooking);
+
+        // 1. Remove this booking from all other carers' shift hashes and clear open candidate list
+        Set<UUID> previouslyEligibleCarers = viewProjectionService.getEligibleCarerIdsForShift(bookingId);
+        for (UUID otherCarerId : previouslyEligibleCarers) {
+            if (!otherCarerId.equals(assignedCarerId)) {
+                viewProjectionService.removeAvailableShiftForCarer(otherCarerId, bookingId);
+            }
+        }
+        viewProjectionService.clearEligibleCarersForShift(bookingId);
+
+        // 2. Record the shift as BOOKED in the assigned carer's shift hash (atomic HSET)
+        if (!viewProjectionService.isCarerDeleted(assignedCarerId)) {
+            EligibleShiftDto existingShift = viewProjectionService.getAvailableShiftForCarer(assignedCarerId, bookingId);
+            EligibleShiftDto bookedShiftDto = existingShift != null
+                    ? updateShiftDtoFromProjection(existingShift, bookedBooking, "BOOKED")
+                    : createEligibleShiftDto(bookedBooking, "BOOKED");
+            viewProjectionService.putAvailableShiftForCarer(assignedCarerId, bookedShiftDto);
+        }
+
+        // 3. Remove the assigned carer from all OTHER OPEN bookings that overlap in time
+        int conflictsResolved = removeCarerFromConflictingBookings(assignedCarerId, bookedBooking);
+
+        log.info("Booking projection processing completed; removed carers: {}, resolved conflicts: {}",
+                Math.max(0, previouslyEligibleCarers.size() - 1), conflictsResolved);
     }
 
     private void handleBookingPullout(BookingPullout event) {
-        // When a carer pulls out, the booking becomes available again
-        // AND the carer becomes available for other bookings that were previously conflicting
-        
-        EligibilityRulesEngine.BookingProjection bookingProjection = 
-            viewProjectionService.getBookingData(event.getBookingId());
-        
-        if (bookingProjection != null) {
-            // 1. Make the booking available again for all eligible carers
-            updateEligibilityProjectionsForNewBooking(event.getBookingId(), bookingProjection);
-            updateBookingStatusInProjections(event.getBookingId(), "OPEN");
-            
-            // 2. CRITICAL: Restore the carer's eligibility for other bookings that were previously conflicting
-            restoreCarerEligibilityAfterPullout(event.getCarerId(), bookingProjection);
-            
-            log.info("Processed carer pullout and restored eligibility");
+        UUID bookingId = event.getBookingId();
+        UUID pulledOutCarerId = event.getCarerId();
+
+        EligibilityRulesEngine.BookingProjection bookingProjection =
+                viewProjectionService.getBookingData(bookingId);
+
+        if (bookingProjection == null) {
+            return;
         }
+
+        // 1. Mark booking OPEN again in BookingData and clear assignedCarerId (RM-06 / #44)
+        bookingProjection.setStatus("OPEN");
+        bookingProjection.setAssignedCarerId(null);
+        viewProjectionService.storeBookingData(bookingId, bookingProjection);
+
+        // Remove the old BOOKED entry for the pulled-out carer before re-evaluating eligibility
+        viewProjectionService.removeAvailableShiftForCarer(pulledOutCarerId, bookingId);
+
+        // 2. Reconcile eligible carers for the reopened booking
+        reconcileEligibilityForOpenBooking(bookingId, bookingProjection);
+
+        // 3. Restore the carer's eligibility for other OPEN bookings that previously overlapped (RM-07 / #5)
+        restoreCarerEligibilityAfterPullout(pulledOutCarerId, bookingProjection);
+
+        log.info("Processed carer pullout and restored eligibility");
     }
 
-    private void updateEligibilityProjectionsForNewBooking(UUID bookingId, 
-                                                          EligibilityRulesEngine.BookingProjection booking) {
-        List<EligibleCarerDto> eligibleCarers = new ArrayList<>();
-        
-        // Get all carers and check eligibility
-        Set<String> carerIds = viewProjectionService.getAllCarerIds();
-        
-        for (String carerIdStr : carerIds) {
+    /**
+     * Reconciles per-entry Hash eligibility for an OPEN booking using atomic HSET/HDEL operations
+     * without deleting BookingData or performing whole-list read-modify-writes (RM-04 / #18).
+     */
+    private void reconcileEligibilityForOpenBooking(UUID bookingId,
+                                                    EligibilityRulesEngine.BookingProjection booking) {
+        if (!booking.isOpen()) {
+            return;
+        }
+
+        Set<UUID> previouslyEligible = new HashSet<>(viewProjectionService.getEligibleCarerIdsForShift(bookingId));
+        Set<UUID> nowEligible = new HashSet<>();
+
+        for (String carerIdStr : viewProjectionService.getAllCarerIds()) {
             UUID carerId = UUID.fromString(carerIdStr);
             if (viewProjectionService.isCarerDeleted(carerId)) {
                 continue;
             }
             EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
-            
+
             if (carer != null
                     && !hasBookedShiftConflict(carerId, booking)
                     && eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking)) {
-                // Add to eligible carers list
-                EligibleCarerDto eligibleCarer = createEligibleCarerDto(carer, booking);
-                eligibleCarers.add(eligibleCarer);
-                
-                // Add this booking to the carer's available shifts
-                addBookingToCarerAvailableShifts(carerId, booking);
+                nowEligible.add(carerId);
+                viewProjectionService.putEligibleCarerForShift(bookingId, createEligibleCarerDto(carer, booking));
+                viewProjectionService.putAvailableShiftForCarer(carerId, createEligibleShiftDto(booking, "OPEN"));
             }
         }
-        
-        // Update the eligible carers projection for this booking
-        viewProjectionService.updateEligibleCarersForShift(bookingId, eligibleCarers);
-    }
 
-    private void updateEligibilityProjectionsForModifiedBooking(UUID bookingId,
-                                                               EligibilityRulesEngine.BookingProjection booking) {
-        // Remove this booking from all carer projections first
-        viewProjectionService.removeBookingProjections(bookingId);
-        viewProjectionService.storeBookingData(bookingId, booking);
-
-        // Then recalculate eligibility as if it's a new booking
-        updateEligibilityProjectionsForNewBooking(bookingId, booking);
-    }
-
-    private void updateHourlyRateInCarerProjections(UUID bookingId, java.math.BigDecimal hourlyRate) {
-        for (EligibleCarerDto carer : viewProjectionService.getEligibleCarersForShift(bookingId)) {
-            List<EligibleShiftDto> shifts = viewProjectionService.getAvailableShiftsForCarer(carer.getCarerId());
-            boolean changed = false;
-            for (EligibleShiftDto shift : shifts) {
-                if (bookingId.equals(shift.getBookingId())) {
-                    shift.setHourlyRate(hourlyRate);
-                    changed = true;
+        // Remove carers who are no longer eligible (never remove a BOOKED entry)
+        for (UUID oldCarerId : previouslyEligible) {
+            if (!nowEligible.contains(oldCarerId)) {
+                viewProjectionService.removeEligibleCarerFromShift(bookingId, oldCarerId);
+                EligibleShiftDto existingShift = viewProjectionService.getAvailableShiftForCarer(oldCarerId, bookingId);
+                if (existingShift == null || !"BOOKED".equals(existingShift.getStatus())) {
+                    viewProjectionService.removeAvailableShiftForCarer(oldCarerId, bookingId);
                 }
             }
-            if (changed) {
-                viewProjectionService.updateAvailableShiftsForCarer(carer.getCarerId(), shifts);
-            }
+        }
+    }
+
+    private void refreshDisplayFieldsInCarerProjections(UUID bookingId,
+                                                        EligibilityRulesEngine.BookingProjection booking) {
+        Set<UUID> affectedCarers = new HashSet<>(viewProjectionService.getEligibleCarerIdsForShift(bookingId));
+        if (booking.getAssignedCarerId() != null) {
+            affectedCarers.add(booking.getAssignedCarerId());
+        }
+        for (UUID carerId : affectedCarers) {
+            refreshShiftDetailsForCarer(carerId, booking);
+        }
+    }
+
+    private void refreshShiftDetailsForCarer(UUID carerId, EligibilityRulesEngine.BookingProjection booking) {
+        EligibleShiftDto existingShift = viewProjectionService.getAvailableShiftForCarer(carerId, booking.getBookingId());
+        if (existingShift != null) {
+            String preservedStatus = existingShift.getStatus() != null ? existingShift.getStatus() : booking.getStatus();
+            viewProjectionService.putAvailableShiftForCarer(
+                    carerId,
+                    updateShiftDtoFromProjection(existingShift, booking, preservedStatus));
         }
     }
 
@@ -312,67 +327,6 @@ public class BookingEventHandler {
         return significantChange;
     }
 
-    private void removeBookingFromCarerProjectionsExcept(UUID bookingId, UUID exceptCarerId) {
-        // Optimized approach: Get only the carers who were eligible for this shift
-        // instead of iterating through ALL carers in the system
-        List<EligibleCarerDto> eligibleCarers = viewProjectionService.getEligibleCarersForShift(bookingId);
-        
-        for (EligibleCarerDto eligibleCarer : eligibleCarers) {
-            UUID carerId = eligibleCarer.getCarerId();
-            
-            // Skip the carer who got the booking
-            if (!carerId.equals(exceptCarerId)) {
-                List<EligibleShiftDto> availableShifts = 
-                    viewProjectionService.getAvailableShiftsForCarer(carerId);
-                
-                availableShifts.removeIf(shift -> shift.getBookingId().equals(bookingId));
-                viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
-            }
-        }
-        
-        log.debug("Removed booking from eligible-carer projections; affected carers: {}",
-                eligibleCarers.size() - 1);
-    }
-
-    private void updateBookingStatusInProjections(UUID bookingId, String status) {
-        // Optimized approach: Get only the carers who were eligible for this booking
-        // instead of iterating through ALL carers in the system
-        List<EligibleCarerDto> eligibleCarers = viewProjectionService.getEligibleCarersForShift(bookingId);
-        
-        for (EligibleCarerDto eligibleCarer : eligibleCarers) {
-            UUID carerId = eligibleCarer.getCarerId();
-            List<EligibleShiftDto> availableShifts = 
-                viewProjectionService.getAvailableShiftsForCarer(carerId);
-            
-            for (EligibleShiftDto shift : availableShifts) {
-                if (shift.getBookingId().equals(bookingId)) {
-                    shift.setStatus(status);
-                }
-            }
-            
-            viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
-        }
-        
-        log.debug("Updated booking projection status for {} eligible carers", eligibleCarers.size());
-    }
-
-    private void addBookingToCarerAvailableShifts(UUID carerId, 
-                                                 EligibilityRulesEngine.BookingProjection booking) {
-        List<EligibleShiftDto> existingShifts = 
-            viewProjectionService.getAvailableShiftsForCarer(carerId);
-        List<EligibleShiftDto> availableShifts =
-            existingShifts == null ? new ArrayList<>() : new ArrayList<>(existingShifts);
-        
-        // Create new shift DTO
-        EligibleShiftDto shiftDto = createEligibleShiftDto(booking);
-        
-        // Add to list if not already present
-        if (availableShifts.stream().noneMatch(s -> s.getBookingId().equals(booking.getBookingId()))) {
-            availableShifts.add(shiftDto);
-            viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
-        }
-    }
-
     private boolean hasBookedShiftConflict(UUID carerId, EligibilityRulesEngine.BookingProjection candidateBooking) {
         if (candidateBooking.getStartTime() == null || candidateBooking.getEndTime() == null) {
             return false;
@@ -395,90 +349,38 @@ public class BookingEventHandler {
         return false;
     }
 
-    /**
-     * Removes a carer from all bookings that have time conflicts with the newly assigned booking
-     */
     private int removeCarerFromConflictingBookings(UUID carerId, EligibilityRulesEngine.BookingProjection bookedBooking) {
-        // Optimized approach: Get only the shifts this carer was eligible for
-        // instead of checking ALL bookings in the system
-        List<EligibleShiftDto> carerAvailableShifts = 
-            viewProjectionService.getAvailableShiftsForCarer(carerId);
-        
+        List<EligibleShiftDto> carerShifts = viewProjectionService.getAvailableShiftsForCarer(carerId);
         int conflictsResolved = 0;
-        
-        for (EligibleShiftDto availableShift : carerAvailableShifts) {
-            UUID bookingId = availableShift.getBookingId();
-            
-            // Skip the booking that was just assigned
-            if (bookingId.equals(bookedBooking.getBookingId())) {
+
+        for (EligibleShiftDto shift : carerShifts) {
+            UUID otherBookingId = shift.getBookingId();
+            if (otherBookingId == null
+                    || otherBookingId.equals(bookedBooking.getBookingId())
+                    || "BOOKED".equals(shift.getStatus())) {
                 continue;
             }
-            
-            // Get booking details to check for time overlap
-            EligibilityRulesEngine.BookingProjection otherBooking = 
-                viewProjectionService.getBookingData(bookingId);
-            
+
+            EligibilityRulesEngine.BookingProjection otherBooking =
+                    viewProjectionService.getBookingData(otherBookingId);
+
             if (otherBooking != null && hasTimeOverlap(bookedBooking, otherBooking)) {
-                // Remove this carer from the conflicting booking's eligible carers list
-                removeCarerFromBookingEligibility(carerId, bookingId);
-                
-                // Remove the conflicting booking from this carer's available shifts
-                removeBookingFromCarerAvailableShifts(carerId, bookingId);
-                
+                viewProjectionService.removeEligibleCarerFromShift(otherBookingId, carerId);
+                viewProjectionService.removeAvailableShiftForCarer(carerId, otherBookingId);
                 conflictsResolved++;
-                log.info("Removed carer from a conflicting booking");
             }
         }
-        
-        log.debug("Checked {} available shifts; resolved conflicts: {}",
-                carerAvailableShifts.size(), conflictsResolved);
-        
+
         return conflictsResolved;
     }
 
     /**
-     * Checks if two bookings have overlapping time periods
-     */
-    private boolean hasTimeOverlap(EligibilityRulesEngine.BookingProjection booking1, 
-                                  EligibilityRulesEngine.BookingProjection booking2) {
-        return hasTimeOverlap(
-                booking1.getStartTime(), booking1.getEndTime(),
-                booking2.getStartTime(), booking2.getEndTime());
-    }
-
-    private boolean hasTimeOverlap(java.time.LocalDateTime start1, java.time.LocalDateTime end1,
-                                   java.time.LocalDateTime start2, java.time.LocalDateTime end2) {
-        // Half-open [start, end) overlap: back-to-back shifts (end1 == start2) do not conflict
-        return start1.isBefore(end2) && start2.isBefore(end1);
-    }
-
-    /**
-     * Removes a specific carer from a booking's eligible carers list
-     */
-    private void removeCarerFromBookingEligibility(UUID carerId, UUID bookingId) {
-        List<EligibleCarerDto> eligibleCarers = 
-            viewProjectionService.getEligibleCarersForShift(bookingId);
-        
-        eligibleCarers.removeIf(carer -> carer.getCarerId().equals(carerId));
-        viewProjectionService.updateEligibleCarersForShift(bookingId, eligibleCarers);
-    }
-
-    /**
-     * Removes a specific booking from a carer's available shifts list
-     */
-    private void removeBookingFromCarerAvailableShifts(UUID carerId, UUID bookingId) {
-        List<EligibleShiftDto> availableShifts = 
-            viewProjectionService.getAvailableShiftsForCarer(carerId);
-        
-        availableShifts.removeIf(shift -> shift.getBookingId().equals(bookingId));
-        viewProjectionService.updateAvailableShiftsForCarer(carerId, availableShifts);
-    }
-
-    /**
-     * Restores a carer's eligibility for bookings that no longer conflict after a pullout
+     * Restores a carer's eligibility for OPEN bookings that previously overlapped with the pulled-out booking.
+     * Uses authoritative projected booking status ({@code BookingData.isOpen()}) rather than inspecting whether
+     * {@code EligibleCarersPerShift} happens to be non-empty, so OPEN bookings with zero eligible carers are
+     * properly restored while BOOKED or cancelled/completed bookings are never restored (RM-07 / #5).
      */
     private void restoreCarerEligibilityAfterPullout(UUID carerId, EligibilityRulesEngine.BookingProjection pulledOutBooking) {
-        // Get carer data (skip restoration if carer has been erased)
         if (viewProjectionService.isCarerDeleted(carerId)) {
             return;
         }
@@ -487,95 +389,102 @@ public class BookingEventHandler {
             log.warn("Carer data not found for pullout restoration");
             return;
         }
-        
-        // Check all other bookings to see if the carer is now eligible
-        Set<String> allBookingIds = viewProjectionService.getAllBookingIds();
-        
-        for (String bookingIdStr : allBookingIds) {
-            UUID bookingId = UUID.fromString(bookingIdStr);
-            
-            // Skip the booking they just pulled out from
-            if (bookingId.equals(pulledOutBooking.getBookingId())) {
+
+        for (String bookingIdStr : viewProjectionService.getAllBookingIds()) {
+            UUID otherBookingId = UUID.fromString(bookingIdStr);
+            if (otherBookingId.equals(pulledOutBooking.getBookingId())) {
                 continue;
             }
-            
-            EligibilityRulesEngine.BookingProjection otherBooking = 
-                viewProjectionService.getBookingData(bookingId);
-            
-            if (otherBooking != null) {
-                // Check if this booking was previously conflicting with the pulled-out booking
-                boolean wasConflicting = hasTimeOverlap(pulledOutBooking, otherBooking);
-                
-                if (wasConflicting && eligibilityRulesEngine.isCarerEligibleForBooking(carer, otherBooking)) {
-                    // Check if the booking is still OPEN (not already assigned to someone else)
-                    List<EligibleCarerDto> currentEligibleCarers = 
-                        viewProjectionService.getEligibleCarersForShift(bookingId);
-                    
-                    // Only restore if the booking is still available and carer isn't already in the list
-                    boolean bookingStillOpen = currentEligibleCarers.stream()
-                        .anyMatch(c -> true); // If there are eligible carers, booking is likely still open
-                    
-                    boolean carerAlreadyEligible = currentEligibleCarers.stream()
-                        .anyMatch(c -> c.getCarerId().equals(carerId));
-                    
-                    if (bookingStillOpen && !carerAlreadyEligible) {
-                        // Add carer back to eligible list
-                        EligibleCarerDto restoredCarer = createEligibleCarerDto(carer, otherBooking);
-                        currentEligibleCarers.add(restoredCarer);
-                        viewProjectionService.updateEligibleCarersForShift(bookingId, currentEligibleCarers);
-                        
-                        // Add booking back to carer's available shifts
-                        List<EligibleShiftDto> carerShifts = 
-                            viewProjectionService.getAvailableShiftsForCarer(carerId);
-                        
-                        EligibleShiftDto restoredShift = createEligibleShiftDto(otherBooking);
-                        if (carerShifts.stream().noneMatch(s -> s.getBookingId().equals(bookingId))) {
-                            carerShifts.add(restoredShift);
-                            viewProjectionService.updateAvailableShiftsForCarer(carerId, carerShifts);
-                        }
-                        
-                        log.info("Restored carer eligibility for a previously conflicting booking");
-                    }
-                }
+
+            EligibilityRulesEngine.BookingProjection otherBooking =
+                    viewProjectionService.getBookingData(otherBookingId);
+
+            if (otherBooking == null || !otherBooking.isOpen()) {
+                continue;
+            }
+
+            if (hasTimeOverlap(pulledOutBooking, otherBooking)
+                    && !hasBookedShiftConflict(carerId, otherBooking)
+                    && eligibilityRulesEngine.isCarerEligibleForBooking(carer, otherBooking)) {
+                viewProjectionService.putEligibleCarerForShift(
+                        otherBookingId, createEligibleCarerDto(carer, otherBooking));
+                viewProjectionService.putAvailableShiftForCarer(
+                        carerId, createEligibleShiftDto(otherBooking, "OPEN"));
+                log.info("Restored carer eligibility for a previously conflicting OPEN booking");
             }
         }
     }
 
+    private boolean hasTimeOverlap(EligibilityRulesEngine.BookingProjection booking1,
+                                   EligibilityRulesEngine.BookingProjection booking2) {
+        if (booking1.getStartTime() == null || booking1.getEndTime() == null
+                || booking2.getStartTime() == null || booking2.getEndTime() == null) {
+            return false;
+        }
+        return hasTimeOverlap(
+                booking1.getStartTime(), booking1.getEndTime(),
+                booking2.getStartTime(), booking2.getEndTime());
+    }
+
+    private boolean hasTimeOverlap(LocalDateTime start1, LocalDateTime end1,
+                                   LocalDateTime start2, LocalDateTime end2) {
+        // Half-open [start, end) overlap: back-to-back shifts (end1 == start2) do not conflict
+        return start1.isBefore(end2) && start2.isBefore(end1);
+    }
+
     private EligibleCarerDto createEligibleCarerDto(EligibilityRulesEngine.CarerProjection carer,
-                                                   EligibilityRulesEngine.BookingProjection booking) {
+                                                    EligibilityRulesEngine.BookingProjection booking) {
         double distance = calculateDistance(carer.getLocation(), booking.getLocation());
 
         return new EligibleCarerDto(
-            carer.getCarerId(),
-            carer.getOrganisationId(),
-            carer.getFirstName(),
-            carer.getLastName(),
-            carer.getLocation(),
-            carer.getGrade(),
-            carer.getQualifications(),
-            carer.getMaxTravelDistance(),
-            distance,
-            true
+                carer.getCarerId(),
+                carer.getOrganisationId(),
+                carer.getFirstName(),
+                carer.getLastName(),
+                carer.getLocation(),
+                carer.getGrade(),
+                carer.getQualifications(),
+                carer.getMaxTravelDistance(),
+                distance,
+                true
         );
     }
 
-    private EligibleShiftDto createEligibleShiftDto(EligibilityRulesEngine.BookingProjection booking) {
+    private EligibleShiftDto createEligibleShiftDto(EligibilityRulesEngine.BookingProjection booking, String status) {
         return new EligibleShiftDto(
-            booking.getBookingId(),
-            booking.getOrganisationId(),
-            booking.getFacilityId(),
-            null, // facilityName not available in projection (would need facility service lookup)
-            booking.getShift(),
-            booking.getStartTime(),
-            booking.getEndTime(),
-            booking.getGrade(),
-            booking.getHourlyRate(),
-            booking.getLocation(),
-            booking.getSpecialRequirements(),
-            booking.getRequiredQualifications(),
-            "OPEN", // default status
-            null // distance calculated per carer
+                booking.getBookingId(),
+                booking.getOrganisationId(),
+                booking.getFacilityId(),
+                null,
+                booking.getShift(),
+                booking.getStartTime(),
+                booking.getEndTime(),
+                booking.getGrade(),
+                booking.getHourlyRate(),
+                booking.getLocation(),
+                booking.getSpecialRequirements(),
+                booking.getRequiredQualifications(),
+                status,
+                null
         );
+    }
+
+    private EligibleShiftDto updateShiftDtoFromProjection(
+            EligibleShiftDto existing,
+            EligibilityRulesEngine.BookingProjection booking,
+            String status) {
+        existing.setOrganisationId(booking.getOrganisationId());
+        existing.setFacilityId(booking.getFacilityId());
+        existing.setShift(booking.getShift());
+        existing.setStartTime(booking.getStartTime());
+        existing.setEndTime(booking.getEndTime());
+        existing.setGrade(booking.getGrade());
+        existing.setHourlyRate(booking.getHourlyRate());
+        existing.setLocation(booking.getLocation());
+        existing.setSpecialRequirements(booking.getSpecialRequirements());
+        existing.setRequiredQualifications(booking.getRequiredQualifications());
+        existing.setStatus(status);
+        return existing;
     }
 
     private double calculateDistance(String location1, String location2) {
