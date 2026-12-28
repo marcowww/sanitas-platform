@@ -66,6 +66,11 @@ public class BookingUpdates {
         return endTime.isAfter(startTime);
     }
 
+    @AssertTrue(message = "latitude and longitude must either both be provided or both be omitted")
+    public boolean isCoordinatePairValid() {
+        return (latitude == null) == (longitude == null);
+    }
+
     public String getShift() { return shift; }
     public void setShift(String shift) { this.shift = shift; }
 

@@ -219,4 +219,65 @@ class ReadProjectionServiceTest {
         when(template.execute(any(RedisCallback.class))).thenThrow(new RuntimeException("Connection refused: redis:6379"));
         assertFalse(service.isRedisHealthy());
     }
+
+    @Test
+    void filtersOutPastOpenShiftsFromBothFeedsWhileRetainingFutureOpenAndBookedShifts() {
+        @SuppressWarnings("unchecked")
+        RedisTemplate<String, String> template = mock(RedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        @SuppressWarnings("unchecked")
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(template.opsForValue()).thenReturn(valueOps);
+        when(template.opsForHash()).thenReturn(hashOps);
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        java.time.Clock fixedClock = java.time.Clock.fixed(
+                Instant.parse("2027-06-05T12:00:00Z"), java.time.ZoneOffset.UTC);
+        ReadProjectionService service = new ReadProjectionService(template, mapper, fixedClock);
+
+        UUID carerId = UUID.randomUUID();
+        UUID pastOpenId = UUID.randomUUID();
+        UUID futureOpenId = UUID.randomUUID();
+        UUID pastBookedId = UUID.randomUUID();
+
+        EligibleShiftDto pastOpen = new EligibleShiftDto(pastOpenId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
+        EligibleShiftDto futureOpen = new EligibleShiftDto(futureOpenId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 6, 8, 0), LocalDateTime.of(2027, 6, 6, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
+        EligibleShiftDto pastBooked = new EligibleShiftDto(pastBookedId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 2.0);
+
+        when(valueOps.get(ProjectionRedisKeys.carerData(carerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(carerId))).thenReturn(Map.of(
+                pastOpenId.toString(), mapper.writeValueAsString(pastOpen),
+                futureOpenId.toString(), mapper.writeValueAsString(futureOpen),
+                pastBookedId.toString(), mapper.writeValueAsString(pastBooked)
+        ));
+
+        List<EligibleShiftDto> carerShifts = service.getEligibleShiftsForCarer(orgAdmin(ORG_A), carerId);
+        assertEquals(2, carerShifts.size());
+        assertTrue(carerShifts.stream().noneMatch(s -> pastOpenId.equals(s.getBookingId())),
+                "Past OPEN shifts must not appear in carer feeds");
+        assertTrue(carerShifts.stream().anyMatch(s -> futureOpenId.equals(s.getBookingId())));
+        assertTrue(carerShifts.stream().anyMatch(s -> pastBookedId.equals(s.getBookingId())));
+
+        // Past OPEN shift also returns 0 eligible carers on shift feed
+        EligibleCarerDto eligibleCarer = new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse",
+                "London", "RN", List.of("BLS"), 50, 2.0, true);
+        when(valueOps.get(ProjectionRedisKeys.bookingData(pastOpenId)))
+                .thenReturn(mapper.writeValueAsString(Map.of(
+                        "organisationId", ORG_A,
+                        "facilityId", FAC_1,
+                        "status", "OPEN",
+                        "endTime", "2027-06-04T16:00:00")));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(pastOpenId)))
+                .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
+        assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), pastOpenId).isEmpty(),
+                "Past OPEN shift must return 0 eligible carers");
+    }
 }

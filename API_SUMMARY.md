@@ -573,8 +573,8 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 ## 🔄 Event-Driven Architecture
 
 ### Key Events Published (v1 Envelope — `schemaVersion: 1`, UTC `Instant occurredAt`, `aggregateVersion`, `actorId`)
-- `NewCarer` - New carer registered (PII-minimised: excludes `email`, `phone`, and raw `visaStatus`, carrying derived `workAuthorization`)
-- `CarerUpdated` - Typed `CarerChanges` delta (emitted only when projected non-PII fields change)
+- `NewCarer` - New carer registered (PII-minimised: excludes `email`, `phone`, and raw `visaStatus`, carrying derived `workAuthorization` and 2-decimal coarse coordinates `~0.5mi` while exact coordinates remain inside `carer_db`)
+- `CarerUpdated` - Typed `CarerChanges` delta (emitted only when projected non-PII fields or 2-decimal coarse coordinates change)
 - `CarerDeleted` - Carer erasure event (`ORG_ADMIN` `DELETE /api/carers/{id}`; purges all Redis projections)
 - `BookingCreated` - New booking created
 - `BookingModified` - Typed `BookingChanges` delta (including `startTime`/`endTime` on `OPEN` bookings)
@@ -649,8 +649,8 @@ Recommended limits for production:
 - Read operations: 1000 requests/minute per client
 
 ### Caching Strategy
-- Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`.
-- **Upgrade note (Hash storage):** When upgrading a local environment from whole-list JSON string blobs to Redis Hashes, flush local Redis once so old string keys do not cause `WRONGTYPE` errors.
+- Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`. Cross-topic listener mutations are serialized per `view-maintenance-service` instance via `ProjectionMutationLock`, and `ReadProjectionService` filters out past `OPEN` shifts (`endTime <= now`).
+- **Upgrade note (v1 / Hash / Miles coordinates):** Because Redis projections no longer expire automatically and older cached entries lack `distanceMiles` or use pre-Hash string blobs, reset local Redis, Kafka topics, and local databases together when upgrading a local development environment to this release.
 
 ### Monitoring Endpoints
 - Health checks: `/actuator/health` on each service

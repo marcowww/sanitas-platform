@@ -196,22 +196,29 @@ public class BookingService {
             booking.setSpecialRequirements(updates.getSpecialRequirements());
         }
 
-        if (updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation())) {
+        // Require latitude and longitude together on updates; never mix a single new coordinate with a stale partner
+        GeoCoordinates.validateOptionalPair(updates.getLatitude(), updates.getLongitude());
+
+        boolean locationChanged = updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation());
+        boolean hasExistingCoordinates = booking.getLatitude() != null || booking.getLongitude() != null;
+        if (locationChanged && hasExistingCoordinates && updates.getLatitude() == null) {
+            throw new DomainValidationException(
+                    "latitude and longitude must be provided when changing location on a booking with coordinates");
+        }
+
+        if (locationChanged) {
             changes.setLocation(updates.getLocation());
             booking.setLocation(updates.getLocation());
         }
 
-        if (updates.getLatitude() != null || updates.getLongitude() != null) {
-            Double effectiveLatitude = updates.getLatitude() != null ? updates.getLatitude() : booking.getLatitude();
-            Double effectiveLongitude = updates.getLongitude() != null ? updates.getLongitude() : booking.getLongitude();
-            GeoCoordinates.validateOptionalPair(effectiveLatitude, effectiveLongitude);
-            if (!Objects.equals(effectiveLatitude, booking.getLatitude())) {
-                changes.setLatitude(effectiveLatitude);
-                booking.setLatitude(effectiveLatitude);
+        if (updates.getLatitude() != null) {
+            if (!Objects.equals(updates.getLatitude(), booking.getLatitude())) {
+                changes.setLatitude(updates.getLatitude());
+                booking.setLatitude(updates.getLatitude());
             }
-            if (!Objects.equals(effectiveLongitude, booking.getLongitude())) {
-                changes.setLongitude(effectiveLongitude);
-                booking.setLongitude(effectiveLongitude);
+            if (!Objects.equals(updates.getLongitude(), booking.getLongitude())) {
+                changes.setLongitude(updates.getLongitude());
+                booking.setLongitude(updates.getLongitude());
             }
         }
 

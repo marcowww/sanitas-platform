@@ -27,6 +27,14 @@ class GeoCoordinatesTest {
     }
 
     @Test
+    void roundsCoordinatesToTwoDecimalPlacesForEventPrivacy() {
+        assertNull(GeoCoordinates.roundCoarse(null));
+        assertEquals(51.51, GeoCoordinates.roundCoarse(51.5074));
+        assertEquals(-0.13, GeoCoordinates.roundCoarse(-0.1278));
+        assertEquals(0.0, GeoCoordinates.roundCoarse(0.004));
+    }
+
+    @Test
     void computesAccurateBirdsFlightHaversineMiles() {
         // Same point -> 0.0 miles
         assertEquals(0.0, GeoCoordinates.haversineMiles(51.5074, -0.1278, 51.5074, -0.1278));

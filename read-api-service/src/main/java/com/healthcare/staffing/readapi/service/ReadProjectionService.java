@@ -19,6 +19,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -51,11 +54,17 @@ public class ReadProjectionService {
 
     private final RedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     @Autowired
     public ReadProjectionService(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper) {
+        this(redisTemplate, objectMapper, Clock.systemUTC());
+    }
+
+    public ReadProjectionService(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper, Clock clock) {
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     /**
@@ -93,7 +102,9 @@ public class ReadProjectionService {
             throw new ResourceNotFoundException("Carer projection not found: " + carerId);
         }
 
+        LocalDateTime now = LocalDateTime.now(clock);
         return filterShiftsForPrincipal(principal, rawShifts).stream()
+                .filter(shift -> !isExpiredOpenShift(shift.getStatus(), shift.getEndTime(), now))
                 .sorted(DEFAULT_SHIFT_ORDER)
                 .toList();
     }
@@ -149,6 +160,10 @@ public class ReadProjectionService {
                     null);
         } else {
             throw new ResourceNotFoundException("Shift projection not found: " + shiftId);
+        }
+
+        if (isExpiredOpenShift(bookingScope.status(), bookingScope.endTime(), LocalDateTime.now(clock))) {
+            return List.of();
         }
 
         return rawCarers.stream()
@@ -392,9 +407,35 @@ public class ReadProjectionService {
             JsonNode root = objectMapper.readTree(jsonValue);
             UUID orgId = parseUuidNode(root.get("organisationId"));
             UUID facilityId = parseUuidNode(root.get("facilityId"));
-            return new BookingScope(orgId, facilityId);
+            String status = parseTextNode(root.get("status"));
+            LocalDateTime endTime = parseDateTimeNode(root.get("endTime"));
+            return new BookingScope(orgId, facilityId, status, endTime);
         } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize shift ownership metadata: " + shiftId, e);
+        }
+    }
+
+    private static boolean isExpiredOpenShift(String status, LocalDateTime endTime, LocalDateTime now) {
+        return "OPEN".equals(status) && endTime != null && !endTime.isAfter(now);
+    }
+
+    private static String parseTextNode(JsonNode node) {
+        if (node == null || node.isNull() || !node.isString()) {
+            return null;
+        }
+        String raw = node.asString().trim();
+        return raw.isEmpty() ? null : raw;
+    }
+
+    private static LocalDateTime parseDateTimeNode(JsonNode node) {
+        String raw = parseTextNode(node);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(raw);
+        } catch (DateTimeParseException e) {
+            return null;
         }
     }
 
@@ -417,6 +458,6 @@ public class ReadProjectionService {
     private record CarerScope(UUID organisationId) {
     }
 
-    private record BookingScope(UUID organisationId, UUID facilityId) {
+    private record BookingScope(UUID organisationId, UUID facilityId, String status, LocalDateTime endTime) {
     }
 }

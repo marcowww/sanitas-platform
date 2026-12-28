@@ -72,7 +72,7 @@ QUALIFICATIONS_BY_GRADE: dict[str, tuple[str, ...]] = {
     "SENIOR_CARER": ("BLS", "MEDICATION_ADMIN", "DEMENTIA_CARE"),
     "RMN": ("BLS", "SAFEGUARDING", "DEMENTIA_CARE"),
 }
-ELIGIBLE_VISAS: tuple[str, ...] = ("CITIZEN", "PRE_SETTLED", "SKILLED_WORKER", "STUDENT_VISA")
+ELIGIBLE_VISAS: tuple[str, ...] = ("CITIZEN", "SETTLED", "PERMANENT_RESIDENT", "BRITISH_CITIZEN", "WORK_VISA")
 INELIGIBLE_VISA = "VISA_REQUIRED"
 
 # Shift labels strictly aligned with UTC start hour and duration (including overnight NIGHT)
@@ -198,9 +198,20 @@ def parse_base_time(raw: str | None) -> datetime:
     return parsed.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def normalize_run_id(run_id: str | None, *, dry_run: bool = False) -> str:
+    """Returns a validated run identifier used to keep emails and idempotency keys unique across repeated runs."""
+    if run_id is None or not run_id.strip():
+        return "dryrun" if dry_run else uuid.uuid4().hex[:8]
+    cleaned = run_id.strip()
+    if len(cleaned) > 24 or not all(ch.isalnum() or ch in "-_" for ch in cleaned):
+        raise ValueError("run_id must be 1-24 ASCII alphanumeric, hyphen, or underscore characters")
+    return cleaned
+
+
 def build_plan(
     *,
     seed: int = 42,
+    run_id: str = "dryrun",
     organisations: int = 2,
     facilities_per_org: int = 2,
     carers: int = 12,
@@ -209,6 +220,7 @@ def build_plan(
     base_time: datetime | None = None,
 ) -> dict[str, Any]:
     """Builds a completely deterministic logical dataset and scenario execution plan."""
+    run_id = normalize_run_id(run_id, dry_run=True)
     if organisations < 1 or organisations > 10:
         raise ValueError("organisations must be between 1 and 10")
     if facilities_per_org < 1 or facilities_per_org > 10:
@@ -276,7 +288,7 @@ def build_plan(
                 "organisationId": org_plans[org_idx]["organisationId"],
                 "firstName": first_name,
                 "lastName": last_name,
-                "email": f"synth-s{seed}-o{org_idx}-c{idx:04d}@example.test",
+                "email": f"synth-s{seed}-r{run_id}-o{org_idx}-c{idx:04d}@example.test",
                 "phone": format_ofcom_phone(phone_counter),
                 "location": site["name"],
                 "latitude": site["latitude"],
@@ -322,7 +334,7 @@ def build_plan(
         site=london,
         grade="HCA",
         qualifications=["BLS", "SAFEGUARDING"],
-        visa_status="PRE_SETTLED",
+        visa_status="SETTLED",
         max_travel_distance=50,
         role_note="HCA positive control (matches HCA shift, excluded from RN shifts)",
     )
@@ -346,7 +358,7 @@ def build_plan(
         site=oxford,
         grade="RN",
         qualifications=["BLS", "ACLS"],
-        visa_status="SKILLED_WORKER",
+        visa_status="WORK_VISA",
         max_travel_distance=50,
         role_note="Oxford RN (~51.3mi from London -> hard-excluded outside 50mi catchment, matches Oxford control)",
     )
@@ -354,7 +366,7 @@ def build_plan(
     # Dedicated carers for assignment, lifecycle, and edge-case scenarios (within --carers budget or appended)
     extra_specials = [
         ("scen_assign_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 40, "Assignment scenario RN"),
-        ("scen_lifecycle_rn", london, "RN", ["BLS", "ACLS"], "STUDENT_VISA", 30, "Lifecycle pullout/cancel/complete RN"),
+        ("scen_lifecycle_rn", london, "RN", ["BLS", "ACLS"], "WORK_VISA", 30, "Lifecycle pullout/cancel/complete RN"),
         ("scen_edge_backtoback_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 50, "Edge-case back-to-back & overlap RN"),
         ("scen_edge_suspended_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 50, "Edge-case suspended carer"),
     ]
@@ -611,8 +623,12 @@ def build_plan(
                 {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_suspended", "carerKey": edge_susp_carer, "expectedStatus": 409},
             ])
 
+    for idx, act in enumerate(scenario_actions):
+        act["idempotencyKey"] = f"synth-s{seed}-r{run_id}-act-{idx:03d}"
+
     return {
         "seed": seed,
+        "runId": run_id,
         "baseTimeUtc": anchor.isoformat(),
         "platformCatchmentRadiusMiles": DEFAULT_PLATFORM_CATCHMENT_MILES,
         "scenarios": active_scenarios,
@@ -743,7 +759,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
     for idx, act in enumerate(plan["actions"]):
         action_name = act["action"]
         expected = act["expectedStatus"]
-        idem_key = f"synth-s{plan['seed']}-act-{idx:03d}"
+        idem_key = act.get("idempotencyKey") or f"synth-s{plan['seed']}-r{plan['runId']}-act-{idx:03d}"
 
         if action_name == "assign":
             code, body = http_json(
@@ -817,6 +833,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
     # Manifest strictly omits tokens and personal contact details
     return {
         "seed": plan["seed"],
+        "runId": plan["runId"],
         "baseTimeUtc": plan["baseTimeUtc"],
         "platformCatchmentRadiusMiles": plan["platformCatchmentRadiusMiles"],
         "scenarios": plan["scenarios"],
@@ -929,6 +946,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Deterministic, loopback-only, auth-aware synthetic data generator for Sanitas (#114)"
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Optional run suffix for unique emails & idempotency keys across repeated runs (auto-generated for live runs)",
+    )
     parser.add_argument("--organisations", type=int, default=2)
     parser.add_argument("--facilities-per-org", type=int, default=2)
     parser.add_argument("--carers", type=int, default=12)
@@ -966,8 +988,10 @@ def main(argv: list[str] | None = None) -> int:
             auth=ensure_loopback_url(args.auth_url),
         )
         anchor = parse_base_time(args.base_time)
+        run_id = normalize_run_id(args.run_id, dry_run=args.dry_run)
         plan = build_plan(
             seed=args.seed,
+            run_id=run_id,
             organisations=args.organisations,
             facilities_per_org=args.facilities_per_org,
             carers=args.carers,
@@ -981,6 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = {
         "seed": plan["seed"],
+        "runId": plan["runId"],
         "baseTimeUtc": plan["baseTimeUtc"],
         "platformCatchmentRadiusMiles": plan["platformCatchmentRadiusMiles"],
         "scenarios": plan["scenarios"],

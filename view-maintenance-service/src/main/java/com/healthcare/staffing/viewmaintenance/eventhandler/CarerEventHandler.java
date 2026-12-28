@@ -5,6 +5,7 @@ import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
+import com.healthcare.staffing.viewmaintenance.service.ProjectionMutationLock;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
@@ -28,12 +29,20 @@ public class CarerEventHandler {
 
     private final ViewProjectionService viewProjectionService;
     private final EligibilityRulesEngine eligibilityRulesEngine;
+    private final ProjectionMutationLock projectionMutationLock;
+
+    public CarerEventHandler(ViewProjectionService viewProjectionService,
+                            EligibilityRulesEngine eligibilityRulesEngine) {
+        this(viewProjectionService, eligibilityRulesEngine, new ProjectionMutationLock());
+    }
 
     @Autowired
     public CarerEventHandler(ViewProjectionService viewProjectionService,
-                            EligibilityRulesEngine eligibilityRulesEngine) {
+                            EligibilityRulesEngine eligibilityRulesEngine,
+                            ProjectionMutationLock projectionMutationLock) {
         this.viewProjectionService = viewProjectionService;
         this.eligibilityRulesEngine = eligibilityRulesEngine;
+        this.projectionMutationLock = projectionMutationLock;
     }
 
     @KafkaListener(topics = "carer-events", groupId = "${spring.kafka.consumer.group-id}")
@@ -59,15 +68,17 @@ public class CarerEventHandler {
                 return;
             }
 
-            if (event instanceof NewCarer newCarer) {
-                handleNewCarer(newCarer);
-            } else if (event instanceof CarerUpdated carerUpdated) {
-                handleCarerUpdated(carerUpdated);
-            } else if (event instanceof CarerDeleted carerDeleted) {
-                handleCarerDeleted(carerDeleted);
-            } else {
-                log.warn("Unhandled carer event type: {}", event.getClass().getSimpleName());
-            }
+            projectionMutationLock.runLocked(() -> {
+                if (event instanceof NewCarer newCarer) {
+                    handleNewCarer(newCarer);
+                } else if (event instanceof CarerUpdated carerUpdated) {
+                    handleCarerUpdated(carerUpdated);
+                } else if (event instanceof CarerDeleted carerDeleted) {
+                    handleCarerDeleted(carerDeleted);
+                } else {
+                    log.warn("Unhandled carer event type: {}", event.getClass().getSimpleName());
+                }
+            });
         } finally {
             MDC.remove(CorrelationIds.MDC_KEY);
         }

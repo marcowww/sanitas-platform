@@ -7,6 +7,7 @@ import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.viewmaintenance.eventhandler.BookingEventHandler;
 import com.healthcare.staffing.viewmaintenance.eventhandler.CarerEventHandler;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
+import com.healthcare.staffing.viewmaintenance.service.ProjectionMutationLock;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -247,6 +248,128 @@ class SyntheticEventFlowIntegrationTest {
 
         assertEquals(bookingCount, projectionService.getAvailableShiftsForCarer(carerId).size(),
                 "All concurrently created bookings must survive in AvailableShiftsPerCarer without lost updates (RM-04)");
+    }
+
+    @Test
+    void sharedProjectionLockPreventsCarerUpdateRacingWithBookingBookedOrCancelled() throws Exception {
+        InMemoryHashRedis redis = new InMemoryHashRedis();
+        ViewProjectionService projectionService = new ViewProjectionService(redis.template, JsonMapper.builder().build());
+        EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
+        ProjectionMutationLock sharedLock = new ProjectionMutationLock();
+        CarerEventHandler carerEventHandler = new CarerEventHandler(projectionService, rulesEngine, sharedLock);
+        BookingEventHandler bookingEventHandler = new BookingEventHandler(projectionService, rulesEngine, sharedLock);
+
+        UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID carerId = UUID.randomUUID();
+        UUID bookedShiftId = UUID.randomUUID();
+        UUID cancelledShiftId = UUID.randomUUID();
+
+        carerEventHandler.handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(),
+                new NewCarer(carerId, orgA, "Race", "Nurse", "London", "RN", List.of("BLS"),
+                        WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-1")));
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookedShiftId.toString(),
+                new BookingCreated(bookedShiftId, orgA, facilityId, "DAY",
+                        LocalDateTime.of(2027, 8, 1, 8, 0), LocalDateTime.of(2027, 8, 1, 16, 0),
+                        "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1, cancelledShiftId.toString(),
+                new BookingCreated(cancelledShiftId, orgA, facilityId, "DAY",
+                        LocalDateTime.of(2027, 8, 2, 8, 0), LocalDateTime.of(2027, 8, 2, 16, 0),
+                        "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
+
+        // Hammer CarerUpdated concurrently with BookingBooked and BookingCancelled under the shared lock
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch ready = new CountDownLatch(4);
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            Future<?> bookFuture = pool.submit(() -> {
+                ready.countDown();
+                try { assertTrue(go.await(5, TimeUnit.SECONDS)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 2, bookedShiftId.toString(),
+                        new BookingBooked(bookedShiftId, carerId, 1L, "admin-1")));
+            });
+            Future<?> cancelFuture = pool.submit(() -> {
+                ready.countDown();
+                try { assertTrue(go.await(5, TimeUnit.SECONDS)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 3, cancelledShiftId.toString(),
+                        new BookingCancelled(cancelledShiftId, "Cancelled", null, 1L, "admin-1")));
+            });
+            Future<?> carerUpdate1 = pool.submit(() -> {
+                ready.countDown();
+                try { assertTrue(go.await(5, TimeUnit.SECONDS)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                CarerChanges c = new CarerChanges();
+                c.setMaxTravelDistance(45);
+                carerEventHandler.handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 1, carerId.toString(),
+                        new CarerUpdated(carerId, c, "radius", 1L, "admin-1")));
+            });
+            Future<?> carerUpdate2 = pool.submit(() -> {
+                ready.countDown();
+                try { assertTrue(go.await(5, TimeUnit.SECONDS)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                CarerChanges c = new CarerChanges();
+                c.setMaxTravelDistance(40);
+                carerEventHandler.handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 2, carerId.toString(),
+                        new CarerUpdated(carerId, c, "radius2", 2L, "admin-1")));
+            });
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            bookFuture.get(10, TimeUnit.SECONDS);
+            cancelFuture.get(10, TimeUnit.SECONDS);
+            carerUpdate1.get(10, TimeUnit.SECONDS);
+            carerUpdate2.get(10, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+
+        // Booked shift must remain BOOKED (never dropped or reverted to OPEN), cancelled shift must be gone
+        EligibleShiftDto bookedEntry = projectionService.getAvailableShiftForCarer(carerId, bookedShiftId);
+        assertNotNull(bookedEntry, "BOOKED shift must never disappear after concurrent CarerUpdated");
+        assertEquals("BOOKED", bookedEntry.getStatus());
+        assertNull(projectionService.getAvailableShiftForCarer(carerId, cancelledShiftId),
+                "Cancelled shift must never resurrect as OPEN after concurrent CarerUpdated");
+        assertTrue(projectionService.getEligibleCarersForShift(cancelledShiftId).isEmpty());
+    }
+
+    @Test
+    void cancellingBookedShiftRestoresOverlappingOpenShiftForPreviouslyAssignedCarer() {
+        InMemoryHashRedis redis = new InMemoryHashRedis();
+        ViewProjectionService projectionService = new ViewProjectionService(redis.template, JsonMapper.builder().build());
+        EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
+        ProjectionMutationLock sharedLock = new ProjectionMutationLock();
+        CarerEventHandler carerEventHandler = new CarerEventHandler(projectionService, rulesEngine, sharedLock);
+        BookingEventHandler bookingEventHandler = new BookingEventHandler(projectionService, rulesEngine, sharedLock);
+
+        UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID carerId = UUID.randomUUID();
+        UUID primaryShiftId = UUID.randomUUID();
+        UUID overlappingOpenShiftId = UUID.randomUUID();
+
+        carerEventHandler.handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(),
+                new NewCarer(carerId, orgA, "Cancel", "Restore", "London", "RN", List.of("BLS"),
+                        WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-1")));
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, primaryShiftId.toString(),
+                new BookingCreated(primaryShiftId, orgA, facilityId, "DAY",
+                        LocalDateTime.of(2027, 9, 1, 8, 0), LocalDateTime.of(2027, 9, 1, 16, 0),
+                        "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1, overlappingOpenShiftId.toString(),
+                new BookingCreated(overlappingOpenShiftId, orgA, facilityId, "LATE",
+                        LocalDateTime.of(2027, 9, 1, 12, 0), LocalDateTime.of(2027, 9, 1, 20, 0),
+                        "RN", new BigDecimal("36.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
+
+        // Book primary shift -> carer removed from overlapping OPEN shift
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 2, primaryShiftId.toString(),
+                new BookingBooked(primaryShiftId, carerId, 1L, "admin-1")));
+        assertTrue(projectionService.getEligibleCarersForShift(overlappingOpenShiftId).isEmpty());
+        assertNull(projectionService.getAvailableShiftForCarer(carerId, overlappingOpenShiftId));
+
+        // Cancel the BOOKED primary shift -> overlapping OPEN shift is restored for the freed carer
+        bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 3, primaryShiftId.toString(),
+                new BookingCancelled(primaryShiftId, "Ward closed", carerId, 2L, "admin-1")));
+        assertNull(projectionService.getAvailableShiftForCarer(carerId, primaryShiftId));
+        assertNotNull(projectionService.getAvailableShiftForCarer(carerId, overlappingOpenShiftId),
+                "Cancelling a BOOKED shift must restore overlapping OPEN shifts for the freed carer");
+        assertEquals(1, projectionService.getEligibleCarersForShift(overlappingOpenShiftId).size());
     }
 
     @Test

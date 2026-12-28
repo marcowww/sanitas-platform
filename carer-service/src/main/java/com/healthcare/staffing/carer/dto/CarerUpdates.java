@@ -6,6 +6,7 @@ import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import com.healthcare.staffing.shared.validation.NotBlankIfPresent;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
@@ -67,6 +68,11 @@ public class CarerUpdates {
     private Integer maxTravelDistance;
 
     private Carer.CarerStatus status;
+
+    @AssertTrue(message = "latitude and longitude must either both be provided or both be omitted")
+    public boolean isCoordinatePairValid() {
+        return (latitude == null) == (longitude == null);
+    }
 
     public String getFirstName() { return firstName; }
     public void setFirstName(String firstName) { this.firstName = firstName; }

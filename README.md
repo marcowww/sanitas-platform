@@ -355,8 +355,9 @@ ORCHESTRATOR_OAUTH2_CLIENT_SECRET=local-dev-orchestrator-secret
 RECONCILER_OAUTH2_CLIENT_ID=booking-orchestration-reconciler
 RECONCILER_OAUTH2_CLIENT_SECRET=local-dev-reconciler-secret
 
-# Carer Service SaaS Admin Limits
-CARER_MAX_TRAVEL_DISTANCE_LIMIT=250
+# Platform Catchment & Carer Travel Radius (UK-first statute miles)
+PLATFORM_CATCHMENT_RADIUS_MILES=50
+CARER_MAX_TRAVEL_DISTANCE_LIMIT=50
 ```
 
 ### Service Ports

@@ -24,14 +24,63 @@ OFCOM_REGEX = re.compile(r"^\+44 7700 900\d{3}$")
 
 
 class GenerateSyntheticDataTest(unittest.TestCase):
-    def test_seed_determinism_produces_identical_plan(self) -> None:
+    def test_seed_determinism_and_run_id_isolation(self) -> None:
         anchor = datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
-        plan_a = gen.build_plan(seed=123, organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
-        plan_b = gen.build_plan(seed=123, organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
-        plan_c = gen.build_plan(seed=124, organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_a = gen.build_plan(seed=123, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_b = gen.build_plan(seed=123, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_other_seed = gen.build_plan(seed=124, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_other_run = gen.build_plan(seed=123, run_id="runB", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
 
         self.assertEqual(json.dumps(plan_a, sort_keys=True), json.dumps(plan_b, sort_keys=True))
-        self.assertNotEqual(json.dumps(plan_a, sort_keys=True), json.dumps(plan_c, sort_keys=True))
+        self.assertNotEqual(json.dumps(plan_a, sort_keys=True), json.dumps(plan_other_seed, sort_keys=True))
+
+        # Two runs with the same seed but different run_ids must differ ONLY in runId, emails, and idempotency keys
+        self.assertNotEqual(plan_a["runId"], plan_other_run["runId"])
+        emails_a = [c["payload"]["email"] for c in plan_a["carers"]]
+        emails_b = [c["payload"]["email"] for c in plan_other_run["carers"]]
+        self.assertTrue(set(emails_a).isdisjoint(emails_b))
+
+        keys_a = [a["idempotencyKey"] for a in plan_a["actions"]]
+        keys_b = [a["idempotencyKey"] for a in plan_other_run["actions"]]
+        self.assertTrue(set(keys_a).isdisjoint(keys_b))
+
+        def strip_run_fields(plan: dict) -> dict:
+            cloned = json.loads(json.dumps(plan))
+            cloned.pop("runId")
+            for c in cloned["carers"]:
+                c["payload"].pop("email")
+            for a in cloned["actions"]:
+                a.pop("idempotencyKey")
+            return cloned
+
+        self.assertEqual(
+            json.dumps(strip_run_fields(plan_a), sort_keys=True),
+            json.dumps(strip_run_fields(plan_other_run), sort_keys=True),
+        )
+
+    def test_generator_visa_values_match_work_authorization_java(self) -> None:
+        work_auth_path = (
+            Path(__file__).resolve().parent.parent
+            / "shared/src/main/java/com/healthcare/staffing/shared/events/carer/WorkAuthorization.java"
+        )
+        source = work_auth_path.read_text(encoding="utf-8")
+
+        accepted_visas: set[str] = set()
+        for match in re.finditer(r"case\s+([^->]+)->\s*(UNRESTRICTED|RESTRICTED)\s*;", source):
+            accepted_visas.update(re.findall(r'"([A-Z0-9_]+)"', match.group(1)))
+
+        self.assertTrue(accepted_visas, "Failed to parse accepted visa values from WorkAuthorization.java")
+        for visa in gen.ELIGIBLE_VISAS:
+            self.assertIn(visa, accepted_visas, f"Generator eligible visa '{visa}' is mapped to NONE in WorkAuthorization.java")
+        self.assertNotIn(gen.INELIGIBLE_VISA, accepted_visas)
+
+        plan = gen.build_plan(seed=42, run_id="visaCheck", carers=15, bookings=16)
+        for entry in plan["carers"]:
+            visa = entry["payload"]["visaStatus"]
+            if entry["key"] == "ctrl_visa_ineligible":
+                self.assertNotIn(visa, accepted_visas)
+            else:
+                self.assertIn(visa, accepted_visas, f"Carer '{entry['key']}' uses unaccepted visa '{visa}'")
 
     def test_strict_loopback_guard_accepts_loopback_and_rejects_non_local(self) -> None:
         self.assertEqual(gen.ensure_loopback_url("http://127.0.0.1:8001"), "http://127.0.0.1:8001")

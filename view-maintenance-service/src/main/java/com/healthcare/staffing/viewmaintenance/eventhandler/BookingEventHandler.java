@@ -5,6 +5,7 @@ import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.booking.*;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
+import com.healthcare.staffing.viewmaintenance.service.ProjectionMutationLock;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
@@ -29,12 +30,20 @@ public class BookingEventHandler {
 
     private final ViewProjectionService viewProjectionService;
     private final EligibilityRulesEngine eligibilityRulesEngine;
+    private final ProjectionMutationLock projectionMutationLock;
+
+    public BookingEventHandler(ViewProjectionService viewProjectionService,
+                              EligibilityRulesEngine eligibilityRulesEngine) {
+        this(viewProjectionService, eligibilityRulesEngine, new ProjectionMutationLock());
+    }
 
     @Autowired
     public BookingEventHandler(ViewProjectionService viewProjectionService,
-                              EligibilityRulesEngine eligibilityRulesEngine) {
+                              EligibilityRulesEngine eligibilityRulesEngine,
+                              ProjectionMutationLock projectionMutationLock) {
         this.viewProjectionService = viewProjectionService;
         this.eligibilityRulesEngine = eligibilityRulesEngine;
+        this.projectionMutationLock = projectionMutationLock;
     }
 
     @KafkaListener(topics = "booking-events", groupId = "${spring.kafka.consumer.group-id}")
@@ -60,21 +69,23 @@ public class BookingEventHandler {
                 return;
             }
 
-            if (event instanceof BookingCreated bookingCreated) {
-                handleBookingCreated(bookingCreated);
-            } else if (event instanceof BookingModified bookingModified) {
-                handleBookingModified(bookingModified);
-            } else if (event instanceof BookingCancelled bookingCancelled) {
-                handleBookingCancelled(bookingCancelled);
-            } else if (event instanceof BookingBooked bookingBooked) {
-                handleBookingBooked(bookingBooked);
-            } else if (event instanceof BookingPullout bookingPullout) {
-                handleBookingPullout(bookingPullout);
-            } else if (event instanceof BookingCompleted bookingCompleted) {
-                handleBookingCompleted(bookingCompleted);
-            } else {
-                log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
-            }
+            projectionMutationLock.runLocked(() -> {
+                if (event instanceof BookingCreated bookingCreated) {
+                    handleBookingCreated(bookingCreated);
+                } else if (event instanceof BookingModified bookingModified) {
+                    handleBookingModified(bookingModified);
+                } else if (event instanceof BookingCancelled bookingCancelled) {
+                    handleBookingCancelled(bookingCancelled);
+                } else if (event instanceof BookingBooked bookingBooked) {
+                    handleBookingBooked(bookingBooked);
+                } else if (event instanceof BookingPullout bookingPullout) {
+                    handleBookingPullout(bookingPullout);
+                } else if (event instanceof BookingCompleted bookingCompleted) {
+                    handleBookingCompleted(bookingCompleted);
+                } else {
+                    log.warn("Unhandled booking event type: {}", event.getClass().getSimpleName());
+                }
+            });
         } finally {
             MDC.remove(CorrelationIds.MDC_KEY);
         }
@@ -142,7 +153,19 @@ public class BookingEventHandler {
     }
 
     private void handleBookingCancelled(BookingCancelled event) {
-        viewProjectionService.removeBookingProjections(event.getBookingId());
+        UUID bookingId = event.getBookingId();
+        EligibilityRulesEngine.BookingProjection cancelledBooking =
+                viewProjectionService.getBookingData(bookingId);
+        UUID previouslyAssignedCarerId = event.getPreviouslyAssignedCarerId() != null
+                ? event.getPreviouslyAssignedCarerId()
+                : (cancelledBooking != null ? cancelledBooking.getAssignedCarerId() : null);
+
+        viewProjectionService.removeBookingProjections(bookingId);
+
+        // When cancelling a BOOKED shift, restore the freed carer's eligibility for overlapping OPEN shifts
+        if (cancelledBooking != null && previouslyAssignedCarerId != null) {
+            restoreCarerEligibilityAfterFreedWindow(previouslyAssignedCarerId, cancelledBooking);
+        }
     }
 
     private void handleBookingCompleted(BookingCompleted event) {
@@ -228,7 +251,7 @@ public class BookingEventHandler {
         reconcileEligibilityForOpenBooking(bookingId, bookingProjection);
 
         // 3. Restore the carer's eligibility for other OPEN bookings that previously overlapped (RM-07 / #5)
-        restoreCarerEligibilityAfterPullout(pulledOutCarerId, bookingProjection);
+        restoreCarerEligibilityAfterFreedWindow(pulledOutCarerId, bookingProjection);
 
         log.info("Processed carer pullout and restored eligibility");
     }
@@ -388,18 +411,19 @@ public class BookingEventHandler {
     }
 
     /**
-     * Restores a carer's eligibility for OPEN bookings that previously overlapped with the pulled-out booking.
-     * Uses authoritative projected booking status ({@code BookingData.isOpen()}) rather than inspecting whether
-     * {@code EligibleCarersPerShift} happens to be non-empty, so OPEN bookings with zero eligible carers are
-     * properly restored while BOOKED or cancelled/completed bookings are never restored (RM-07 / #5).
+     * Restores a carer's eligibility for OPEN bookings that previously overlapped with a pulled-out
+     * or cancelled BOOKED shift. Uses authoritative projected booking status ({@code BookingData.isOpen()})
+     * rather than inspecting whether {@code EligibleCarersPerShift} happens to be non-empty, so OPEN
+     * bookings with zero eligible carers are properly restored while BOOKED or cancelled/completed
+     * bookings are never restored (RM-07 / #5).
      */
-    private void restoreCarerEligibilityAfterPullout(UUID carerId, EligibilityRulesEngine.BookingProjection pulledOutBooking) {
+    private void restoreCarerEligibilityAfterFreedWindow(UUID carerId, EligibilityRulesEngine.BookingProjection freedBooking) {
         if (viewProjectionService.isCarerDeleted(carerId)) {
             return;
         }
         EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
         if (carer == null) {
-            log.warn("Carer data not found for pullout restoration");
+            log.warn("Carer data not found for freed-window eligibility restoration");
             return;
         }
 
@@ -407,7 +431,7 @@ public class BookingEventHandler {
 
         for (String bookingIdStr : viewProjectionService.getAllBookingIds()) {
             UUID otherBookingId = UUID.fromString(bookingIdStr);
-            if (otherBookingId.equals(pulledOutBooking.getBookingId())) {
+            if (otherBookingId.equals(freedBooking.getBookingId())) {
                 continue;
             }
 
@@ -418,7 +442,7 @@ public class BookingEventHandler {
                 continue;
             }
 
-            if (hasTimeOverlap(pulledOutBooking, otherBooking)) {
+            if (hasTimeOverlap(freedBooking, otherBooking)) {
                 EligibilityRulesEngine.EligibilityEvaluation evaluation =
                         eligibilityRulesEngine.evaluate(carer, schedule, otherBooking);
                 if (evaluation.isDefaultFeedMatch()) {

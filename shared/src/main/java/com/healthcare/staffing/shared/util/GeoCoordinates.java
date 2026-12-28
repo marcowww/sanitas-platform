@@ -45,6 +45,18 @@ public final class GeoCoordinates {
     }
 
     /**
+     * Rounds a coordinate to 2 decimal places (~0.5–0.7 mile precision) for PII-minimised
+     * Kafka events and Redis projections so exact carer home addresses are never replicated
+     * outside {@code carer_db} (PF-35 / #61, RM-15 / #53, RM-26 / #54).
+     */
+    public static Double roundCoarse(Double coordinate) {
+        if (coordinate == null) {
+            return null;
+        }
+        return Math.round(coordinate * 100.0) / 100.0;
+    }
+
+    /**
      * Computes great-circle (bird's-flight) Haversine distance in statute miles, rounded to 2 decimal places.
      */
     public static double haversineMiles(double lat1, double lon1, double lat2, double lon2) {

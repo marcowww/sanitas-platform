@@ -12,7 +12,7 @@ Sanitas uses **synthetic data only** in local development, demos, and automated 
 
 - **Strictly loopback-only:** Every target URL must be plain `http://` targeting `127.0.0.1`, `localhost`, or `[::1]` with an explicit port. Proxies and HTTP redirects are disabled.
 - **Auth-aware without privilege bypass:** Mints scoped synthetic user JWTs (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`) via `dev-auth-server` (`POST http://127.0.0.1:8009/dev/tokens`). Never requests or embeds `internal:*` scopes; all assignments and pullouts go through `booking-orchestration-service`.
-- **Synthetic identities only:** Emails use `@example.test` (`synth-s<seed>-o<org>-c<idx>@example.test`); phone numbers stay strictly within the UK Ofcom drama range (`+44 7700 900000`–`+44 7700 900999`).
+- **Synthetic identities & repeatability:** Emails use `@example.test` (`synth-s<seed>-r<run_id>-o<org>-c<idx>@example.test`), and each live run auto-generates a unique `--run-id` (overrideable with `--run-id <tag>`) so re-running the same `--seed` never collides on unique emails or `Idempotency-Key` records. Phone numbers stay strictly within the UK Ofcom drama range (`+44 7700 900000`–`+44 7700 900999`).
 - **Non-destructive & fail-closed:** Never drops schemas or flushes Redis. Treats HTTP status `0`, connection errors, timeouts, unexpected statuses, and verification timeouts/mismatches as hard failures (exits non-zero without printing bearer tokens).
 
 ---
