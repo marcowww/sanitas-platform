@@ -10,6 +10,7 @@ import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.CarerDeleted;
 import com.healthcare.staffing.shared.events.carer.CarerUpdated;
@@ -42,6 +43,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @DataJpaTest
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
@@ -503,9 +505,15 @@ class CarerServiceIntegrationTest {
                 "Erase", "Me", "erase.me@example.test", "+440000000055",
                 "London", "RN", List.of("BLS"), "CITIZEN", 30);
         UUID carerId = carer.getId();
+        UUID futureBookingId = UUID.randomUUID();
         carerService.blockAvailability(orgAAdmin, carerId,
                 LocalDateTime.of(2027, 10, 1, 8, 0),
                 LocalDateTime.of(2027, 10, 1, 16, 0),
+                futureBookingId);
+        // Also add a historical/past block to prove past blocks do not block erasure
+        carerService.blockAvailability(orgAAdmin, carerId,
+                LocalDateTime.of(2020, 1, 1, 8, 0),
+                LocalDateTime.of(2020, 1, 1, 16, 0),
                 UUID.randomUUID());
         entityManager.flush();
         entityManager.clear();
@@ -543,7 +551,21 @@ class CarerServiceIntegrationTest {
         assertThrows(DomainForbiddenException.class, () -> carerService.deleteCarer(orgBAdmin, carerId));
         verifyNoInteractions(kafkaTemplate);
 
-        // Same-org ORG_ADMIN deletes carer + availability blocks and emits CarerDeleted
+        // Future availability block blocks deletion with 409 Conflict (F2)
+        DomainConflictException activeAssignmentEx = assertThrows(DomainConflictException.class,
+                () -> carerService.deleteCarer(orgAAdmin, carerId));
+        assertTrue(activeAssignmentEx.getMessage().contains("active or upcoming"));
+        assertTrue(carerRepository.findById(carerId).isPresent());
+        verifyNoInteractions(kafkaTemplate);
+
+        // Release future block; past block remains and does NOT prevent deletion
+        carerService.unblockAvailability(orgAAdmin, carerId, futureBookingId);
+        entityManager.flush();
+        entityManager.clear();
+
+        // Same-org ORG_ADMIN deletes carer + past availability blocks and awaits broker confirmation
+        when(kafkaTemplate.send(eq("carer-events"), eq(carerId.toString()), any(CarerDeleted.class)))
+                .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
         carerService.deleteCarer(orgAAdmin, carerId);
         entityManager.flush();
         entityManager.clear();
@@ -558,5 +580,7 @@ class CarerServiceIntegrationTest {
         assertEquals(carerId, deletedEvent.getCarerId());
         assertEquals(ORG_A, deletedEvent.getOrganisationId());
         assertEquals("admin-a-delete", deletedEvent.getActorId());
+        assertTrue(deletedEvent.getAggregateVersion() > updatedEvent.getAggregateVersion(),
+                "CarerDeleted aggregateVersion must strictly advance beyond the last CarerUpdated version (F5)");
     }
 }

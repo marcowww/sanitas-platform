@@ -276,7 +276,7 @@ Content-Type: application/json
 DELETE /api/carers/{carerId}
 ```
 
-**Response**: `204 No Content` (Restricted to `ORG_ADMIN` within the carer's organisation; deletes the carer record and associated availability blocks from `carer_db` and emits a v1 `CarerDeleted` event so `view-maintenance-service` purges `CarerData:{carerId}`, `AvailableShiftsPerCarer:{carerId}`, and all `EligibleCarersPerShift:*` entries.)
+**Response**: `204 No Content` (Restricted to `ORG_ADMIN` within the carer's organisation. Fails with `409 Conflict` if the carer holds any active or upcoming availability blocks with `endTime > now`; until `#9` automates unblocking on booking cancellation, operators must release any remaining cancelled-shift block before erasure. Under a `PESSIMISTIC_WRITE` row lock, deletes the carer record and historical availability blocks and awaits broker confirmation of the v1 `CarerDeleted` event — rolling back the DB delete with `503 Service Unavailable` if publishing fails so retries remain safe. `view-maintenance-service` records a `DeletedCarer:{carerId}` tombstone before purging `CarerData:{carerId}`, `AvailableShiftsPerCarer:{carerId}`, and all `EligibleCarersPerShift:*` entries so concurrent booking writes cannot resurrect the carer.)
 
 ### Get Carer Details
 ```http
@@ -559,7 +559,9 @@ GET /api/read/health
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
 
-> **Upgrade note (v1 break):** Consumers reject events with `schemaVersion != 1`. When upgrading a pre-v1 local environment, reset local Kafka topics and Redis projections once before starting services.
+> **Upgrade & versioning notes (v1):**
+> - Consumers reject events with `schemaVersion != 1`. When upgrading a pre-v1 local environment, reset local Kafka topics and Redis projections once before starting services.
+> - `aggregateVersion` is strictly monotonically increasing per entity (`CarerDeleted` emits `version + 1`), but consumers must tolerate **gaps** in `CarerEvent.aggregateVersion` because private contact-only updates (`email`/`phone`) increment `@Version` in `carer_db` without emitting a Kafka event.
 
 ### Event Processing
 - Events are processed asynchronously via Kafka

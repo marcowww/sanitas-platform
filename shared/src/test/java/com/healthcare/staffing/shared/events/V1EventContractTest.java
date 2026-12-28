@@ -132,7 +132,7 @@ class V1EventContractTest {
         assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("PERMANENT_RESIDENT"));
         assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("SETTLED"));
         assertEquals(WorkAuthorization.RESTRICTED, WorkAuthorization.fromVisaStatus("WORK_VISA"));
-        assertEquals(WorkAuthorization.RESTRICTED, WorkAuthorization.fromVisaStatus("VISA_REQUIRED"));
+        assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("VISA_REQUIRED"));
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus(null));
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("  "));
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("TOURIST"));

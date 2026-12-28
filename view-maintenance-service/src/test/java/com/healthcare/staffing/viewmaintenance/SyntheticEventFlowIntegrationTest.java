@@ -142,6 +142,18 @@ class SyntheticEventFlowIntegrationTest {
             assertNull(projectionService.getCarerData(eligibleCarerId));
             assertFalse(redisStore.containsKey("AvailableShiftsPerCarer:" + eligibleCarerId));
             assertTrue(projectionService.getEligibleCarersForShift(bookingId).isEmpty());
+            assertTrue(projectionService.isCarerDeleted(eligibleCarerId));
+
+            // Late booking write carrying a stale snapshot of the erased carer cannot resurrect them (F3)
+            UUID lateBookingId = UUID.randomUUID();
+            BookingCreated lateShift = new BookingCreated(
+                    lateBookingId, orgA, facilityId, "NIGHT", start.plusDays(1), end.plusDays(1),
+                    "RN", new BigDecimal("40.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
+            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", lateBookingId.toString(), lateShift, serializer, deserializer));
+            projectionService.updateEligibleCarersForShift(lateBookingId, List.of(
+                    new EligibleCarerDto(eligibleCarerId, orgA, "Synthetic", "Nurse", "London", "RN", List.of("BLS"), 50, 0.0, true)));
+            assertTrue(projectionService.getEligibleCarersForShift(lateBookingId).isEmpty());
+            assertFalse(redisStore.containsKey("AvailableShiftsPerCarer:" + eligibleCarerId));
         }
     }
 

@@ -18,7 +18,8 @@ public enum WorkAuthorization {
         }
         return switch (visaStatus.trim().toUpperCase(java.util.Locale.ROOT)) {
             case "BRITISH_CITIZEN", "CITIZEN", "PERMANENT_RESIDENT", "SETTLED" -> UNRESTRICTED;
-            case "WORK_VISA", "VISA_REQUIRED" -> RESTRICTED;
+            case "WORK_VISA" -> RESTRICTED;
+            // VISA_REQUIRED ("work visa needed") and any unknown status fail closed
             default -> NONE;
         };
     }

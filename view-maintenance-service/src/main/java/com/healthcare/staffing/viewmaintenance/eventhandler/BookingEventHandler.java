@@ -228,6 +228,9 @@ public class BookingEventHandler {
         
         for (String carerIdStr : carerIds) {
             UUID carerId = UUID.fromString(carerIdStr);
+            if (viewProjectionService.isCarerDeleted(carerId)) {
+                continue;
+            }
             EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
             
             if (carer != null
@@ -475,7 +478,10 @@ public class BookingEventHandler {
      * Restores a carer's eligibility for bookings that no longer conflict after a pullout
      */
     private void restoreCarerEligibilityAfterPullout(UUID carerId, EligibilityRulesEngine.BookingProjection pulledOutBooking) {
-        // Get carer data
+        // Get carer data (skip restoration if carer has been erased)
+        if (viewProjectionService.isCarerDeleted(carerId)) {
+            return;
+        }
         EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
         if (carer == null) {
             log.warn("Carer data not found for pullout restoration");

@@ -12,6 +12,7 @@ import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
@@ -21,18 +22,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Transactional(timeout = 4)
@@ -276,9 +277,12 @@ public class CarerService {
     }
 
     /**
-     * Erases a carer record and associated availability blocks (ORG_ADMIN only, org-scoped)
-     * and emits a v1 {@link CarerDeleted} event so downstream Redis projections purge all state
-     * for that carer (PF-35 / #61, RM-15 / #53).
+     * Erases a carer record and past availability blocks (ORG_ADMIN only, org-scoped)
+     * and publishes a v1 {@link CarerDeleted} event with a strictly monotonic {@code aggregateVersion}
+     * ({@code version + 1}), awaiting broker confirmation within the transaction budget so a publish
+     * failure rolls back the DB delete cleanly rather than leaving stale Redis projections behind
+     * (PF-35 / #61, RM-15 / #53). Rejects deletion with HTTP 409 Conflict if the carer still holds
+     * any active or upcoming availability blocks ({@code endTime > now}).
      */
     public void deleteCarer(SanitasPrincipal principal, UUID carerId) {
         Objects.requireNonNull(principal, "principal must not be null");
@@ -292,16 +296,38 @@ public class CarerService {
                 .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
         principal.requireCanManageOrganisation(carer.getOrganisationId());
 
+        if (availabilityBlockRepository.existsByCarerIdAndEndTimeAfter(carerId, LocalDateTime.now())) {
+            throw new DomainConflictException(
+                    "Carer has active or upcoming availability blocks and cannot be deleted until unassigned");
+        }
+
         UUID organisationId = carer.getOrganisationId();
-        long version = versionOf(carer);
+        long deletionVersion = versionOf(carer) + 1L;
 
         availabilityBlockRepository.deleteByCarerId(carerId);
         availabilityBlockRepository.flush();
         carerRepository.delete(carer);
         carerRepository.flush();
 
-        CarerDeleted event = new CarerDeleted(carerId, organisationId, version, actor);
-        kafkaTemplate.send(CARER_EVENTS_TOPIC, event.getCarerId().toString(), event);
+        CarerDeleted event = new CarerDeleted(carerId, organisationId, deletionVersion, actor);
+        try {
+            var sendFuture = kafkaTemplate.send(CARER_EVENTS_TOPIC, event.getCarerId().toString(), event);
+            if (sendFuture == null) {
+                throw new IllegalStateException("KafkaTemplate returned null future for CarerDeleted publish");
+            }
+            sendFuture.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DownstreamServiceException(
+                    "Interrupted while publishing carer deletion event; erasure aborted",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
+        } catch (Exception e) {
+            throw new DownstreamServiceException(
+                    "Failed to publish carer deletion event; erasure aborted",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    e);
+        }
     }
 
     @Transactional(readOnly = true)

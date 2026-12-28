@@ -26,9 +26,12 @@ public class ViewProjectionService {
     private static final String ELIGIBLE_CARERS_PREFIX = "EligibleCarersPerShift:";
     private static final String CARER_DATA_PREFIX = "CarerData:";
     private static final String BOOKING_DATA_PREFIX = "BookingData:";
-    
-    // TTL for projections (24 hours)
+    private static final String DELETED_CARER_PREFIX = "DeletedCarer:";
+
+    // TTL for projections (24 hours) and deleted-carer tombstone (48 hours > projection TTL so
+    // concurrent booking listeners reading pre-purge CarerData cannot resurrect an erased carer)
     private static final Duration PROJECTION_TTL = Duration.ofHours(24);
+    private static final Duration DELETED_TOMBSTONE_TTL = Duration.ofHours(48);
 
     @Autowired
     public ViewProjectionService(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper) {
@@ -37,10 +40,28 @@ public class ViewProjectionService {
     }
 
     /**
-     * Updates the list of available shifts for a specific carer
+     * Marks a carer as erased so concurrent projection writers cannot re-introduce their data.
+     */
+    public void markCarerDeleted(UUID carerId) {
+        redisTemplate.opsForValue().set(DELETED_CARER_PREFIX + carerId.toString(), "1", DELETED_TOMBSTONE_TTL);
+    }
+
+    /**
+     * Returns true if a deleted-carer tombstone is present for {@code carerId}.
+     */
+    public boolean isCarerDeleted(UUID carerId) {
+        return carerId != null && redisTemplate.opsForValue().get(DELETED_CARER_PREFIX + carerId.toString()) != null;
+    }
+
+    /**
+     * Updates the list of available shifts for a specific carer (suppressed if carer has been erased).
      */
     public void updateAvailableShiftsForCarer(UUID carerId, List<EligibleShiftDto> eligibleShifts) {
         String key = AVAILABLE_SHIFTS_PREFIX + carerId.toString();
+        if (isCarerDeleted(carerId)) {
+            redisTemplate.delete(key);
+            return;
+        }
         try {
             String jsonValue = objectMapper.writeValueAsString(eligibleShifts);
             redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
@@ -52,12 +73,17 @@ public class ViewProjectionService {
     }
 
     /**
-     * Updates the list of eligible carers for a specific shift
+     * Updates the list of eligible carers for a specific shift, filtering out any erased carers.
      */
     public void updateEligibleCarersForShift(UUID bookingId, List<EligibleCarerDto> eligibleCarers) {
         String key = ELIGIBLE_CARERS_PREFIX + bookingId.toString();
+        List<EligibleCarerDto> activeCarers = eligibleCarers == null
+                ? List.of()
+                : eligibleCarers.stream()
+                        .filter(carer -> carer != null && !isCarerDeleted(carer.getCarerId()))
+                        .toList();
         try {
-            String jsonValue = objectMapper.writeValueAsString(eligibleCarers);
+            String jsonValue = objectMapper.writeValueAsString(activeCarers);
             redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
             // Keep BookingData ownership metadata alive at least as long as the eligible-carer list
             redisTemplate.expire(BOOKING_DATA_PREFIX + bookingId.toString(), PROJECTION_TTL);
@@ -103,10 +129,14 @@ public class ViewProjectionService {
     }
 
     /**
-     * Stores carer data for eligibility calculations
+     * Stores carer data for eligibility calculations (suppressed if carer has been erased).
      */
     public void storeCarerData(UUID carerId, EligibilityRulesEngine.CarerProjection carerData) {
         String key = CARER_DATA_PREFIX + carerId.toString();
+        if (isCarerDeleted(carerId)) {
+            redisTemplate.delete(key);
+            return;
+        }
         try {
             String jsonValue = objectMapper.writeValueAsString(carerData);
             redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
@@ -165,16 +195,20 @@ public class ViewProjectionService {
     }
 
     /**
-     * Removes all projections for a specific carer (when carer is deleted)
+     * Marks a carer as erased and removes all projections for that carer.
+     * The tombstone is written BEFORE deleting keys so concurrent booking-event listeners
+     * that read CarerData right before deletion cannot resurrect the carer in Redis.
      */
     public void removeCarerProjections(UUID carerId) {
+        markCarerDeleted(carerId);
+
         String availableShiftsKey = AVAILABLE_SHIFTS_PREFIX + carerId.toString();
         String carerDataKey = CARER_DATA_PREFIX + carerId.toString();
-        
+
         redisTemplate.delete(availableShiftsKey);
         redisTemplate.delete(carerDataKey);
-        
-        // Also need to remove this carer from all shift eligibility lists
+
+        // Also remove this carer from all shift eligibility lists
         removeCarerFromAllShiftProjections(carerId);
     }
 
