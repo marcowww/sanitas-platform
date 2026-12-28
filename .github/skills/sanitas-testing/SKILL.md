@@ -37,11 +37,12 @@ HTTP response or a mocked publish call alone.
 
 ## Sanitas and Spring Boot 4 test pitfalls
 
-- **Empty projection ≠ proven exclusion (`RM-23`):** `ReadProjectionService`
-  returns `[]` both when a carer is ineligible and when the Redis projection
-  key is missing. Never prove exclusion from an empty list alone; require
-  positive control evidence (e.g., matching a control shift) that the entity's
-  event was actually projected.
+- **Advisory read projections & positive controls (`RM-23`):** `ReadProjectionService`
+  now returns `404 Not Found` when `CarerData:{id}` / `BookingData:{id}` is missing
+  and `200 OK` `PageResponse<T>` (`content: []`) when the entity is projected with
+  zero matches. Still treat read projections as eventually consistent and include
+  positive control evidence (e.g. matching a control shift) when verifying exclusion
+  across async Kafka flows.
 - **`@DataJpaTest` datasource, Flyway, and L1 cache traps:** Add
   `@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)`
   and `@ImportAutoConfiguration(FlywayAutoConfiguration.class)` with
@@ -71,10 +72,12 @@ passing. Common validation commands:
 
 - Focused module tests: `./gradlew :booking-service:test --no-daemon`
 - Full build and all module tests: `./gradlew build --no-daemon --max-workers=2`
-- Stack security & Compose policy checks:
-  `python3 -m unittest scripts/test_check_stack_security.py` and
+- Stack security, synthetic generator & Compose policy checks:
+  `python3 -m unittest scripts/test_generate_synthetic_data.py scripts/test_check_stack_security.py -v` and
   `python3 scripts/check-stack-security.py --osv`
-- Repeatable Phase 0 live synthetic E2E (against running localhost services):
+- Deterministic, auth-aware local synthetic dataset & verification (`#114`, requires `./start.sh` with `dev-auth-server`):
+  `python3 scripts/generate-synthetic-data.py --seed 42 --verify --yes`
+- Repeatable minimal live synthetic E2E (against running localhost services):
   `python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30`
 
 For failures, record the revision, environment, minimal synthetic steps,

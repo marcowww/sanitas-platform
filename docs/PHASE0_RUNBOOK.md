@@ -51,9 +51,10 @@ docker compose up -d --wait
 docker compose ps
 ```
 
-Then start all five Spring Boot services (either via `./start.sh` or in separate terminals):
+Then start `dev-auth-server` (local OIDC profile) and all five Spring Boot services (either via `./start.sh` or in separate terminals):
 
 ```bash
+./gradlew :dev-auth-server:bootRun --args='--spring.profiles.active=local'
 ./gradlew :booking-service:bootRun
 ./gradlew :carer-service:bootRun
 ./gradlew :view-maintenance-service:bootRun
@@ -61,7 +62,7 @@ Then start all five Spring Boot services (either via `./start.sh` or in separate
 ./gradlew :booking-orchestration-service:bootRun
 ```
 
-Wait until all five `/actuator/health` endpoints report `{"status":"UP"}` on `127.0.0.1:8001`–`8005`.
+Wait until all `/actuator/health` endpoints report `{"status":"UP"}` on `127.0.0.1:8009` and `127.0.0.1:8001`–`8005` (and `GET http://127.0.0.1:8004/api/read/health` reports `{"status":"UP","redis":"UP"}`).
 
 ### 2.4 Verify Local Network Isolation
 
@@ -73,18 +74,22 @@ ss -tln | grep -E ':(5432|5433|6379|800[1-5]|908[01]|9092)\b'
 
 Expected: all 11 listening sockets show `127.0.0.1:<port>` (all five services default `server.address` to `${SERVER_ADDRESS:127.0.0.1}` and all `docker-compose.yml` ports are mapped to `127.0.0.1`).
 
-### 2.5 Run the Repeatable Synthetic End-to-End Check
+### 2.5 Run the Repeatable Synthetic End-to-End Check & Synthetic Generator
 
 ```bash
+# Minimal auth-aware E2E check
 python3 scripts/verify-phase0-e2e.py --poll-timeout-seconds 30
+
+# Full deterministic multi-scenario synthetic dataset + projection verification (#114)
+python3 scripts/generate-synthetic-data.py --seed 42 --verify --yes
 ```
 
 What `scripts/verify-phase0-e2e.py` proves end to end (fail-closed, localhost-only, no proxies/redirects, synthetic data only):
 
-1. **Service health:** Verifies `/actuator/health` returns `UP` for all 5 services (`8001`–`8005`).
-2. **Write-side creation:** Creates one eligible `RN` carer and one `HCA` carer via `carer-service` (`POST /api/carers`), plus one `RN` shift and one matching `HCA` control shift via `booking-service` (`POST /api/bookings`).
-3. **Positive Kafka → Redis projection convergence & mutual exclusion:** Polls `read-api-service` with a bounded timeout across all four endpoints (`/api/read/shift/{rn|hca}/eligible-carers` and `/api/read/carer/{rn|hca}/eligible-shifts`), requiring **positive convergence proof for both carers** (the `HCA` carer must appear on the `HCA` control shift before its absence from the `RN` shift is accepted as exclusion, avoiding false negatives from missing/pending projections).
-4. **Orchestrated assignment & authoritative verification:** Assigns the eligible `RN` carer through `booking-orchestration-service` (`POST /api/booking-orchestration/assign-carer`), then independently verifies:
+1. **Service health & OIDC auth:** Verifies `/actuator/health` returns `UP` for `dev-auth-server` (`8009`) and all 5 services (`8001`–`8005`), checks real Redis connectivity via `/api/read/health`, mints a scoped synthetic `ORG_ADMIN` JWT from `dev-auth-server`, and confirms unknown projections return `HTTP 404`.
+2. **Write-side creation:** Creates one eligible `RN` carer and one `HCA` carer via `carer-service` (`POST /api/carers`, with London WGS84 coordinates and Ofcom drama phone numbers), plus one `RN` shift and one matching `HCA` control shift via `booking-service` (`POST /api/bookings`).
+3. **Positive Kafka → Redis projection convergence & mutual exclusion:** Polls paginated `read-api-service` endpoints (`PageResponse<T>`) with a bounded timeout across all four endpoints (`/api/read/shift/{rn|hca}/eligible-carers` and `/api/read/carer/{rn|hca}/eligible-shifts`), requiring **positive convergence proof for both carers** (the `HCA` carer must appear on the `HCA` control shift before its absence from the `RN` shift is accepted as exclusion).
+4. **Orchestrated assignment & authoritative verification:** Assigns the eligible `RN` carer through `booking-orchestration-service` (`POST /api/booking-orchestration/assign-carer`, with `Idempotency-Key`), then independently verifies:
    - `booking-service` authoritative state is `status=BOOKED` with `assignedCarerId` set to the `RN` carer,
    - `carer-service` created the authoritative availability block for that booking, and
    - `read-api-service` converges to show `status=BOOKED` in the carer's projection.
@@ -103,50 +108,39 @@ docker compose down
 
 ---
 
-## 3. Mock Eligibility Rules (`RM-26`)
+## 3. Phase 1 Eligibility Rules (`RM-26` / `#54` & `D-17`)
 
-The current `EligibilityRulesEngine` (`view-maintenance-service`) is a **placeholder prototype** and must not be relied upon for real staffing compliance:
+Phase 1 replaced all `hashCode()` and `Math.random()` mocks in `EligibilityRulesEngine` with deterministic **D-17** evaluation (`evaluate(CarerProjection, CarerScheduleSummary, BookingProjection)`). Remaining Phase 3/5 gaps before real-world legal reliance:
 
-| Rule | Current Prototype Implementation | Limitation / Gap |
+| Rule | Phase 1 Implementation | Remaining Phase 3/5 Scope |
 |---|---|---|
-| **Grade** | Exact case-sensitive `String.equals` on free-text `grade`. | No controlled vocabulary (`PF-05`); typos silently exclude carers. |
-| **Qualifications** | `carer.qualifications.containsAll(booking.requiredQualifications)` on free-text strings. | No compliance evidence, expiry checks at shift time, or controlled vocabulary (`PF-20`, `PF-21`). |
-| **Distance (eligibility)** | `EligibilityRulesEngine.calculateDistance`: returns `0.0` for identical strings; otherwise `Math.abs(loc1.hashCode() ^ loc2.hashCode()) % 1000 / 10.0`. | Deterministic hash mock (commented as `0–100 miles`, stored in `distanceKm`), throws `NullPointerException` on `null` locations. |
-| **Distance (display)** | `BookingEventHandler.calculateDistance`: returns `0.0` for identical strings; otherwise `Math.random() * 50`. | Random non-deterministic display distance that disagrees with eligibility calculation. |
-| **Visa / facility restriction** | `carer-service` maps `visaStatus` to derived `WorkAuthorization`: `"BRITISH_CITIZEN"`, `"CITIZEN"`, `"PERMANENT_RESIDENT"`, `"SETTLED"` → `UNRESTRICTED` (always pass); `"WORK_VISA"` → `RESTRICTED` (fails when `facilityId.toString().hashCode() % 10 == 0`); `"VISA_REQUIRED"` and all other values → `NONE` (fail closed). | Placeholder hash rule; no real jurisdiction or facility policy (`PF-22`, `PF-25`, `PF-51`). |
-| **Carer availability** | `BookingBooked` attempts to remove overlapping shifts from projections; `EligibilityRulesEngine` itself does not inspect `carer-service` availability blocks. | Recalculations on modified carers/bookings do not re-apply existing availability blocks (`RM-06`, `RM-26`). |
-| **Carer status** | `CarerStatus` is never checked during eligibility evaluation or booking assignment. | Inactive/suspended carers are not filtered (`RM-25`). |
+| **Grade** | Exact case-sensitive `String.equals` on non-blank `grade`. | Controlled vocabulary (`PF-05`). |
+| **Qualifications** | `carer.qualifications.containsAll(booking.requiredQualifications)`. | Compliance evidence & shift-time document expiry (`PF-20`, `PF-21`). |
+| **Distance & Catchment** | Bird's-flight WGS84 Haversine in **statute miles** (`distanceMiles`) using optional `latitude`/`longitude` (or `0.0` for matching labels; `DISTANCE_UNAVAILABLE` soft exclusion when coordinates absent). Hard platform catchment `PLATFORM_CATCHMENT_RADIUS_MILES` (default `50` miles); carer-narrowed `maxTravelDistance` is a soft preference. | Real address/postcode geocoding & PostGIS spatial queries (`PF-01`, `PF-25`). |
+| **Work Authorization** | Derived `WorkAuthorization` tier (`UNRESTRICTED`/`RESTRICTED` pass; `NONE`/missing fail closed; zero `facilityId.hashCode()` mocks). | Facility-specific sponsorship rules & UK Student visa weekly hour limits (`PF-22`, `PF-51`). |
+| **Availability & Status** | Enforces `OPEN` shift, `ACTIVE` carer, and half-open `[startTime, endTime)` booked-shift overlap checks. | Carer-declared soft unavailability (`PF-23`) and WTR rest limits (`PF-24`). |
 
 ---
 
-## 4. Known Concurrency, Projection & Recovery Limitations
+## 4. Known Remaining Pre-Pilot Limitations (Milestone #22 & Later Phases)
 
-All items below remain intentionally deferred to **Phase 1 (Pilot Readiness & Safety Gate)** and later phases in [ROADMAP.md](../ROADMAP.md). Do not treat Phase 0 as evidence that these risks are mitigated:
+Phase 1 (Milestone `#13`) resolved optimistic locking (`RM-09`), half-open availability overlap exclusion (`RM-10`), authoritative orchestrator shift times (`RM-12`), idempotency & 4xx/5xx retry classification (`RM-13`), OIDC/Dual-JWT auth & tenancy scoping (`RM-14`, `PF-33`, `PF-34`), PII-minimised v1 events with coarse carer coordinates & erasure (`RM-15`, `RM-21`, `PF-35`), per-entry Redis Hashes & Index Sets with serialized in-instance listeners (`RM-02`, `RM-04`, `RM-06`, `RM-07`, `RM-08` TTL removal), real D-17 eligibility rules (`RM-26`), and Read API pagination / `404` vs `200 []` / past-open filtering / Redis `PING` health (`RM-23` dev slice).
 
-### Write-Side & Assignment Concurrency
-- **No optimistic locking (`RM-09` / `#7`):** Neither `Booking` nor `Carer` declares `@Version`; concurrent `bookCarer` calls can both pass the `OPEN` check and overwrite each other.
-- **Availability overlap race & boundary mismatch (`RM-10` / `#8`):** `CarerService.blockAvailability` performs an unlocked check-then-insert with no database exclusion constraint. Its JPQL query uses inclusive `<=` / `>=` (treating back-to-back shifts as overlapping), whereas `BookingEventHandler` uses strict `isBefore`.
-- **Direct-service bypass (`RM-14`, `RM-25`):** `booking-service` `/book` can be called directly without going through `booking-orchestration-service`, bypassing availability blocking, and `bookCarer` does not revalidate carer existence, status, or eligibility.
+The following items remain intentionally deferred to **Milestone #22 (Pre-Pilot Hardening Gate)** and Phases 2–9 in [ROADMAP.md](../ROADMAP.md). Do not expose the platform to real users or external networks until the Pre-Pilot Gate is cleared:
 
-### Cross-Service Orchestration & Failure Recovery
-- **Best-effort in-memory saga (`RM-11` / `#9`):** `BookingOrchestrationService.assignCarerToBooking` executes Phase 1 (`POST /book`) followed by Phase 2 (`PUT /availability/block`) over HTTP with no durable saga log or reconciliation job. A crash between phases leaves the shift `BOOKED` with no availability block; a failed Phase 2 rollback logs an error and throws `"Manual intervention required"`.
-- **Client-supplied shift times (`RM-12` / `#26`):** `AssignCarerRequest` passes `startTime` and `endTime` from the caller instead of loading authoritative shift times from `booking-service`.
-- **No command idempotency (`RM-13` / `#10`):** Write endpoints lack idempotency keys; Resilience4j retries are held at `maxAttempts: 1` until `RM-13` adds idempotent retry and 4xx/5xx classification.
+### Write-Side Revalidation & Saga Recovery
+- **Write-side compliance revalidation (`PF-20`, `PF-21`, `#47`, `#48`):** Booking assignment currently enforces `OPEN` status, `ACTIVE` carer, org/facility tenancy, and non-overlapping booked availability on the write side; full write-side revalidation of clinical grade, qualifications, work authorization, shift-time document expiry, and platform catchment lands in Phase 5 (`shared-eligibility`).
+- **Cancellation does not release the availability block (`#9`):** Cancelling a `BOOKED` shift restores the carer's overlapping `OPEN` shifts to the feeds, but the block in `carer_db` remains, so assigning one of them returns `409 Conflict`. An `ORG_ADMIN` token cannot release it (`403`), and `remove-carer` rejects a cancelled shift (`409`). Until `#9`, release it with `PUT /api/carers/{carerId}/availability/unblock` and body `{"bookingId": "<cancelled booking id>"}`, authenticated with an `internal:reconcile` service token (issued locally by `dev-auth-server`).
+- **Best-effort in-memory saga (`RM-11` / `#9`):** Orchestration has no durable `orchestration_db` saga log or crash-recovery reconciliation job yet; uncertain cleanup outcomes surface explicitly as HTTP `500` with `outcome=UNKNOWN`.
 
 ### Events & Advisory Read Projections
-- **Dual write without outbox (`RM-01` / `#1`):** `BookingService` and `CarerService` call `repository.save(...)` and `kafkaTemplate.send(...)` in the same `@Transactional` method without checking the send future. A Kafka failure or crash leaves PostgreSQL and Redis permanently out of sync.
-- **No idempotency, ordering, or DLQ (`RM-05`, `RM-20`):** Event handlers do not deduplicate by `eventId`, silently drop out-of-order `BookingModified` / `BookingBooked` / `CarerUpdated` events when prerequisite keys are missing, and lack a `DefaultErrorHandler` / dead-letter topic. **Do not assume Kafka replay is safe for recovery.**
-- **Lost updates, stale rebuilds, and broken pullout restore (`RM-02`, `RM-04`, `RM-06`, `RM-07`):**
-  - Whole-list JSON blobs in Redis are mutated via unlocked read-modify-write (`RM-04`) using blocking `KEYS` scans (`RM-22`).
-  - Non-significant updates (except `hourlyRate`) are not persisted to cached projection data (`RM-02`).
-  - Re-evaluating a modified booking or carer treats shifts as open and can reopen already-booked shifts (`RM-06`).
-  - `restoreCarerEligibilityAfterPullout` checks `anyMatch(c -> true)` to guess if another booking is open (`RM-07`).
-- **24-hour Redis TTL (`RM-08`):** `CarerData:*`, `BookingData:*`, `AvailableShiftsPerCarer:*`, and `EligibleCarersPerShift:*` expire after 24 hours with no refresh or rebuild pipeline.
-- **Missing vs. empty projection ambiguity (`RM-23` / `#36`):** `ReadProjectionService` and `ReadApiController` return `HTTP 200` with `[]` identically when a Redis projection key is missing/pending/expired and when a projected entity genuinely has zero matches; no freshness timestamp or lag indicator is returned, and `/api/read/health` is a static stub. Always treat read responses as advisory and revalidate on write services.
+- **Dual write without outbox (`RM-01` / `#1`):** `BookingService` and `CarerService` publish to Kafka after `saveAndFlush(...)` without a transactional outbox relay.
+- **No distributed deduplication, ordering, or DLQ (`RM-05` / `#4`, `RM-20` / `#14`):** Event handlers lack distributed `eventId` deduplication, out-of-order buffering, and a Kafka Dead-Letter Topic (`DefaultErrorHandler` / `ErrorHandlingDeserializer`). Multi-instance horizontal scaling of `view-maintenance-service` also requires distributed Redis coordination beyond the single-instance `ProjectionMutationLock`.
+- **Automated projection rebuild & staleness signals (`RM-08` / `#6`, `RM-23`, `RM-31`):** Source projections no longer expire after 24 hours, and `ReadProjectionService` returns `404` for missing projections and hides past `OPEN` shifts, but automated rebuild from PostgreSQL after Redis loss, `projectionAsOf` timestamps, and consumer lag metrics remain deferred.
 
-### Security & Privacy (`RM-14`–`RM-19`)
-- **No auth/authz (`RM-14`):** All HTTP endpoints are unauthenticated inside the Phase 0 `127.0.0.1` boundary; `bookedBy` / `cancelledBy` / `pulloutBy` are caller-supplied strings.
-- **Personal data in events and Redis (`RM-15`, `RM-30`):** Direct contact PII (`email`, `phone`) and raw `visaStatus` have been stripped from Kafka events and Redis projections (`#53`/`#61`, replaced by derived `WorkAuthorization`), while `firstName`/`lastName` remain in org-scoped candidate projections and formal GDPR retention schedules/at-rest encryption remain for the Pre-Pilot Gate. Application logs omit raw event payloads, downstream response bodies, and personal fields, default to `INFO`, and propagate `X-Correlation-Id` into SLF4J `MDC`, while distributed tracing and structured JSON log output remain deferred. Use **synthetic records only** until Phase 1 privacy controls are complete.
+### Infrastructure Security, Privacy & Operations (`RM-16`, `RM-19`, `RM-30`, `RM-33`)
+- **Local infrastructure credentials & Keycloak cutover (`#12`, `#64`, `#66`):** Local Compose services (`Kafka`, `Redis`, `PostgreSQL`) and `dev-auth-server` remain strictly loopback-only (`127.0.0.1`). Pilot/production profiles, Redis/Kafka auth, TLS, rate limiting, CORS, and Keycloak cutover live in Milestone `#22`.
+- **Privacy & observability remainders (`#53`, `#61`, `#56`):** Direct contact PII (`email`, `phone`) and raw `visaStatus` are excluded from Kafka and Redis, and carer coordinates are rounded to 2 decimal places (`~0.5` mi) in events/projections while exact coordinates stay in `carer_db`; formal GDPR retention schedules, DB encryption at rest, OpenTelemetry tracing, and structured JSON logs remain in Milestone `#22`. Use **synthetic records only** until the Pre-Pilot Gate is complete.
 
 ---
 

@@ -695,4 +695,46 @@ class BookingServiceTest {
                 () -> bookingService.pulloutCarer(admin, bookingId, CARER_1, "reason", null, "bad token!"));
         verifyNoInteractions(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
     }
+
+    @Test
+    void updateBookingRejectsHalfCoordinatePairOrLocationChangeWithoutNewCoordinates() {
+        SanitasPrincipal admin = orgAdmin("admin-geo", ORG_A);
+        Booking booking = openBooking(ORG_A, FAC_1);
+        booking.setLatitude(51.5074);
+        booking.setLongitude(-0.1278);
+
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
+
+        // Sending only latitude is rejected (never mixed with stale longitude; F2)
+        BookingUpdates halfPair = new BookingUpdates();
+        halfPair.setLatitude(53.4808);
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.updateBooking(admin, booking.getId(), halfPair, "partial"));
+
+        // Changing location on a booking with existing coordinates without new pair is rejected (F2)
+        BookingUpdates staleCoords = new BookingUpdates();
+        staleCoords.setLocation("Manchester");
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.updateBooking(admin, booking.getId(), staleCoords, "stale"));
+        verify(bookingRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(kafkaTemplate);
+
+        // Changing location WITH a new coordinate pair succeeds and emits all three fields
+        BookingUpdates validMove = new BookingUpdates();
+        validMove.setLocation("Manchester");
+        validMove.setLatitude(53.4808);
+        validMove.setLongitude(-2.2426);
+        Booking updated = bookingService.updateBooking(admin, booking.getId(), validMove, "Relocated");
+
+        assertEquals("Manchester", updated.getLocation());
+        assertEquals(53.4808, updated.getLatitude());
+        assertEquals(-2.2426, updated.getLongitude());
+        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), captor.capture());
+        BookingModified event = assertInstanceOf(BookingModified.class, captor.getValue());
+        assertEquals("Manchester", event.getChanges().getLocation());
+        assertEquals(53.4808, event.getChanges().getLatitude());
+        assertEquals(-2.2426, event.getChanges().getLongitude());
+    }
 }

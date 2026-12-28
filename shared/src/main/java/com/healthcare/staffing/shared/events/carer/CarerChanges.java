@@ -14,6 +14,8 @@ public class CarerChanges {
     private String firstName;
     private String lastName;
     private String location;
+    private Double latitude;
+    private Double longitude;
     private String grade;
     private List<String> qualifications;
     private WorkAuthorization workAuthorization;
@@ -27,6 +29,8 @@ public class CarerChanges {
         return firstName == null
                 && lastName == null
                 && location == null
+                && latitude == null
+                && longitude == null
                 && grade == null
                 && qualifications == null
                 && workAuthorization == null
@@ -42,6 +46,12 @@ public class CarerChanges {
 
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+
+    public Double getLatitude() { return latitude; }
+    public void setLatitude(Double latitude) { this.latitude = latitude; }
+
+    public Double getLongitude() { return longitude; }
+    public void setLongitude(Double longitude) { this.longitude = longitude; }
 
     public String getGrade() { return grade; }
     public void setGrade(String grade) { this.grade = grade; }

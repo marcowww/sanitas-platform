@@ -68,8 +68,8 @@ sanitas:
         partitions: ${CARER_EVENTS_PARTITIONS:3}
         replicas: ${CARER_EVENTS_REPLICAS:1}
   carer:
-    # SaaS-configured ceiling on carer travel radius preference (km); per-organisation overrides belong in organisation-service (Phase 3)
-    max-travel-distance-limit: ${CARER_MAX_TRAVEL_DISTANCE_LIMIT:250}
+    # Platform-configured catchment ceiling in miles (UK-first); carers may only narrow maxTravelDistance below this limit
+    max-travel-distance-limit: ${CARER_MAX_TRAVEL_DISTANCE_LIMIT:${PLATFORM_CATCHMENT_RADIUS_MILES:50}}
 
 logging:
   level:

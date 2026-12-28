@@ -16,6 +16,7 @@ import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import com.healthcare.staffing.shared.util.GeoCoordinates;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,7 +46,7 @@ public class CarerService {
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final int maxTravelDistanceLimit;
 
-    public static final int DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT = 250;
+    public static final int DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT = 50;
     private static final String CARER_EVENTS_TOPIC = "carer-events";
     private static final String OPERATION_BLOCK = "BLOCK";
     private static final String OPERATION_UNBLOCK = "UNBLOCK";
@@ -89,12 +90,32 @@ public class CarerService {
             List<String> qualifications,
             String visaStatus,
             Integer maxTravelDistance) {
+        return createCarer(
+                principal, requestedOrganisationId, firstName, lastName, email, phone,
+                location, null, null, grade, qualifications, visaStatus, maxTravelDistance);
+    }
+
+    public Carer createCarer(
+            SanitasPrincipal principal,
+            UUID requestedOrganisationId,
+            String firstName,
+            String lastName,
+            String email,
+            String phone,
+            String location,
+            Double latitude,
+            Double longitude,
+            String grade,
+            List<String> qualifications,
+            String visaStatus,
+            Integer maxTravelDistance) {
         Objects.requireNonNull(principal, "principal must not be null");
         UUID organisationId = principal.resolveOrganisationIdForWrite(requestedOrganisationId);
         principal.requireCanManageOrganisation(organisationId);
         String actor = principal.auditActor();
 
         validateMaxTravelDistance(maxTravelDistance);
+        GeoCoordinates.validateOptionalPair(latitude, longitude);
 
         List<String> mutableQualifications = qualifications == null ? null : new ArrayList<>(qualifications);
         Carer carer = new Carer(
@@ -109,16 +130,21 @@ public class CarerService {
                 visaStatus,
                 maxTravelDistance,
                 actor);
+        carer.setLatitude(latitude);
+        carer.setLongitude(longitude);
 
         Carer savedCarer = carerRepository.saveAndFlush(carer);
 
-        // Emit v1 PII-minimised NewCarer event (excludes email, phone, and raw visaStatus; PF-35 / #61, RM-15 / #53)
+        // Emit v1 PII-minimised NewCarer event: excludes email, phone, and raw visaStatus, and
+        // coarsens home coordinates to 2 decimal places (~0.5mi) while keeping exact coordinates in carer_db
         NewCarer event = new NewCarer(
                 savedCarer.getId(),
                 organisationId,
                 firstName,
                 lastName,
                 location,
+                GeoCoordinates.roundCoarse(latitude),
+                GeoCoordinates.roundCoarse(longitude),
                 grade,
                 qualifications,
                 WorkAuthorization.fromVisaStatus(visaStatus),
@@ -195,10 +221,41 @@ public class CarerService {
             dbChanged = true;
         }
 
-        if (updates.getLocation() != null && !updates.getLocation().equals(carer.getLocation())) {
+        // Require latitude and longitude together on updates; never mix a single new coordinate with a stale partner
+        GeoCoordinates.validateOptionalPair(updates.getLatitude(), updates.getLongitude());
+
+        boolean locationChanged = updates.getLocation() != null && !updates.getLocation().equals(carer.getLocation());
+        boolean hasExistingCoordinates = carer.getLatitude() != null || carer.getLongitude() != null;
+        if (locationChanged && hasExistingCoordinates && updates.getLatitude() == null) {
+            throw new DomainValidationException(
+                    "latitude and longitude must be provided when changing location on a carer with coordinates");
+        }
+
+        if (locationChanged) {
             eventChanges.setLocation(updates.getLocation());
             carer.setLocation(updates.getLocation());
             dbChanged = true;
+        }
+
+        if (updates.getLatitude() != null) {
+            Double oldCoarseLat = GeoCoordinates.roundCoarse(carer.getLatitude());
+            Double oldCoarseLon = GeoCoordinates.roundCoarse(carer.getLongitude());
+            Double newCoarseLat = GeoCoordinates.roundCoarse(updates.getLatitude());
+            Double newCoarseLon = GeoCoordinates.roundCoarse(updates.getLongitude());
+            if (!Objects.equals(updates.getLatitude(), carer.getLatitude())) {
+                carer.setLatitude(updates.getLatitude());
+                dbChanged = true;
+            }
+            if (!Objects.equals(updates.getLongitude(), carer.getLongitude())) {
+                carer.setLongitude(updates.getLongitude());
+                dbChanged = true;
+            }
+            if (!Objects.equals(newCoarseLat, oldCoarseLat)) {
+                eventChanges.setLatitude(newCoarseLat);
+            }
+            if (!Objects.equals(newCoarseLon, oldCoarseLon)) {
+                eventChanges.setLongitude(newCoarseLon);
+            }
         }
 
         if (updates.getGrade() != null && !updates.getGrade().equals(carer.getGrade())) {

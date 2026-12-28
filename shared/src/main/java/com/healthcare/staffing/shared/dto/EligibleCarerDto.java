@@ -17,7 +17,7 @@ public class EligibleCarerDto {
     private String grade;
     private List<String> qualifications;
     private Integer maxTravelDistance;
-    private Double distanceKm;
+    private Double distanceMiles;
     private boolean available;
 
     // Constructors
@@ -25,7 +25,7 @@ public class EligibleCarerDto {
 
     public EligibleCarerDto(UUID carerId, UUID organisationId, String firstName, String lastName,
                            String location, String grade, List<String> qualifications,
-                           Integer maxTravelDistance, Double distanceKm, boolean available) {
+                           Integer maxTravelDistance, Double distanceMiles, boolean available) {
         this.carerId = carerId;
         this.organisationId = organisationId;
         this.firstName = firstName;
@@ -34,7 +34,7 @@ public class EligibleCarerDto {
         this.grade = grade;
         this.qualifications = qualifications;
         this.maxTravelDistance = maxTravelDistance;
-        this.distanceKm = distanceKm;
+        this.distanceMiles = distanceMiles;
         this.available = available;
     }
 
@@ -63,8 +63,8 @@ public class EligibleCarerDto {
     public Integer getMaxTravelDistance() { return maxTravelDistance; }
     public void setMaxTravelDistance(Integer maxTravelDistance) { this.maxTravelDistance = maxTravelDistance; }
 
-    public Double getDistanceKm() { return distanceKm; }
-    public void setDistanceKm(Double distanceKm) { this.distanceKm = distanceKm; }
+    public Double getDistanceMiles() { return distanceMiles; }
+    public void setDistanceMiles(Double distanceMiles) { this.distanceMiles = distanceMiles; }
 
     public boolean isAvailable() { return available; }
     public void setAvailable(boolean available) { this.available = available; }

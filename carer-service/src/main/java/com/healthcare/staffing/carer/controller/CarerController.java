@@ -11,6 +11,8 @@ import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -51,6 +53,8 @@ public class CarerController {
                 request.getEmail(),
                 request.getPhone(),
                 request.getLocation(),
+                request.getLatitude(),
+                request.getLongitude(),
                 request.getGrade(),
                 request.getQualifications(),
                 request.getVisaStatus(),
@@ -171,6 +175,14 @@ public class CarerController {
         @Size(max = 255, message = "location must be at most 255 characters")
         private String location;
 
+        @DecimalMin(value = "-90.0", message = "latitude must be between -90.0 and 90.0")
+        @DecimalMax(value = "90.0", message = "latitude must be between -90.0 and 90.0")
+        private Double latitude;
+
+        @DecimalMin(value = "-180.0", message = "longitude must be between -180.0 and 180.0")
+        @DecimalMax(value = "180.0", message = "longitude must be between -180.0 and 180.0")
+        private Double longitude;
+
         @NotBlank(message = "grade is required")
         @Size(max = 64, message = "grade must be at most 64 characters")
         private String grade;
@@ -185,6 +197,11 @@ public class CarerController {
         @Min(value = 0, message = "maxTravelDistance must be non-negative")
         @JsonDeserialize(using = StrictIntegerDeserializer.class)
         private Integer maxTravelDistance;
+
+        @AssertTrue(message = "latitude and longitude must either both be provided or both be omitted")
+        public boolean isCoordinatePairValid() {
+            return (latitude == null) == (longitude == null);
+        }
 
         // Getters and Setters
         public UUID getOrganisationId() { return organisationId; }
@@ -204,6 +221,12 @@ public class CarerController {
 
         public String getLocation() { return location; }
         public void setLocation(String location) { this.location = location; }
+
+        public Double getLatitude() { return latitude; }
+        public void setLatitude(Double latitude) { this.latitude = latitude; }
+
+        public Double getLongitude() { return longitude; }
+        public void setLongitude(Double longitude) { this.longitude = longitude; }
 
         public String getGrade() { return grade; }
         public void setGrade(String grade) { this.grade = grade; }

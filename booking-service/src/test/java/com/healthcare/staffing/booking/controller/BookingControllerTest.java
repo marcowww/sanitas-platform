@@ -205,7 +205,7 @@ class BookingControllerTest {
                 facilityId, "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", "ICU", List.of("BLS"));
-        when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(created);
 
         mockMvc.perform(post("/api/bookings")

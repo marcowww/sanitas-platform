@@ -13,6 +13,7 @@ import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.*;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import com.healthcare.staffing.shared.util.GeoCoordinates;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -68,6 +69,25 @@ public class BookingService {
             String location,
             String specialRequirements,
             List<String> requiredQualifications) {
+        return createBooking(
+                principal, requestedOrganisationId, facilityId, shift, startTime, endTime,
+                grade, hourlyRate, location, null, null, specialRequirements, requiredQualifications);
+    }
+
+    public Booking createBooking(
+            SanitasPrincipal principal,
+            UUID requestedOrganisationId,
+            UUID facilityId,
+            String shift,
+            LocalDateTime startTime,
+            LocalDateTime endTime,
+            String grade,
+            BigDecimal hourlyRate,
+            String location,
+            Double latitude,
+            Double longitude,
+            String specialRequirements,
+            List<String> requiredQualifications) {
         Objects.requireNonNull(principal, "principal must not be null");
         UUID organisationId = principal.resolveOrganisationIdForWrite(requestedOrganisationId);
         principal.requireCanManageFacility(organisationId, facilityId);
@@ -76,6 +96,7 @@ public class BookingService {
         if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
             throw new DomainValidationException("endTime must be after startTime");
         }
+        GeoCoordinates.validateOptionalPair(latitude, longitude);
         BigDecimal normalizedRate = validateAndNormalizeHourlyRate(hourlyRate);
 
         List<String> mutableQualifications = requiredQualifications == null ? null : new ArrayList<>(requiredQualifications);
@@ -91,6 +112,8 @@ public class BookingService {
                 specialRequirements,
                 mutableQualifications,
                 actor);
+        booking.setLatitude(latitude);
+        booking.setLongitude(longitude);
 
         Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
@@ -105,6 +128,8 @@ public class BookingService {
                 grade,
                 normalizedRate,
                 location,
+                latitude,
+                longitude,
                 specialRequirements,
                 requiredQualifications,
                 versionOf(savedBooking),
@@ -171,9 +196,30 @@ public class BookingService {
             booking.setSpecialRequirements(updates.getSpecialRequirements());
         }
 
-        if (updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation())) {
+        // Require latitude and longitude together on updates; never mix a single new coordinate with a stale partner
+        GeoCoordinates.validateOptionalPair(updates.getLatitude(), updates.getLongitude());
+
+        boolean locationChanged = updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation());
+        boolean hasExistingCoordinates = booking.getLatitude() != null || booking.getLongitude() != null;
+        if (locationChanged && hasExistingCoordinates && updates.getLatitude() == null) {
+            throw new DomainValidationException(
+                    "latitude and longitude must be provided when changing location on a booking with coordinates");
+        }
+
+        if (locationChanged) {
             changes.setLocation(updates.getLocation());
             booking.setLocation(updates.getLocation());
+        }
+
+        if (updates.getLatitude() != null) {
+            if (!Objects.equals(updates.getLatitude(), booking.getLatitude())) {
+                changes.setLatitude(updates.getLatitude());
+                booking.setLatitude(updates.getLatitude());
+            }
+            if (!Objects.equals(updates.getLongitude(), booking.getLongitude())) {
+                changes.setLongitude(updates.getLongitude());
+                booking.setLongitude(updates.getLongitude());
+            }
         }
 
         if (updates.getGrade() != null && !updates.getGrade().equals(booking.getGrade())) {

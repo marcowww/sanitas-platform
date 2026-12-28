@@ -1,0 +1,1054 @@
+#!/usr/bin/env python3
+"""
+Deterministic, stdlib-only, loopback-only, auth-aware synthetic data generator for Sanitas (#114).
+
+Generates reproducible UK-first synthetic organisations, facilities, carers, shifts,
+orchestrated assignments, lifecycle transitions, and edge cases against the local stack
+with OIDC resource-server authentication via dev-auth-server (http://127.0.0.1:8009).
+
+Safety guarantees:
+  - Strictly loopback-only targets (127.0.0.1, localhost, ::1); never accepts non-local URLs.
+  - Never uses proxies or follows HTTP redirects.
+  - Never resets, deletes, or flushes datastores.
+  - Never requests or embeds internal:* scopes; assignments and pullouts go through
+    booking-orchestration-service.
+  - Uses Ofcom synthetic UK drama phone numbers (+44 7700 900000..900999) and reserved
+    @example.test emails only.
+  - Fails closed on HTTP status 0, connection errors, timeouts, unexpected statuses, or
+    verification mismatches (exits non-zero without printing bearer tokens).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+EARTH_RADIUS_MILES = 3958.7613
+DEFAULT_PLATFORM_CATCHMENT_MILES = 50
+OFCOM_DRAMA_MIN = 900000
+OFCOM_DRAMA_MAX = 900999
+
+ALLOWED_USER_ROLES = frozenset({"ORG_ADMIN", "FACILITY_MANAGER", "CARER", "VERIFIER"})
+VALID_SCENARIOS = ("baseline", "assignments", "lifecycle", "edge-cases")
+
+# Fixed UK synthetic sites with real WGS84 coordinates (miles geometry):
+#   London Central <-> Watford   ~= 15.3 miles (inside 50-mile catchment, outside 10-mile carer cap)
+#   London Central <-> Oxford    ~= 51.3 miles (outside 50-mile hard platform catchment)
+#   Manchester     <-> Salford   ~=  2.0 miles (inside catchment)
+#   Manchester     <-> Liverpool ~= 31.3 miles (inside catchment)
+UK_SITES: tuple[dict[str, Any], ...] = (
+    {"name": "London Central", "latitude": 51.5074, "longitude": -0.1278},
+    {"name": "Watford", "latitude": 51.6565, "longitude": -0.3903},
+    {"name": "Oxford", "latitude": 51.7520, "longitude": -1.2577},
+    {"name": "Manchester", "latitude": 53.4808, "longitude": -2.2426},
+    {"name": "Salford", "latitude": 53.4875, "longitude": -2.2901},
+    {"name": "Liverpool", "latitude": 53.4084, "longitude": -2.9916},
+)
+
+FIRST_NAMES: tuple[str, ...] = (
+    "Alex", "Sam", "Jordan", "Taylor", "Morgan", "Casey", "Riley", "Jamie",
+    "Avery", "Quinn", "Rowan", "Finley", "Harper", "Ellis", "Reese", "Skyler",
+)
+LAST_NAMES: tuple[str, ...] = (
+    "Synth", "Demo", "Sample", "Fixture", "Mock", "Placeholder", "Template", "Baseline",
+)
+
+GRADES: tuple[str, ...] = ("RN", "HCA", "SENIOR_CARER", "RMN")
+QUALIFICATIONS_BY_GRADE: dict[str, tuple[str, ...]] = {
+    "RN": ("BLS", "ACLS", "MEDICATION_ADMIN"),
+    "HCA": ("BLS", "SAFEGUARDING"),
+    "SENIOR_CARER": ("BLS", "MEDICATION_ADMIN", "DEMENTIA_CARE"),
+    "RMN": ("BLS", "SAFEGUARDING", "DEMENTIA_CARE"),
+}
+ELIGIBLE_VISAS: tuple[str, ...] = ("CITIZEN", "SETTLED", "PERMANENT_RESIDENT", "BRITISH_CITIZEN", "WORK_VISA")
+INELIGIBLE_VISA = "VISA_REQUIRED"
+
+# Shift labels strictly aligned with UTC start hour and duration (including overnight NIGHT)
+SHIFT_WINDOWS: tuple[dict[str, Any], ...] = (
+    {"label": "EARLY", "start_hour": 7, "duration_hours": 8},
+    {"label": "DAY", "start_hour": 8, "duration_hours": 8},
+    {"label": "LATE", "start_hour": 14, "duration_hours": 8},
+    {"label": "NIGHT", "start_hour": 20, "duration_hours": 12},
+)
+
+HOURLY_RATES_BY_GRADE: dict[str, float] = {
+    "RN": 36.50,
+    "HCA": 18.75,
+    "SENIOR_CARER": 23.50,
+    "RMN": 38.00,
+}
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Blocked redirect to {newurl}", headers, fp)
+
+
+LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirectHandler())
+
+
+def haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    r_lat1 = math.radians(lat1)
+    r_lat2 = math.radians(lat2)
+    a = math.sin(d_lat / 2.0) ** 2 + math.cos(r_lat1) * math.cos(r_lat2) * math.sin(d_lon / 2.0) ** 2
+    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+    return round(EARTH_RADIUS_MILES * c, 2)
+
+
+def ensure_loopback_url(url: str) -> str:
+    """Strictly validates that a target URL is plain HTTP pointing at a loopback host with explicit port."""
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname
+    if (
+        parsed.scheme != "http"
+        or host not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is None
+        or parsed.port < 1
+        or parsed.port > 65535
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"Refusing non-loopback or malformed target URL: {url}")
+    formatted_host = f"[{host}]" if host == "::1" else host
+    return f"http://{formatted_host}:{parsed.port}"
+
+
+def format_ofcom_phone(index: int) -> str:
+    """Returns a guaranteed-synthetic UK Ofcom drama phone number (+44 7700 900000..900999)."""
+    number = OFCOM_DRAMA_MIN + index
+    if index < 0 or number > OFCOM_DRAMA_MAX:
+        raise ValueError(f"Phone index {index} exceeds Ofcom UK drama range (max {OFCOM_DRAMA_MAX - OFCOM_DRAMA_MIN + 1} entries)")
+    return f"+44 7700 {number:06d}"
+
+
+def build_token_request(
+    *,
+    sub: str,
+    roles: list[str],
+    org_id: str,
+    facility_ids: list[str] | None = None,
+    carer_id: str | None = None,
+    expires_in_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Builds a dev-auth-server /dev/tokens request. Never includes scope or internal:* claims."""
+    if not roles:
+        raise ValueError("roles must not be empty")
+    normalized_roles = [r.strip().upper() for r in roles]
+    for role in normalized_roles:
+        if role not in ALLOWED_USER_ROLES or role.startswith("INTERNAL"):
+            raise ValueError(f"Forbidden or unsupported role requested: {role}")
+    payload: dict[str, Any] = {
+        "sub": sub,
+        "roles": normalized_roles,
+        "orgId": org_id,
+        "expiresInSeconds": expires_in_seconds,
+    }
+    if facility_ids:
+        payload["facilityIds"] = list(facility_ids)
+    if carer_id:
+        payload["carerId"] = carer_id
+    return payload
+
+
+def deterministic_uuid(rng: random.Random) -> str:
+    return str(uuid.UUID(int=rng.getrandbits(128), version=4))
+
+
+def format_utc_local_datetime(dt: datetime) -> str:
+    """Formats a UTC datetime as ISO-8601 LocalDateTime string accepted by current Phase 1 APIs."""
+    utc_dt = dt.astimezone(timezone.utc)
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def resolve_scenarios(requested: list[str] | None) -> list[str]:
+    if not requested or "all" in requested:
+        return list(VALID_SCENARIOS)
+    ordered = ["baseline"]
+    for name in VALID_SCENARIOS:
+        if name in requested and name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def parse_base_time(raw: str | None) -> datetime:
+    if raw is None:
+        tomorrow = datetime.now(timezone.utc).date() + timedelta(days=2)
+        return datetime(tomorrow.year, tomorrow.month, tomorrow.day, 0, 0, 0, tzinfo=timezone.utc)
+    normalized = raw.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def normalize_run_id(run_id: str | None, *, dry_run: bool = False) -> str:
+    """Returns a validated run identifier used to keep emails and idempotency keys unique across repeated runs."""
+    if run_id is None or not run_id.strip():
+        return "dryrun" if dry_run else uuid.uuid4().hex[:8]
+    cleaned = run_id.strip()
+    if len(cleaned) > 24 or not all(ch.isalnum() or ch in "-_" for ch in cleaned):
+        raise ValueError("run_id must be 1-24 ASCII alphanumeric, hyphen, or underscore characters")
+    return cleaned
+
+
+def build_plan(
+    *,
+    seed: int = 42,
+    run_id: str = "dryrun",
+    organisations: int = 2,
+    facilities_per_org: int = 2,
+    carers: int = 12,
+    bookings: int = 16,
+    scenarios: list[str] | None = None,
+    base_time: datetime | None = None,
+) -> dict[str, Any]:
+    """Builds a completely deterministic logical dataset and scenario execution plan."""
+    run_id = normalize_run_id(run_id, dry_run=True)
+    if organisations < 1 or organisations > 10:
+        raise ValueError("organisations must be between 1 and 10")
+    if facilities_per_org < 1 or facilities_per_org > 10:
+        raise ValueError("facilities_per_org must be between 1 and 10")
+    if carers < 5 or carers > 200:
+        raise ValueError("carers must be between 5 and 200 (minimum 5 for control cohort)")
+    if bookings < 5 or bookings > 400:
+        raise ValueError("bookings must be between 5 and 400 (minimum 5 for control cohort)")
+
+    active_scenarios = resolve_scenarios(scenarios)
+    anchor = base_time if base_time is not None else datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+    rng = random.Random(seed)
+
+    org_plans: list[dict[str, Any]] = []
+    for org_idx in range(organisations):
+        org_id = deterministic_uuid(rng)
+        facs: list[dict[str, Any]] = []
+        for fac_idx in range(facilities_per_org):
+            site = UK_SITES[(org_idx * 3 + fac_idx) % len(UK_SITES)]
+            facs.append({
+                "key": f"org{org_idx}-fac{fac_idx}",
+                "facilityId": deterministic_uuid(rng),
+                "site": site["name"],
+                "latitude": site["latitude"],
+                "longitude": site["longitude"],
+            })
+        org_plans.append({
+            "orgIndex": org_idx,
+            "organisationId": org_id,
+            "facilities": facs,
+        })
+
+    # Ensure Org 0 has London Central (fac 0), Watford (fac 1 if >=2), and an Oxford site reference
+    london = UK_SITES[0]
+    watford = UK_SITES[1]
+    oxford = UK_SITES[2]
+    org0 = org_plans[0]
+    org0_fac0 = org0["facilities"][0]["facilityId"]
+    org0_fac1 = org0["facilities"][1]["facilityId"] if len(org0["facilities"]) > 1 else org0_fac0
+
+    carer_plans: list[dict[str, Any]] = []
+    phone_counter = 0
+
+    def add_carer(
+        *,
+        key: str,
+        org_idx: int,
+        first_name: str,
+        last_name: str,
+        site: dict[str, Any],
+        grade: str,
+        qualifications: list[str],
+        visa_status: str,
+        max_travel_distance: int | None,
+        role_note: str,
+    ) -> None:
+        nonlocal phone_counter
+        idx = len(carer_plans)
+        carer_plans.append({
+            "key": key,
+            "orgIndex": org_idx,
+            "organisationId": org_plans[org_idx]["organisationId"],
+            "roleNote": role_note,
+            "payload": {
+                "organisationId": org_plans[org_idx]["organisationId"],
+                "firstName": first_name,
+                "lastName": last_name,
+                "email": f"synth-s{seed}-r{run_id}-o{org_idx}-c{idx:04d}@example.test",
+                "phone": format_ofcom_phone(phone_counter),
+                "location": site["name"],
+                "latitude": site["latitude"],
+                "longitude": site["longitude"],
+                "grade": grade,
+                "qualifications": qualifications,
+                "visaStatus": visa_status,
+                "maxTravelDistance": max_travel_distance,
+            },
+        })
+        phone_counter += 1
+
+    # 5 deterministic control carers in Org 0 exercising every D-17 axis
+    add_carer(
+        key="ctrl_rn_primary",
+        org_idx=0,
+        first_name="Alex",
+        last_name="ControlRN",
+        site=london,
+        grade="RN",
+        qualifications=["BLS", "ACLS", "MEDICATION_ADMIN"],
+        visa_status="CITIZEN",
+        max_travel_distance=50,
+        role_note="Primary eligible RN in London (50mi platform catchment)",
+    )
+    add_carer(
+        key="ctrl_rn_narrow_radius",
+        org_idx=0,
+        first_name="Sam",
+        last_name="NarrowRadius",
+        site=london,
+        grade="RN",
+        qualifications=["BLS", "ACLS"],
+        visa_status="CITIZEN",
+        max_travel_distance=10,
+        role_note="London RN narrowed to 10mi (matches London control, soft-excluded from Watford ~15.3mi)",
+    )
+    add_carer(
+        key="ctrl_hca",
+        org_idx=0,
+        first_name="Jordan",
+        last_name="ControlHCA",
+        site=london,
+        grade="HCA",
+        qualifications=["BLS", "SAFEGUARDING"],
+        visa_status="SETTLED",
+        max_travel_distance=50,
+        role_note="HCA positive control (matches HCA shift, excluded from RN shifts)",
+    )
+    add_carer(
+        key="ctrl_visa_ineligible",
+        org_idx=0,
+        first_name="Taylor",
+        last_name="NoWorkAuth",
+        site=london,
+        grade="RN",
+        qualifications=["BLS", "ACLS"],
+        visa_status=INELIGIBLE_VISA,
+        max_travel_distance=50,
+        role_note="Ineligible RN (WorkAuthorization.NONE -> 0 matches)",
+    )
+    add_carer(
+        key="ctrl_oxford_rn",
+        org_idx=0,
+        first_name="Morgan",
+        last_name="OxfordRN",
+        site=oxford,
+        grade="RN",
+        qualifications=["BLS", "ACLS"],
+        visa_status="WORK_VISA",
+        max_travel_distance=50,
+        role_note="Oxford RN (~51.3mi from London -> hard-excluded outside 50mi catchment, matches Oxford control)",
+    )
+
+    # Dedicated carers for assignment, lifecycle, and edge-case scenarios (within --carers budget or appended)
+    extra_specials = [
+        ("scen_assign_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 40, "Assignment scenario RN"),
+        ("scen_lifecycle_rn", london, "RN", ["BLS", "ACLS"], "WORK_VISA", 30, "Lifecycle pullout/cancel/complete RN"),
+        ("scen_edge_backtoback_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 50, "Edge-case back-to-back & overlap RN"),
+        ("scen_edge_suspended_rn", london, "RN", ["BLS", "ACLS"], "CITIZEN", 50, "Edge-case suspended carer"),
+    ]
+    for key, site, grade, quals, visa, max_dist, note in extra_specials:
+        if len(carer_plans) < carers:
+            add_carer(
+                key=key,
+                org_idx=0,
+                first_name=FIRST_NAMES[len(carer_plans) % len(FIRST_NAMES)],
+                last_name=f"{LAST_NAMES[len(carer_plans) % len(LAST_NAMES)]}{len(carer_plans)}",
+                site=site,
+                grade=grade,
+                qualifications=quals,
+                visa_status=visa,
+                max_travel_distance=max_dist,
+                role_note=note,
+            )
+
+    while len(carer_plans) < carers:
+        idx = len(carer_plans)
+        org_idx = idx % organisations
+        site = UK_SITES[(org_idx * 3 + rng.randint(0, 2)) % len(UK_SITES)]
+        grade = GRADES[rng.randrange(len(GRADES))]
+        base_quals = list(QUALIFICATIONS_BY_GRADE[grade])
+        quals = base_quals[: rng.randint(1, len(base_quals))]
+        visa = ELIGIBLE_VISAS[rng.randrange(len(ELIGIBLE_VISAS))]
+        max_dist = rng.choice([None, 15, 25, 35, 50])
+        add_carer(
+            key=f"carer_{idx:03d}",
+            org_idx=org_idx,
+            first_name=FIRST_NAMES[rng.randrange(len(FIRST_NAMES))],
+            last_name=f"{LAST_NAMES[rng.randrange(len(LAST_NAMES))]}{idx}",
+            site=site,
+            grade=grade,
+            qualifications=quals,
+            visa_status=visa,
+            max_travel_distance=max_dist,
+            role_note="Synthetic pool carer",
+        )
+
+    booking_plans: list[dict[str, Any]] = []
+
+    def add_booking(
+        *,
+        key: str,
+        org_idx: int,
+        facility_id: str,
+        site: dict[str, Any],
+        day_offset: int,
+        shift_window: dict[str, Any],
+        grade: str,
+        required_qualifications: list[str],
+        special_requirements: str,
+        role_note: str,
+        custom_start_hour: int | None = None,
+        custom_duration_hours: int | None = None,
+    ) -> None:
+        start_hour = custom_start_hour if custom_start_hour is not None else shift_window["start_hour"]
+        duration = custom_duration_hours if custom_duration_hours is not None else shift_window["duration_hours"]
+        start_dt = anchor + timedelta(days=day_offset, hours=start_hour)
+        end_dt = start_dt + timedelta(hours=duration)
+        booking_plans.append({
+            "key": key,
+            "orgIndex": org_idx,
+            "organisationId": org_plans[org_idx]["organisationId"],
+            "roleNote": role_note,
+            "payload": {
+                "organisationId": org_plans[org_idx]["organisationId"],
+                "facilityId": facility_id,
+                "shift": shift_window["label"],
+                "startTime": format_utc_local_datetime(start_dt),
+                "endTime": format_utc_local_datetime(end_dt),
+                "grade": grade,
+                "hourlyRate": HOURLY_RATES_BY_GRADE[grade],
+                "location": site["name"],
+                "latitude": site["latitude"],
+                "longitude": site["longitude"],
+                "specialRequirements": special_requirements,
+                "requiredQualifications": required_qualifications,
+            },
+        })
+
+    # 4 deterministic OPEN control shifts in Org 0 (never mutated by scenarios)
+    add_booking(
+        key="ctrl_london_rn_open",
+        org_idx=0,
+        facility_id=org0_fac0,
+        site=london,
+        day_offset=1,
+        shift_window=SHIFT_WINDOWS[1],  # DAY 08:00-16:00
+        grade="RN",
+        required_qualifications=["BLS"],
+        special_requirements="Control London RN open shift",
+        role_note="London RN positive control (matched by primary + narrow-radius RNs, not HCA/Oxford/no-visa)",
+    )
+    add_booking(
+        key="ctrl_watford_rn_open",
+        org_idx=0,
+        facility_id=org0_fac1,
+        site=watford,
+        day_offset=2,
+        shift_window=SHIFT_WINDOWS[0],  # EARLY 07:00-15:00
+        grade="RN",
+        required_qualifications=["BLS"],
+        special_requirements="Control Watford RN open shift (~15.3mi from London)",
+        role_note="Watford RN control (matched by 50mi London RN, soft-excluded for 10mi narrow-radius RN)",
+    )
+    add_booking(
+        key="ctrl_london_hca_open",
+        org_idx=0,
+        facility_id=org0_fac0,
+        site=london,
+        day_offset=3,
+        shift_window=SHIFT_WINDOWS[2],  # LATE 14:00-22:00
+        grade="HCA",
+        required_qualifications=["BLS"],
+        special_requirements="Control London HCA open shift",
+        role_note="London HCA positive control (proves HCA carer projected while excluded from RN shifts)",
+    )
+    add_booking(
+        key="ctrl_oxford_rn_open",
+        org_idx=0,
+        facility_id=org0_fac0,
+        site=oxford,
+        day_offset=4,
+        shift_window=SHIFT_WINDOWS[3],  # NIGHT 20:00-08:00 overnight
+        grade="RN",
+        required_qualifications=["BLS"],
+        special_requirements="Control Oxford RN overnight shift (~51.3mi from London)",
+        role_note="Oxford RN positive control (proves Oxford carer projected, hard-excluded from London shifts)",
+    )
+
+    # Scenario bookings (added cleanly when scenarios are requested)
+    scenario_specs: list[tuple[str, dict[str, Any]]] = []
+    if "assignments" in active_scenarios:
+        scenario_specs.append(("scen_assign_shift", {
+            "day_offset": 6, "window": SHIFT_WINDOWS[1], "site": london,
+            "grade": "RN", "quals": ["BLS"], "desc": "Assigned RN shift via orchestrator",
+        }))
+    if "lifecycle" in active_scenarios:
+        scenario_specs.extend([
+            ("scen_lifecycle_pullout", {
+                "day_offset": 7, "window": SHIFT_WINDOWS[1], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Lifecycle pullout shift",
+            }),
+            ("scen_lifecycle_cancel_open", {
+                "day_offset": 8, "window": SHIFT_WINDOWS[0], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Lifecycle cancel OPEN shift",
+            }),
+            ("scen_lifecycle_cancel_booked", {
+                "day_offset": 9, "window": SHIFT_WINDOWS[2], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Lifecycle cancel BOOKED shift",
+            }),
+            ("scen_lifecycle_complete", {
+                "day_offset": 10, "window": SHIFT_WINDOWS[1], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Lifecycle complete BOOKED shift",
+            }),
+        ])
+    if "edge-cases" in active_scenarios:
+        scenario_specs.extend([
+            ("scen_edge_shift_a", {
+                "day_offset": 12, "window": SHIFT_WINDOWS[1], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Back-to-back shift A [08:00, 16:00)",
+                "start_hour": 8, "duration": 8,
+            }),
+            ("scen_edge_shift_b_backtoback", {
+                "day_offset": 12, "window": SHIFT_WINDOWS[2], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Back-to-back shift B [16:00, 22:00)",
+                "start_hour": 16, "duration": 6,
+            }),
+            ("scen_edge_shift_c_overlap", {
+                "day_offset": 12, "window": SHIFT_WINDOWS[2], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Overlapping shift C [14:00, 22:00) expected 409",
+                "start_hour": 14, "duration": 8,
+            }),
+            ("scen_edge_shift_suspended", {
+                "day_offset": 13, "window": SHIFT_WINDOWS[1], "site": london,
+                "grade": "RN", "quals": ["BLS"], "desc": "Shift targeting SUSPENDED carer expected 409",
+            }),
+        ])
+
+    for key, spec in scenario_specs:
+        add_booking(
+            key=key,
+            org_idx=0,
+            facility_id=org0_fac0,
+            site=spec["site"],
+            day_offset=spec["day_offset"],
+            shift_window=spec["window"],
+            grade=spec["grade"],
+            required_qualifications=spec["quals"],
+            special_requirements=spec["desc"],
+            role_note=spec["desc"],
+            custom_start_hour=spec.get("start_hour"),
+            custom_duration_hours=spec.get("duration"),
+        )
+
+    while len(booking_plans) < bookings:
+        idx = len(booking_plans)
+        org_idx = idx % organisations
+        org_facs = org_plans[org_idx]["facilities"]
+        fac = org_facs[rng.randrange(len(org_facs))]
+        site = {"name": fac["site"], "latitude": fac["latitude"], "longitude": fac["longitude"]}
+        window = SHIFT_WINDOWS[rng.randrange(len(SHIFT_WINDOWS))]
+        grade = GRADES[rng.randrange(len(GRADES))]
+        req_quals = [QUALIFICATIONS_BY_GRADE[grade][0]]
+        add_booking(
+            key=f"booking_{idx:03d}",
+            org_idx=org_idx,
+            facility_id=fac["facilityId"],
+            site=site,
+            day_offset=15 + (idx % 14),
+            shift_window=window,
+            grade=grade,
+            required_qualifications=req_quals,
+            special_requirements=f"Synthetic {window['label']} shift ({grade})",
+            role_note="Synthetic pool open booking",
+        )
+
+    scenario_actions: list[dict[str, Any]] = []
+    carer_keys = {c["key"] for c in carer_plans}
+    assign_carer = "scen_assign_rn" if "scen_assign_rn" in carer_keys else "ctrl_rn_primary"
+    lifecycle_carer = "scen_lifecycle_rn" if "scen_lifecycle_rn" in carer_keys else "ctrl_rn_primary"
+    edge_b2b_carer = "scen_edge_backtoback_rn" if "scen_edge_backtoback_rn" in carer_keys else "ctrl_rn_primary"
+    edge_susp_carer = "scen_edge_suspended_rn" if "scen_edge_suspended_rn" in carer_keys else None
+
+    if "assignments" in active_scenarios:
+        scenario_actions.append({
+            "scenario": "assignments",
+            "action": "assign",
+            "bookingKey": "scen_assign_shift",
+            "carerKey": assign_carer,
+            "expectedStatus": 200,
+        })
+    if "lifecycle" in active_scenarios:
+        scenario_actions.extend([
+            {"scenario": "lifecycle", "action": "assign", "bookingKey": "scen_lifecycle_pullout", "carerKey": lifecycle_carer, "expectedStatus": 200},
+            {"scenario": "lifecycle", "action": "pullout", "bookingKey": "scen_lifecycle_pullout", "carerKey": lifecycle_carer, "expectedStatus": 200},
+            {"scenario": "lifecycle", "action": "cancel", "bookingKey": "scen_lifecycle_cancel_open", "expectedStatus": 204},
+            {"scenario": "lifecycle", "action": "assign", "bookingKey": "scen_lifecycle_cancel_booked", "carerKey": lifecycle_carer, "expectedStatus": 200},
+            {"scenario": "lifecycle", "action": "cancel", "bookingKey": "scen_lifecycle_cancel_booked", "expectedStatus": 204},
+            {"scenario": "lifecycle", "action": "assign", "bookingKey": "scen_lifecycle_complete", "carerKey": lifecycle_carer, "expectedStatus": 200},
+            {"scenario": "lifecycle", "action": "complete", "bookingKey": "scen_lifecycle_complete", "expectedStatus": 200},
+        ])
+    if "edge-cases" in active_scenarios:
+        scenario_actions.extend([
+            {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_a", "carerKey": edge_b2b_carer, "expectedStatus": 200},
+            {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_b_backtoback", "carerKey": edge_b2b_carer, "expectedStatus": 200},
+            {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_c_overlap", "carerKey": edge_b2b_carer, "expectedStatus": 409},
+        ])
+        if edge_susp_carer is not None:
+            scenario_actions.extend([
+                {"scenario": "edge-cases", "action": "suspend_carer", "carerKey": edge_susp_carer, "expectedStatus": 200},
+                {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_suspended", "carerKey": edge_susp_carer, "expectedStatus": 409},
+            ])
+
+    for idx, act in enumerate(scenario_actions):
+        act["idempotencyKey"] = f"synth-s{seed}-r{run_id}-act-{idx:03d}"
+
+    return {
+        "seed": seed,
+        "runId": run_id,
+        "baseTimeUtc": anchor.isoformat(),
+        "platformCatchmentRadiusMiles": DEFAULT_PLATFORM_CATCHMENT_MILES,
+        "scenarios": active_scenarios,
+        "organisations": org_plans,
+        "carers": carer_plans,
+        "bookings": booking_plans,
+        "actions": scenario_actions,
+    }
+
+
+@dataclass(frozen=True)
+class ServiceUrls:
+    booking: str
+    carer: str
+    view: str
+    read_api: str
+    orchestrator: str
+    auth: str
+
+
+def http_json(
+    method: str,
+    url: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    bearer_token: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    timeout: int = 10,
+) -> tuple[int, Any]:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with LOCAL_OPENER.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, (json.loads(raw) if raw else "")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw) if raw else ""
+        except json.JSONDecodeError:
+            parsed = raw
+        return e.code, parsed
+    except (urllib.error.URLError, TimeoutError) as e:
+        return 0, f"Connection error: {type(e).__name__}"
+
+
+def redact_response_summary(body: Any) -> str:
+    """Produces a compact, token/PII-safe error summary."""
+    if isinstance(body, dict):
+        safe_keys = [k for k in ("status", "title", "detail", "type", "correlationId") if k in body]
+        if safe_keys:
+            return json.dumps({k: body[k] for k in safe_keys})
+        return f"object keys={sorted(body.keys())}"
+    if isinstance(body, list):
+        return f"list(len={len(body)})"
+    text = str(body)
+    return text[:200]
+
+
+def mint_dev_token(auth_url: str, token_request: dict[str, Any]) -> str:
+    code, body = http_json("POST", f"{auth_url}/dev/tokens", token_request)
+    if code != 200 or not isinstance(body, dict) or not body.get("access_token"):
+        raise RuntimeError(f"Failed minting dev token (HTTP {code}): {redact_response_summary(body)}")
+    return str(body["access_token"])
+
+
+def check_services_health(urls: ServiceUrls) -> None:
+    targets = [
+        ("dev-auth-server", f"{urls.auth}/actuator/health"),
+        ("booking-service", f"{urls.booking}/actuator/health"),
+        ("carer-service", f"{urls.carer}/actuator/health"),
+        ("view-maintenance-service", f"{urls.view}/actuator/health"),
+        ("read-api-service", f"{urls.read_api}/actuator/health"),
+        ("read-api-service (/api/read/health)", f"{urls.read_api}/api/read/health"),
+        ("booking-orchestration-service", f"{urls.orchestrator}/actuator/health"),
+    ]
+    for name, health_url in targets:
+        code, body = http_json("GET", health_url)
+        if code != 200 or not isinstance(body, dict) or body.get("status") != "UP":
+            raise RuntimeError(f"Service unhealthy: {name} (HTTP {code}): {redact_response_summary(body)}")
+
+
+def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_timeout_seconds: int) -> dict[str, Any]:
+    check_services_health(urls)
+
+    # Mint one ORG_ADMIN token per synthetic organisation (never requesting internal:* scopes)
+    org_tokens: dict[int, str] = {}
+    for org in plan["organisations"]:
+        org_idx = org["orgIndex"]
+        fac_ids = [f["facilityId"] for f in org["facilities"]]
+        req = build_token_request(
+            sub=f"synth-admin-org-{org_idx}",
+            roles=["ORG_ADMIN"],
+            org_id=org["organisationId"],
+            facility_ids=fac_ids,
+        )
+        org_tokens[org_idx] = mint_dev_token(urls.auth, req)
+
+    created_carers: dict[str, str] = {}
+    for entry in plan["carers"]:
+        token = org_tokens[entry["orgIndex"]]
+        code, body = http_json("POST", f"{urls.carer}/api/carers", entry["payload"], bearer_token=token)
+        if code != 201 or not isinstance(body, dict) or "id" not in body:
+            raise RuntimeError(
+                f"Failed creating carer '{entry['key']}' (HTTP {code}): {redact_response_summary(body)}"
+            )
+        created_carers[entry["key"]] = str(body["id"])
+
+    created_bookings: dict[str, str] = {}
+    for entry in plan["bookings"]:
+        token = org_tokens[entry["orgIndex"]]
+        code, body = http_json("POST", f"{urls.booking}/api/bookings", entry["payload"], bearer_token=token)
+        if code != 201 or not isinstance(body, dict) or "id" not in body:
+            raise RuntimeError(
+                f"Failed creating booking '{entry['key']}' (HTTP {code}): {redact_response_summary(body)}"
+            )
+        created_bookings[entry["key"]] = str(body["id"])
+
+    org0_token = org_tokens[0]
+    action_results: list[dict[str, Any]] = []
+    for idx, act in enumerate(plan["actions"]):
+        action_name = act["action"]
+        expected = act["expectedStatus"]
+        idem_key = act.get("idempotencyKey") or f"synth-s{plan['seed']}-r{plan['runId']}-act-{idx:03d}"
+
+        if action_name == "assign":
+            code, body = http_json(
+                "POST",
+                f"{urls.orchestrator}/api/booking-orchestration/assign-carer",
+                {
+                    "bookingId": created_bookings[act["bookingKey"]],
+                    "carerId": created_carers[act["carerKey"]],
+                },
+                bearer_token=org0_token,
+                extra_headers={"Idempotency-Key": idem_key},
+            )
+        elif action_name == "pullout":
+            code, body = http_json(
+                "POST",
+                f"{urls.orchestrator}/api/booking-orchestration/remove-carer",
+                {
+                    "bookingId": created_bookings[act["bookingKey"]],
+                    "carerId": created_carers[act["carerKey"]],
+                    "pulloutReason": "Synthetic lifecycle pullout",
+                },
+                bearer_token=org0_token,
+                extra_headers={"Idempotency-Key": idem_key},
+            )
+        elif action_name == "cancel":
+            code, body = http_json(
+                "POST",
+                f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/cancel",
+                {"cancellationReason": "Synthetic lifecycle cancellation"},
+                bearer_token=org0_token,
+            )
+        elif action_name == "complete":
+            code, body = http_json(
+                "POST",
+                f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/complete",
+                None,
+                bearer_token=org0_token,
+            )
+        elif action_name == "suspend_carer":
+            code, body = http_json(
+                "PUT",
+                f"{urls.carer}/api/carers/{created_carers[act['carerKey']]}/status",
+                {"status": "SUSPENDED", "reason": "Synthetic edge-case compliance hold"},
+                bearer_token=org0_token,
+            )
+        else:
+            raise RuntimeError(f"Unsupported action in plan: {action_name}")
+
+        if code != expected:
+            raise RuntimeError(
+                f"Scenario '{act['scenario']}' action '{action_name}' expected HTTP {expected}, "
+                f"got HTTP {code}: {redact_response_summary(body)}"
+            )
+        action_results.append({
+            "scenario": act["scenario"],
+            "action": action_name,
+            "expectedStatus": expected,
+            "actualStatus": code,
+        })
+
+    verification_summary: dict[str, Any] = {"ran": False}
+    if verify:
+        verification_summary = verify_projections(
+            urls=urls,
+            org0_token=org0_token,
+            created_carers=created_carers,
+            created_bookings=created_bookings,
+            poll_timeout_seconds=poll_timeout_seconds,
+        )
+
+    # Manifest strictly omits tokens and personal contact details
+    return {
+        "seed": plan["seed"],
+        "runId": plan["runId"],
+        "baseTimeUtc": plan["baseTimeUtc"],
+        "platformCatchmentRadiusMiles": plan["platformCatchmentRadiusMiles"],
+        "scenarios": plan["scenarios"],
+        "organisations": [
+            {
+                "orgIndex": o["orgIndex"],
+                "organisationId": o["organisationId"],
+                "facilityIds": [f["facilityId"] for f in o["facilities"]],
+            }
+            for o in plan["organisations"]
+        ],
+        "carers": created_carers,
+        "bookings": created_bookings,
+        "actions": action_results,
+        "verification": verification_summary,
+    }
+
+
+def extract_page_ids(body: Any, id_field: str) -> set[str] | None:
+    if not isinstance(body, dict) or not isinstance(body.get("content"), list):
+        return None
+    return {str(item[id_field]) for item in body["content"] if isinstance(item, dict) and id_field in item}
+
+
+def verify_projections(
+    *,
+    urls: ServiceUrls,
+    org0_token: str,
+    created_carers: dict[str, str],
+    created_bookings: dict[str, str],
+    poll_timeout_seconds: int,
+) -> dict[str, Any]:
+    """Polls read-api-service with bounded timeout, verifying positive controls, D-17 exclusions, and 404 semantics."""
+    # Verify missing projection returns 404 Not Found (RM-23 / #36)
+    missing_id = str(uuid.uuid4())
+    missing_code, _ = http_json(
+        "GET",
+        f"{urls.read_api}/api/read/carer/{missing_id}/eligible-shifts?size=100",
+        bearer_token=org0_token,
+    )
+    if missing_code != 404:
+        raise RuntimeError(f"Expected HTTP 404 for unknown carer projection, got HTTP {missing_code}")
+
+    rn_primary = created_carers["ctrl_rn_primary"]
+    rn_narrow = created_carers["ctrl_rn_narrow_radius"]
+    hca_ctrl = created_carers["ctrl_hca"]
+    visa_none = created_carers["ctrl_visa_ineligible"]
+    oxford_rn = created_carers["ctrl_oxford_rn"]
+
+    london_rn_shift = created_bookings["ctrl_london_rn_open"]
+    watford_rn_shift = created_bookings["ctrl_watford_rn_open"]
+    london_hca_shift = created_bookings["ctrl_london_hca_open"]
+    oxford_rn_shift = created_bookings["ctrl_oxford_rn_open"]
+
+    deadline = time.monotonic() + poll_timeout_seconds
+    while time.monotonic() < deadline:
+        c_p, b_p = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_primary}/eligible-shifts?size=100", bearer_token=org0_token)
+        c_n, b_n = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_narrow}/eligible-shifts?size=100", bearer_token=org0_token)
+        c_h, b_h = http_json("GET", f"{urls.read_api}/api/read/carer/{hca_ctrl}/eligible-shifts?size=100", bearer_token=org0_token)
+        c_v, b_v = http_json("GET", f"{urls.read_api}/api/read/carer/{visa_none}/eligible-shifts?size=100", bearer_token=org0_token)
+        c_o, b_o = http_json("GET", f"{urls.read_api}/api/read/carer/{oxford_rn}/eligible-shifts?size=100", bearer_token=org0_token)
+
+        if all(code == 200 for code in (c_p, c_n, c_h, c_v, c_o)):
+            ids_p = extract_page_ids(b_p, "bookingId")
+            ids_n = extract_page_ids(b_n, "bookingId")
+            ids_h = extract_page_ids(b_h, "bookingId")
+            ids_v = extract_page_ids(b_v, "bookingId")
+            ids_o = extract_page_ids(b_o, "bookingId")
+            if None not in (ids_p, ids_n, ids_h, ids_v, ids_o):
+                assert ids_p is not None and ids_n is not None and ids_h is not None and ids_v is not None and ids_o is not None
+                if (
+                    # Primary London RN matches London + Watford (~15.3mi), excludes Oxford (>50mi) & HCA
+                    london_rn_shift in ids_p
+                    and watford_rn_shift in ids_p
+                    and oxford_rn_shift not in ids_p
+                    and london_hca_shift not in ids_p
+                    # Narrow-radius London RN (10mi) matches London (positive control), soft-excluded from Watford (~15.3mi)
+                    and london_rn_shift in ids_n
+                    and watford_rn_shift not in ids_n
+                    # HCA matches HCA shift (positive control), excluded from RN shifts
+                    and london_hca_shift in ids_h
+                    and london_rn_shift not in ids_h
+                    # Oxford RN matches Oxford shift (positive control), hard-excluded from London shifts (>50mi)
+                    and oxford_rn_shift in ids_o
+                    and london_rn_shift not in ids_o
+                    # WorkAuthorization.NONE carer has projected CarerData (200) with 0 eligible shifts
+                    and len(ids_v) == 0
+                ):
+                    return {
+                        "ran": True,
+                        "passed": True,
+                        "missingProjectionStatus": missing_code,
+                        "verifiedPositiveControls": [
+                            "ctrl_rn_primary",
+                            "ctrl_rn_narrow_radius",
+                            "ctrl_hca",
+                            "ctrl_oxford_rn",
+                            "ctrl_visa_ineligible",
+                        ],
+                    }
+        time.sleep(0.5)
+
+    raise RuntimeError(
+        f"Read API projections did not converge with expected positive controls within {poll_timeout_seconds}s"
+    )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Deterministic, loopback-only, auth-aware synthetic data generator for Sanitas (#114)"
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Optional run suffix for unique emails & idempotency keys across repeated runs (auto-generated for live runs)",
+    )
+    parser.add_argument("--organisations", type=int, default=2)
+    parser.add_argument("--facilities-per-org", type=int, default=2)
+    parser.add_argument("--carers", type=int, default=12)
+    parser.add_argument("--bookings", type=int, default=16)
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        choices=[*VALID_SCENARIOS, "all"],
+        help="Scenario(s) to execute (repeatable; defaults to all scenarios)",
+    )
+    parser.add_argument("--booking-url", default="http://127.0.0.1:8001")
+    parser.add_argument("--carer-url", default="http://127.0.0.1:8002")
+    parser.add_argument("--view-url", default="http://127.0.0.1:8003")
+    parser.add_argument("--read-api-url", default="http://127.0.0.1:8004")
+    parser.add_argument("--orchestrator-url", default="http://127.0.0.1:8005")
+    parser.add_argument("--auth-url", default="http://127.0.0.1:8009")
+    parser.add_argument("--base-time", default=None, help="Optional UTC ISO-8601 anchor date (e.g. 2027-05-01T00:00:00Z)")
+    parser.add_argument("--dry-run", action="store_true", help="Print deterministic plan summary without writing")
+    parser.add_argument("--verify", action="store_true", help="Poll read-api-service to verify projected state")
+    parser.add_argument("--poll-timeout-seconds", type=int, default=30)
+    parser.add_argument("--yes", action="store_true", help="Skip interactive confirmation before writing to localhost")
+    parser.add_argument("--output", default=None, help="Write JSON manifest (IDs & expectations, no tokens) to file")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        urls = ServiceUrls(
+            booking=ensure_loopback_url(args.booking_url),
+            carer=ensure_loopback_url(args.carer_url),
+            view=ensure_loopback_url(args.view_url),
+            read_api=ensure_loopback_url(args.read_api_url),
+            orchestrator=ensure_loopback_url(args.orchestrator_url),
+            auth=ensure_loopback_url(args.auth_url),
+        )
+        anchor = parse_base_time(args.base_time)
+        run_id = normalize_run_id(args.run_id, dry_run=args.dry_run)
+        plan = build_plan(
+            seed=args.seed,
+            run_id=run_id,
+            organisations=args.organisations,
+            facilities_per_org=args.facilities_per_org,
+            carers=args.carers,
+            bookings=args.bookings,
+            scenarios=args.scenario,
+            base_time=anchor,
+        )
+    except ValueError as exc:
+        print(f"[FAIL] Invalid configuration: {exc}", file=sys.stderr)
+        return 1
+
+    summary = {
+        "seed": plan["seed"],
+        "runId": plan["runId"],
+        "baseTimeUtc": plan["baseTimeUtc"],
+        "platformCatchmentRadiusMiles": plan["platformCatchmentRadiusMiles"],
+        "scenarios": plan["scenarios"],
+        "counts": {
+            "organisations": len(plan["organisations"]),
+            "facilities": sum(len(o["facilities"]) for o in plan["organisations"]),
+            "carers": len(plan["carers"]),
+            "bookings": len(plan["bookings"]),
+            "actions": len(plan["actions"]),
+        },
+    }
+
+    if args.dry_run:
+        print(json.dumps(summary, indent=2))
+        if args.output:
+            Path(args.output).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return 0
+
+    if not args.yes:
+        print("Target loopback services:")
+        print(f"  auth={urls.auth} booking={urls.booking} carer={urls.carer} "
+              f"orchestrator={urls.orchestrator} read_api={urls.read_api}")
+        print(f"Plan: {json.dumps(summary['counts'])} scenarios={plan['scenarios']}")
+        answer = input("Proceed writing synthetic records to localhost? [y/N]: ").strip().lower()
+        if answer not in {"y", "yes"}:
+            print("Aborted by user.")
+            return 1
+
+    try:
+        manifest = execute_plan(plan, urls, verify=args.verify, poll_timeout_seconds=args.poll_timeout_seconds)
+    except RuntimeError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
+
+    if args.output:
+        Path(args.output).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    print(
+        f"[OK] Generated {len(manifest['carers'])} carers, {len(manifest['bookings'])} bookings, "
+        f"{len(manifest['actions'])} scenario actions (seed={manifest['seed']}, verify={manifest['verification'].get('ran', False)})."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

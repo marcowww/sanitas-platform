@@ -334,67 +334,87 @@ GET /api/carers/{carerId}/availability?fromDate=2025-08-20&toDate=2025-08-27
 
 ## 📊 Read API (Query Operations)
 
+> **Pagination & Missing vs. Empty Projections (`RM-23` / `#36`):**
+> - All list endpoints return a bounded `PageResponse<T>` (`page >= 0`, `1 <= size <= 100`, default `page=0, size=20`) in deterministic order.
+> - Missing carer or shift projections (`CarerData:{id}` / `BookingData:{id}` absent in Redis) return RFC 9457 **`404 Not Found`**, distinct from **`200 OK`** with `content: []` / `totalElements: 0` when the entity exists in Redis with zero eligible matches (and **`503 Service Unavailable`** when orphaned entries exist without ownership metadata).
+> - Distances are evaluated in **statute miles** (`distanceMiles`) via bird's-flight WGS84 Haversine (`RM-26` / `#54`).
+
 ### Get Eligible Carers for Shift
 ```http
 GET /api/read/shift/{shiftId}/eligible-carers
-GET /api/read/shift/{shiftId}/eligible-carers?maxDistance=30
-GET /api/read/shift/{shiftId}/eligible-carers?sortByDistance=true
+GET /api/read/shift/{shiftId}/eligible-carers?maxDistance=30&sortByDistance=true&page=0&size=20
 ```
 
 **Response**: `200 OK` (PII-minimised — excludes `email`, `phone`, and raw `visaStatus`; authorised callers needing contact details query `GET /api/carers/{carerId}` directly.)
 ```json
-[
-  {
-    "carerId": "uuid",
-    "organisationId": "uuid",
-    "firstName": "John",
-    "lastName": "Smith",
-    "location": "London",
-    "grade": "RN",
-    "qualifications": ["BLS", "First Aid", "ICU"],
-    "maxTravelDistance": 50,
-    "distanceKm": 12.5,
-    "available": true
-  }
-]
+{
+  "content": [
+    {
+      "carerId": "uuid",
+      "organisationId": "uuid",
+      "firstName": "Alex",
+      "lastName": "ControlRN",
+      "location": "London Central",
+      "grade": "RN",
+      "qualifications": ["BLS", "ACLS"],
+      "maxTravelDistance": 50,
+      "distanceMiles": 15.08,
+      "available": true
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
 ```
 
 ### Get Eligible Carers by Grade
 ```http
-GET /api/read/shift/{shiftId}/eligible-carers/grade/{grade}
+GET /api/read/shift/{shiftId}/eligible-carers/grade/{grade}?page=0&size=20
 ```
 
 ### Get Eligible Shifts for Carer
 ```http
 GET /api/read/carer/{carerId}/eligible-shifts
-GET /api/read/carer/{carerId}/eligible-shifts?maxDistance=30
-GET /api/read/carer/{carerId}/eligible-shifts?sortByDistance=true
+GET /api/read/carer/{carerId}/eligible-shifts?maxDistance=30&sortByDistance=true&page=0&size=20
 ```
 
 **Response**: `200 OK`
 ```json
-[
-  {
-    "bookingId": "uuid",
-    "facilityId": "uuid",
-    "facilityName": "City Hospital",
-    "shift": "Day Shift",
-    "startTime": "2025-08-20T09:00:00",
-    "endTime": "2025-08-20T17:00:00",
-    "grade": "RN",
-    "hourlyRate": 35.00,
-    "location": "London",
-    "specialRequirements": "ICU experience required",
-    "requiredQualifications": ["BLS", "First Aid"],
-    "status": "OPEN",
-    "distanceKm": 12.5
-  }
-]
+{
+  "content": [
+    {
+      "bookingId": "uuid",
+      "organisationId": "uuid",
+      "facilityId": "uuid",
+      "facilityName": null,
+      "shift": "DAY",
+      "startTime": "2027-05-01T08:00:00",
+      "endTime": "2027-05-01T16:00:00",
+      "grade": "RN",
+      "hourlyRate": 35.00,
+      "location": "Watford",
+      "specialRequirements": "Control Watford RN open shift",
+      "requiredQualifications": ["BLS"],
+      "status": "OPEN",
+      "distanceMiles": 15.08
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
 ```
 
 ### Get Eligible Shifts by Location
 ```http
-GET /api/read/carer/{carerId}/eligible-shifts/location/{location}
+GET /api/read/carer/{carerId}/eligible-shifts/location/{location}?page=0&size=20
 ```
 
 ### Check Carer Eligibility for Shift
@@ -402,7 +422,7 @@ GET /api/read/carer/{carerId}/eligible-shifts/location/{location}
 GET /api/read/carer/{carerId}/shift/{shiftId}/eligible
 ```
 
-**Response**: `200 OK`
+**Response**: `200 OK` (returns `404 Not Found` if either the carer or shift projection does not exist)
 ```json
 {
   "carerId": "uuid",
@@ -417,7 +437,7 @@ GET /api/read/carer/{carerId}/eligible-shifts/count
 GET /api/read/shift/{shiftId}/eligible-carers/count
 ```
 
-**Response**: `200 OK`
+**Response**: `200 OK` (returns `404 Not Found` if the carer or shift projection does not exist)
 ```json
 {
   "count": 15
@@ -429,11 +449,12 @@ GET /api/read/shift/{shiftId}/eligible-carers/count
 GET /api/read/health
 ```
 
-**Response**: `200 OK`
+Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when Redis responds `PONG`, or **`503 Service Unavailable`** when Redis is unreachable.
 ```json
 {
-  "message": "Read API Service is healthy",
-  "timestamp": 1692441600000
+  "status": "UP",
+  "redis": "UP",
+  "timestamp": 1798488000000
 }
 ```
 
@@ -473,7 +494,9 @@ GET /api/read/health
   "grade": "string",
   "qualifications": ["string"],
   "visaStatus": "CITIZEN|SETTLED|VISA_REQUIRED",
-  "maxTravelDistance": "integer",
+  "maxTravelDistance": "integer (miles, optional; <= PLATFORM_CATCHMENT_RADIUS_MILES)",
+  "latitude": "double (optional WGS84, paired with longitude)",
+  "longitude": "double (optional WGS84, paired with latitude)",
   "status": "ACTIVE|INACTIVE|SUSPENDED",
   "createdAt": "iso-datetime",
   "updatedAt": "iso-datetime"
@@ -491,7 +514,7 @@ GET /api/read/health
   "grade": "string",
   "qualifications": ["string"],
   "maxTravelDistance": "integer",
-  "distanceKm": "double",
+  "distanceMiles": "double",
   "available": "boolean"
 }
 ```
@@ -500,6 +523,7 @@ GET /api/read/health
 ```json
 {
   "bookingId": "uuid",
+  "organisationId": "uuid",
   "facilityId": "uuid",
   "facilityName": "string",
   "shift": "string",
@@ -511,7 +535,7 @@ GET /api/read/health
   "specialRequirements": "string",
   "requiredQualifications": ["string"],
   "status": "string",
-  "distanceKm": "double"
+  "distanceMiles": "double"
 }
 ```
 
@@ -549,8 +573,8 @@ GET /api/read/health
 ## 🔄 Event-Driven Architecture
 
 ### Key Events Published (v1 Envelope — `schemaVersion: 1`, UTC `Instant occurredAt`, `aggregateVersion`, `actorId`)
-- `NewCarer` - New carer registered (PII-minimised: excludes `email`, `phone`, and raw `visaStatus`, carrying derived `workAuthorization`)
-- `CarerUpdated` - Typed `CarerChanges` delta (emitted only when projected non-PII fields change)
+- `NewCarer` - New carer registered (PII-minimised: excludes `email`, `phone`, and raw `visaStatus`, carrying derived `workAuthorization` and 2-decimal coarse coordinates `~0.5mi` while exact coordinates remain inside `carer_db`)
+- `CarerUpdated` - Typed `CarerChanges` delta (emitted only when projected non-PII fields or 2-decimal coarse coordinates change)
 - `CarerDeleted` - Carer erasure event (`ORG_ADMIN` `DELETE /api/carers/{id}`; purges all Redis projections)
 - `BookingCreated` - New booking created
 - `BookingModified` - Typed `BookingChanges` delta (including `startTime`/`endTime` on `OPEN` bookings)
@@ -572,12 +596,18 @@ GET /api/read/health
 
 ## 🎯 Business Rules
 
-### Eligibility Criteria
-1. **Grade Matching**: Carer grade must match or exceed booking grade
-2. **Qualifications**: Carer must possess all required qualifications
-3. **Distance**: Booking location within carer's travel distance
-4. **Visa Status**: Appropriate visa status for facility requirements
-5. **Availability**: Carer available during shift times
+### Eligibility Criteria (D-17 / `RM-26` / `#54`)
+- **Hard Eligibility (Compliance & Platform Catchment):**
+  1. Same non-nil `organisationId`
+  2. Shift status is `OPEN` and carer status is `ACTIVE`
+  3. Exact clinical `grade` match
+  4. Carer holds all `requiredQualifications`
+  5. Derived `WorkAuthorization` is `UNRESTRICTED` or `RESTRICTED` (`NONE`/missing fails closed)
+  6. Bird's-flight WGS84 Haversine distance (`distanceMiles`) is within the configurable UK-first **platform catchment radius** (`PLATFORM_CATCHMENT_RADIUS_MILES`, default **`50` miles**)
+- **Hard Availability (Committed Schedule):** Half-open `[startTime, endTime)` non-overlap against the carer's existing `BOOKED` shifts (back-to-back shifts allowed)
+- **Soft Preferences (carer-narrowed, overridable via Phase 2 targeted invites):**
+  - If `carer.maxTravelDistance` is unset (`null`), the carer inherits the platform catchment radius (`50` miles). Carers may narrow `maxTravelDistance` below the platform limit (`EXCEEDS_CARER_TRAVEL_RADIUS` soft exclusion), never above it.
+  - Different location strings without WGS84 coordinates yield `distanceMiles: null` (`DISTANCE_UNAVAILABLE` soft exclusion; no fake hash distances).
 
 ### Grade Hierarchy
 - `HCA` (Healthcare Assistant)
@@ -602,7 +632,7 @@ All HTTP services (`booking-service`, `carer-service`, `read-api-service`, and `
 - **Role, ownership & tenancy scoping (`#11`, `#25`):**
   - `ORG_ADMIN` requires a non-nil `org_id` claim and is strictly scoped to resources within that organisation.
   - `FACILITY_MANAGER` requires non-nil `org_id` and non-empty `facility_ids` claims across booking, carer, orchestration, and read endpoints; booking mutations/reads and shift candidate lookups are restricted to those authorised facilities within `org_id`.
-  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location fields and `maxTravelDistance` preference (bounded by the SaaS admin ceiling `CARER_MAX_TRAVEL_DISTANCE_LIMIT`, default `250`), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view `OPEN` or self-assigned bookings in their org (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), and assign/remove only their own `carer_id` via `booking-orchestration-service`.
+  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location/coordinate fields and narrow their `maxTravelDistance` preference within the platform catchment ceiling (`CARER_MAX_TRAVEL_DISTANCE_LIMIT` / `PLATFORM_CATCHMENT_RADIUS_MILES`, default `50` miles), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view `OPEN` or self-assigned bookings in their org (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), and assign/remove only their own `carer_id` via `booking-orchestration-service`.
   - Before Phase 1 booking, `booking-orchestration-service` verifies carer existence and tenancy via `GET /api/carers/{carerId}` with the caller's user JWT so cross-org or missing carers fail fast (`403`/`404`) without mutating the booking.
   - Malformed, nil (`00000000-0000-0000-0000-000000000000`), missing, or mismatched tenancy claims fail closed with `403 Forbidden` (`urn:sanitas:error:forbidden`). If Redis ownership metadata (`CarerData`/`BookingData`) is missing or expired while a projection list exists, `read-api-service` fails closed with `503 Service Unavailable` (retry after rebuild) rather than returning unscoped data or a false `403`. `EligibilityRulesEngine` and `BookingEventHandler` also enforce same-organisation matching.
 - **Unspoofable audit trail & system-credential compensation (`#26`):**
@@ -619,8 +649,8 @@ Recommended limits for production:
 - Read operations: 1000 requests/minute per client
 
 ### Caching Strategy
-- Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`.
-- **Upgrade note (Hash storage):** When upgrading a local environment from whole-list JSON string blobs to Redis Hashes, flush local Redis once so old string keys do not cause `WRONGTYPE` errors.
+- Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`. Cross-topic listener mutations are serialized per `view-maintenance-service` instance via `ProjectionMutationLock`, and `ReadProjectionService` filters out past `OPEN` shifts (`endTime <= now`).
+- **Upgrade note (v1 / Hash / Miles coordinates):** Because Redis projections no longer expire automatically and older cached entries lack `distanceMiles` or use pre-Hash string blobs, reset local Redis, Kafka topics, and local databases together when upgrading a local development environment to this release.
 
 ### Monitoring Endpoints
 - Health checks: `/actuator/health` on each service

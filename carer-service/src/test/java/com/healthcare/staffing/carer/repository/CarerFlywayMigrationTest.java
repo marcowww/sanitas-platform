@@ -38,8 +38,8 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(5, result.migrationsExecuted);
-        assertEquals("6", result.targetSchemaVersion);
+        assertEquals(6, result.migrationsExecuted);
+        assertEquals("7", result.targetSchemaVersion);
 
         UUID carerId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -262,8 +262,8 @@ class CarerFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(4, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5+V6 executed");
-        assertEquals("6", migrateResult.targetSchemaVersion);
+        assertEquals(5, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5+V6+V7 executed");
+        assertEquals("7", migrateResult.targetSchemaVersion);
 
         // 3. Verify existing carer, qualification, and availability-block data survived intact
         try (Connection conn = ds.getConnection()) {

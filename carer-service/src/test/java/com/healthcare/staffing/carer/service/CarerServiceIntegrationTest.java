@@ -143,10 +143,14 @@ class CarerServiceIntegrationTest {
                 carerService.blockAvailability(admin, carer.getId(), end, start, UUID.randomUUID()));
 
         CarerUpdates updates = new CarerUpdates();
-        updates.setMaxTravelDistance(75);
+        updates.setMaxTravelDistance(45);
+        updates.setLatitude(51.5074);
+        updates.setLongitude(-0.1278);
         updates.setQualifications(List.of("BLS", "ACLS"));
         Carer updated = carerService.updateCarer(admin, carer.getId(), updates, "Relocated");
-        assertEquals(75, updated.getMaxTravelDistance());
+        assertEquals(45, updated.getMaxTravelDistance());
+        assertEquals(51.5074, updated.getLatitude());
+        assertEquals(-0.1278, updated.getLongitude());
         assertEquals("admin-sub-1", updated.getUpdatedBy());
         entityManager.flush();
         entityManager.clear();
@@ -162,7 +166,9 @@ class CarerServiceIntegrationTest {
 
         PageResponse<CarerResponse> page = carerService.getCarers(admin, 0, 10);
         assertEquals(1, page.content().size());
-        assertEquals(75, page.content().get(0).maxTravelDistance());
+        assertEquals(45, page.content().get(0).maxTravelDistance());
+        assertEquals(51.5074, page.content().get(0).latitude());
+        assertEquals(-0.1278, page.content().get(0).longitude());
         assertEquals(ORG_A, page.content().get(0).organisationId());
 
         // Cross-org admin sees 0 carers in ORG_B and cannot read/mutate ORG_A carer
@@ -182,11 +188,11 @@ class CarerServiceIntegrationTest {
 
         CarerUpdates selfContactAndDistanceUpdate = new CarerUpdates();
         selfContactAndDistanceUpdate.setPhone("+440000000099");
-        selfContactAndDistanceUpdate.setMaxTravelDistance(60);
+        selfContactAndDistanceUpdate.setMaxTravelDistance(35);
         Carer updatedBySelf = carerService.updateCarer(
                 selfCarer, carer.getId(), selfContactAndDistanceUpdate, "Updated phone and travel radius");
         assertEquals("+440000000099", updatedBySelf.getPhone());
-        assertEquals(60, updatedBySelf.getMaxTravelDistance());
+        assertEquals(35, updatedBySelf.getMaxTravelDistance());
         assertEquals("carer-self-sub", updatedBySelf.getUpdatedBy());
 
         CarerUpdates statusEscalation = new CarerUpdates();
@@ -366,13 +372,13 @@ class CarerServiceIntegrationTest {
         assertEquals(0L, created.getVersion());
 
         CarerUpdates updates = new CarerUpdates();
-        updates.setMaxTravelDistance(60);
+        updates.setMaxTravelDistance(45);
         Carer afterFirstUpdate = carerService.updateCarer(admin, created.getId(), updates, "Relocated");
         assertEquals(1L, afterFirstUpdate.getVersion());
 
         // No-op update must not bump version
         CarerUpdates noOp = new CarerUpdates();
-        noOp.setMaxTravelDistance(60);
+        noOp.setMaxTravelDistance(45);
         Carer afterNoOp = carerService.updateCarer(admin, created.getId(), noOp, "No change");
         assertEquals(1L, afterNoOp.getVersion());
 
@@ -582,5 +588,77 @@ class CarerServiceIntegrationTest {
         assertEquals("admin-a-delete", deletedEvent.getActorId());
         assertTrue(deletedEvent.getAggregateVersion() > updatedEvent.getAggregateVersion(),
                 "CarerDeleted aggregateVersion must strictly advance beyond the last CarerUpdated version (F5)");
+    }
+
+    @Test
+    void coordinateUpdatesRequirePairAndLocationConsistencyAndPublishCoarseCoordinatesToKafka() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = orgAdmin("admin-geo", ORG_A);
+
+        // Exact home coordinates persist in carer_db; Kafka NewCarer publishes 2-decimal coarse coords (~0.5mi, F3)
+        Carer created = carerService.createCarer(
+                admin, null,
+                "Geo", "Nurse", "geo.nurse@example.test", "+44 7700 900201",
+                "London", 51.5074, -0.1278, "RN", List.of("BLS"), "CITIZEN", 40);
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer reloaded = carerRepository.findById(created.getId()).orElseThrow();
+        assertEquals(51.5074, reloaded.getLatitude());
+        assertEquals(-0.1278, reloaded.getLongitude());
+
+        ArgumentCaptor<Object> createCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("carer-events"), eq(created.getId().toString()), createCaptor.capture());
+        NewCarer newCarerEvent = assertInstanceOf(NewCarer.class, createCaptor.getValue());
+        assertEquals(51.51, newCarerEvent.getLatitude());
+        assertEquals(-0.13, newCarerEvent.getLongitude());
+
+        // Sending only latitude on update is rejected (never mixed with stale longitude; F2)
+        reset(kafkaTemplate);
+        CarerUpdates singleLat = new CarerUpdates();
+        singleLat.setLatitude(53.4808);
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(admin, created.getId(), singleLat, "partial-coord"));
+
+        // Changing location on a carer with coordinates without a new coordinate pair is rejected (F2)
+        CarerUpdates locationWithoutCoords = new CarerUpdates();
+        locationWithoutCoords.setLocation("Manchester");
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(admin, created.getId(), locationWithoutCoords, "stale-coords"));
+        verifyNoInteractions(kafkaTemplate);
+
+        // Tiny coordinate tweak within the same 2-decimal cell persists in DB without emitting a Kafka event
+        CarerUpdates subCellMove = new CarerUpdates();
+        subCellMove.setLatitude(51.5076);
+        subCellMove.setLongitude(-0.1279);
+        carerService.updateCarer(admin, created.getId(), subCellMove, "fine-adjust");
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(51.5076, carerRepository.findById(created.getId()).orElseThrow().getLatitude());
+        verifyNoInteractions(kafkaTemplate);
+
+        // Moving to Manchester WITH coordinates persists exact DB values and emits coarse rounded Kafka values
+        CarerUpdates validMove = new CarerUpdates();
+        validMove.setLocation("Manchester");
+        validMove.setLatitude(53.4808);
+        validMove.setLongitude(-2.2426);
+        carerService.updateCarer(admin, created.getId(), validMove, "Relocated");
+        entityManager.flush();
+        entityManager.clear();
+
+        Carer moved = carerRepository.findById(created.getId()).orElseThrow();
+        assertEquals("Manchester", moved.getLocation());
+        assertEquals(53.4808, moved.getLatitude());
+        assertEquals(-2.2426, moved.getLongitude());
+
+        ArgumentCaptor<Object> updateCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("carer-events"), eq(created.getId().toString()), updateCaptor.capture());
+        CarerUpdated updatedEvent = assertInstanceOf(CarerUpdated.class, updateCaptor.getValue());
+        assertEquals("Manchester", updatedEvent.getChanges().getLocation());
+        assertEquals(53.48, updatedEvent.getChanges().getLatitude());
+        assertEquals(-2.24, updatedEvent.getChanges().getLongitude());
     }
 }

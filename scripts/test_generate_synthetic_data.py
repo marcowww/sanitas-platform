@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/generate-synthetic-data.py (#114)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+SCRIPT_PATH = Path(__file__).resolve().parent / "generate-synthetic-data.py"
+SPEC = importlib.util.spec_from_file_location("generate_synthetic_data", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+gen = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = gen
+SPEC.loader.exec_module(gen)
+
+OFCOM_REGEX = re.compile(r"^\+44 7700 900\d{3}$")
+
+
+class GenerateSyntheticDataTest(unittest.TestCase):
+    def test_seed_determinism_and_run_id_isolation(self) -> None:
+        anchor = datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        plan_a = gen.build_plan(seed=123, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_b = gen.build_plan(seed=123, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_other_seed = gen.build_plan(seed=124, run_id="runA", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+        plan_other_run = gen.build_plan(seed=123, run_id="runB", organisations=2, facilities_per_org=2, carers=12, bookings=18, base_time=anchor)
+
+        self.assertEqual(json.dumps(plan_a, sort_keys=True), json.dumps(plan_b, sort_keys=True))
+        self.assertNotEqual(json.dumps(plan_a, sort_keys=True), json.dumps(plan_other_seed, sort_keys=True))
+
+        # Two runs with the same seed but different run_ids must differ ONLY in runId, emails, and idempotency keys
+        self.assertNotEqual(plan_a["runId"], plan_other_run["runId"])
+        emails_a = [c["payload"]["email"] for c in plan_a["carers"]]
+        emails_b = [c["payload"]["email"] for c in plan_other_run["carers"]]
+        self.assertTrue(set(emails_a).isdisjoint(emails_b))
+
+        keys_a = [a["idempotencyKey"] for a in plan_a["actions"]]
+        keys_b = [a["idempotencyKey"] for a in plan_other_run["actions"]]
+        self.assertTrue(set(keys_a).isdisjoint(keys_b))
+
+        def strip_run_fields(plan: dict) -> dict:
+            cloned = json.loads(json.dumps(plan))
+            cloned.pop("runId")
+            for c in cloned["carers"]:
+                c["payload"].pop("email")
+            for a in cloned["actions"]:
+                a.pop("idempotencyKey")
+            return cloned
+
+        self.assertEqual(
+            json.dumps(strip_run_fields(plan_a), sort_keys=True),
+            json.dumps(strip_run_fields(plan_other_run), sort_keys=True),
+        )
+
+    def test_generator_visa_values_match_work_authorization_java(self) -> None:
+        work_auth_path = (
+            Path(__file__).resolve().parent.parent
+            / "shared/src/main/java/com/healthcare/staffing/shared/events/carer/WorkAuthorization.java"
+        )
+        source = work_auth_path.read_text(encoding="utf-8")
+
+        accepted_visas: set[str] = set()
+        for match in re.finditer(r"case\s+([^->]+)->\s*(UNRESTRICTED|RESTRICTED)\s*;", source):
+            accepted_visas.update(re.findall(r'"([A-Z0-9_]+)"', match.group(1)))
+
+        self.assertTrue(accepted_visas, "Failed to parse accepted visa values from WorkAuthorization.java")
+        for visa in gen.ELIGIBLE_VISAS:
+            self.assertIn(visa, accepted_visas, f"Generator eligible visa '{visa}' is mapped to NONE in WorkAuthorization.java")
+        self.assertNotIn(gen.INELIGIBLE_VISA, accepted_visas)
+
+        plan = gen.build_plan(seed=42, run_id="visaCheck", carers=15, bookings=16)
+        for entry in plan["carers"]:
+            visa = entry["payload"]["visaStatus"]
+            if entry["key"] == "ctrl_visa_ineligible":
+                self.assertNotIn(visa, accepted_visas)
+            else:
+                self.assertIn(visa, accepted_visas, f"Carer '{entry['key']}' uses unaccepted visa '{visa}'")
+
+    def test_strict_loopback_guard_accepts_loopback_and_rejects_non_local(self) -> None:
+        self.assertEqual(gen.ensure_loopback_url("http://127.0.0.1:8001"), "http://127.0.0.1:8001")
+        self.assertEqual(gen.ensure_loopback_url("http://localhost:8002/"), "http://localhost:8002")
+        self.assertEqual(gen.ensure_loopback_url("http://[::1]:8009"), "http://[::1]:8009")
+
+        rejected = [
+            "https://127.0.0.1:8001",
+            "http://example.com:8001",
+            "http://10.0.0.5:8001",
+            "http://192.168.1.10:8001",
+            "http://127.0.0.1",
+            "http://user:pass@127.0.0.1:8001",
+            "http://127.0.0.1:8001/api/bookings",
+            "http://127.0.0.1:8001?foo=bar",
+            "file:///etc/passwd",
+        ]
+        for bad_url in rejected:
+            with self.subTest(url=bad_url):
+                with self.assertRaises(ValueError):
+                    gen.ensure_loopback_url(bad_url)
+
+    def test_ofcom_phone_range_and_unique_reserved_emails(self) -> None:
+        anchor = datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        plan = gen.build_plan(seed=7, carers=40, bookings=20, base_time=anchor)
+
+        emails = set()
+        phones = set()
+        for entry in plan["carers"]:
+            payload = entry["payload"]
+            email = payload["email"]
+            phone = payload["phone"]
+            self.assertTrue(email.endswith("@example.test"), f"Unexpected email domain: {email}")
+            self.assertRegex(phone, OFCOM_REGEX)
+            emails.add(email)
+            phones.add(phone)
+
+        self.assertEqual(len(emails), 40)
+        self.assertEqual(len(phones), 40)
+
+        with self.assertRaises(ValueError):
+            gen.format_ofcom_phone(1000)
+
+    def test_shift_labels_match_start_times_including_overnight(self) -> None:
+        anchor = datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        plan = gen.build_plan(seed=42, carers=12, bookings=24, base_time=anchor)
+        expected_hours = {"EARLY": 7, "DAY": 8, "LATE": 14, "NIGHT": 20}
+
+        saw_overnight = False
+        for entry in plan["bookings"]:
+            payload = entry["payload"]
+            start = datetime.fromisoformat(payload["startTime"])
+            end = datetime.fromisoformat(payload["endTime"])
+            self.assertGreater(end, start, f"endTime must be after startTime for {entry['key']}")
+            label = payload["shift"]
+            if entry["key"] != "scen_edge_shift_b_backtoback":
+                self.assertEqual(start.hour, expected_hours[label], f"Hour mismatch for {entry['key']}")
+            if label == "NIGHT":
+                self.assertGreater(end.date(), start.date())
+                saw_overnight = True
+
+        self.assertTrue(saw_overnight)
+
+    def test_haversine_miles_matches_catchment_fixtures(self) -> None:
+        london = gen.UK_SITES[0]
+        watford = gen.UK_SITES[1]
+        oxford = gen.UK_SITES[2]
+
+        london_watford = gen.haversine_miles(london["latitude"], london["longitude"], watford["latitude"], watford["longitude"])
+        london_oxford = gen.haversine_miles(london["latitude"], london["longitude"], oxford["latitude"], oxford["longitude"])
+
+        self.assertGreater(london_watford, 10.0)
+        self.assertLess(london_watford, 50.0)
+        self.assertGreater(london_oxford, 50.0)
+
+    def test_token_requests_never_include_internal_scopes(self) -> None:
+        req = gen.build_token_request(
+            sub="synth-admin",
+            roles=["ORG_ADMIN"],
+            org_id="11111111-1111-1111-1111-111111111111",
+            facility_ids=["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"],
+        )
+        serialized = json.dumps(req)
+        self.assertNotIn("internal:", serialized)
+        self.assertNotIn("scope", req)
+
+        with self.assertRaises(ValueError):
+            gen.build_token_request(
+                sub="bad",
+                roles=["INTERNAL:ORCHESTRATE"],
+                org_id="11111111-1111-1111-1111-111111111111",
+            )
+
+    def test_fail_closed_on_connection_error_or_unexpected_status(self) -> None:
+        urls = gen.ServiceUrls(
+            booking="http://127.0.0.1:8001",
+            carer="http://127.0.0.1:8002",
+            view="http://127.0.0.1:8003",
+            read_api="http://127.0.0.1:8004",
+            orchestrator="http://127.0.0.1:8005",
+            auth="http://127.0.0.1:8009",
+        )
+        plan = gen.build_plan(seed=1, carers=6, bookings=6)
+        with mock.patch.object(gen, "http_json", return_value=(0, "Connection error: URLError")):
+            with self.assertRaises(RuntimeError):
+                gen.execute_plan(plan, urls, verify=False, poll_timeout_seconds=1)
+
+    def test_dry_run_exits_zero_and_writes_token_free_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "summary.json"
+            exit_code = gen.main([
+                "--seed", "99",
+                "--dry-run",
+                "--base-time", "2027-05-01T00:00:00Z",
+                "--output", str(out_file),
+            ])
+            self.assertEqual(exit_code, 0)
+            written = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(written["seed"], 99)
+            self.assertEqual(written["platformCatchmentRadiusMiles"], 50)
+            self.assertNotIn("access_token", json.dumps(written))
+
+
+if __name__ == "__main__":
+    unittest.main()

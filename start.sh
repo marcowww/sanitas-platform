@@ -113,6 +113,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
     # Known services and their ports (avoid associative arrays for macOS /bin/bash)
     port_for_service() {
         case "$1" in
+            dev-auth-server) echo 8009 ;;
             booking-service) echo 8001 ;;
             carer-service) echo 8002 ;;
             view-maintenance-service) echo 8003 ;;
@@ -126,6 +127,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
     start_service() {
         local service=$1
         local port=$2
+        local extra_args=$3
 
         if check_port $port; then
             echo -e "${YELLOW}⚠ Port $port is already in use, skipping $service${NC}"
@@ -133,7 +135,11 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         fi
 
         echo -e "${YELLOW}Starting $service on port $port...${NC}"
-        nohup ./gradlew :$service:bootRun > logs/$service.log 2>&1 &
+        if [ -n "$extra_args" ]; then
+            nohup ./gradlew :$service:bootRun --args="$extra_args" > logs/$service.log 2>&1 &
+        else
+            nohup ./gradlew :$service:bootRun > logs/$service.log 2>&1 &
+        fi
         local pid=$!
         echo $pid > pids/$service.pid
 
@@ -200,8 +206,11 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         fi
         echo -e "${GREEN}✓ Project built successfully${NC}"
 
-        # Step 5: Start application services
+        # Step 5: Start application services (dev-auth-server first under local profile)
         echo -e "\n${BLUE}Step 5: Starting application services...${NC}"
+        start_service "dev-auth-server" "$(port_for_service dev-auth-server)" "--spring.profiles.active=local"
+        wait_for_service "http://127.0.0.1:8009/actuator/health" "Dev Auth Server (local OIDC)"
+
         start_service "booking-service" "$(port_for_service booking-service)"
         start_service "carer-service" "$(port_for_service carer-service)"
         start_service "view-maintenance-service" "$(port_for_service view-maintenance-service)"
@@ -211,20 +220,21 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         # Step 6: Wait for services health endpoints
         echo -e "\n${BLUE}Step 6: Waiting for services to be ready...${NC}"
         sleep 10
-        wait_for_service "http://localhost:8001/actuator/health" "Booking Service"
-        wait_for_service "http://localhost:8002/actuator/health" "Carer Service"
-        wait_for_service "http://localhost:8003/actuator/health" "View Maintenance Service"
-        wait_for_service "http://localhost:8004/actuator/health" "Read API Service"
-        wait_for_service "http://localhost:8005/actuator/health" "Booking Orchestration Service"
+        wait_for_service "http://127.0.0.1:8001/actuator/health" "Booking Service"
+        wait_for_service "http://127.0.0.1:8002/actuator/health" "Carer Service"
+        wait_for_service "http://127.0.0.1:8003/actuator/health" "View Maintenance Service"
+        wait_for_service "http://127.0.0.1:8004/actuator/health" "Read API Service"
+        wait_for_service "http://127.0.0.1:8005/actuator/health" "Booking Orchestration Service"
 
         # Final status message
         echo -e "\n${GREEN}🎉 Healthcare Staffing CQRS Platform is running!${NC}"
         echo -e "\n${BLUE}Service URLs:${NC}"
-        echo -e "  📝 Booking Service:         http://localhost:8001"
-        echo -e "  👥 Carer Service:          http://localhost:8002"
-        echo -e "  ⚙️  View Maintenance:       http://localhost:8003"
-        echo -e "  📖 Read API:               http://localhost:8004"
-        echo -e "  🔀 Booking Orchestration:  http://localhost:8005"
+        echo -e "  🔐 Dev Auth Server (local): http://127.0.0.1:8009"
+        echo -e "  📝 Booking Service:         http://127.0.0.1:8001"
+        echo -e "  👥 Carer Service:          http://127.0.0.1:8002"
+        echo -e "  ⚙️  View Maintenance:       http://127.0.0.1:8003"
+        echo -e "  📖 Read API:               http://127.0.0.1:8004"
+        echo -e "  🔀 Booking Orchestration:  http://127.0.0.1:8005"
         echo -e "\n${BLUE}Development Tools:${NC}"
         echo -e "  📊 Kafka UI:               http://localhost:9080"
         echo -e "  🔴 Redis Insight:          http://localhost:9081"
@@ -247,7 +257,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         port=$(port_for_service "$SERVICE")
         if [ -z "$port" ]; then
             echo -e "${RED}✗ Unknown service: $SERVICE${NC}"
-            echo -e "${YELLOW}Valid services: booking-service carer-service view-maintenance-service read-api-service booking-orchestration-service${NC}"
+            echo -e "${YELLOW}Valid services: dev-auth-server booking-service carer-service view-maintenance-service read-api-service booking-orchestration-service${NC}"
             exit 1
         fi
 
@@ -267,7 +277,11 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         echo -e "${GREEN}✓ Build succeeded for $SERVICE${NC}"
 
         # Start the requested service
-        start_service "$SERVICE" "$port"
+        if [ "$SERVICE" = "dev-auth-server" ]; then
+            start_service "$SERVICE" "$port" "--spring.profiles.active=local"
+        else
+            start_service "$SERVICE" "$port"
+        fi
 
         echo -e "\n${BLUE}Waiting for $SERVICE to be ready...${NC}"
         sleep 5

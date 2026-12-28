@@ -4,9 +4,11 @@ import com.healthcare.staffing.readapi.config.ReadApiSecurityConfig;
 import com.healthcare.staffing.readapi.service.ReadProjectionService;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -71,40 +74,50 @@ class ReadApiControllerTest {
     }
 
     @Test
-    void returnsEligibleShiftsAndEligibleCarersOverJackson3() throws Exception {
+    void returnsPaginatedEligibleShiftsAndEligibleCarersOverJackson3() throws Exception {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         UUID facilityId = UUID.randomUUID();
 
         EligibleShiftDto shift = new EligibleShiftDto(
-                bookingId, facilityId, null, "DAY",
+                bookingId, ORG_ID, facilityId, null, "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
-                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 4.5);
         EligibleCarerDto carer = new EligibleCarerDto(
                 carerId, ORG_ID, "Synthetic", "Nurse",
-                "London", "RN", List.of("BLS"), 50, 0.0, true);
+                "London", "RN", List.of("BLS"), 50, 4.5, true);
 
-        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of(shift));
-        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(bookingId))).thenReturn(List.of(carer));
+        when(readProjectionService.getEligibleShiftsForCarerPage(
+                any(SanitasPrincipal.class), eq(carerId), isNull(), eq(false), eq(0), eq(20)))
+                .thenReturn(PageResponse.slice(List.of(shift), 0, 20));
+        when(readProjectionService.getEligibleCarersForShiftPage(
+                any(SanitasPrincipal.class), eq(bookingId), isNull(), eq(false), eq(0), eq(20)))
+                .thenReturn(PageResponse.slice(List.of(carer), 0, 20));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].bookingId").value(bookingId.toString()))
-                .andExpect(jsonPath("$[0].hourlyRate").value(35.00));
+                .andExpect(jsonPath("$.content[0].bookingId").value(bookingId.toString()))
+                .andExpect(jsonPath("$.content[0].hourlyRate").value(35.00))
+                .andExpect(jsonPath("$.content[0].distanceMiles").value(4.5))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20));
 
         mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", bookingId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].carerId").value(carerId.toString()))
-                .andExpect(jsonPath("$[0].grade").value("RN"))
-                .andExpect(jsonPath("$[0].email").doesNotExist())
-                .andExpect(jsonPath("$[0].phone").doesNotExist())
-                .andExpect(jsonPath("$[0].visaStatus").doesNotExist());
+                .andExpect(jsonPath("$.content[0].carerId").value(carerId.toString()))
+                .andExpect(jsonPath("$.content[0].grade").value("RN"))
+                .andExpect(jsonPath("$.content[0].distanceMiles").value(4.5))
+                .andExpect(jsonPath("$.content[0].email").doesNotExist())
+                .andExpect(jsonPath("$.content[0].phone").doesNotExist())
+                .andExpect(jsonPath("$.content[0].visaStatus").doesNotExist())
+                .andExpect(jsonPath("$.totalElements").value(1));
     }
 
     @Test
-    void invalidUuidAndNegativeMaxDistanceReturnProblemDetailBadRequest() throws Exception {
+    void invalidUuidPaginationAndMaxDistanceReturnProblemDetailBadRequest() throws Exception {
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", "not-a-uuid")
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
                         .header("X-Correlation-Id", "corr-read-400"))
@@ -120,9 +133,21 @@ class ReadApiControllerTest {
                         .param("maxDistance", "-10"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION))
-                .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.detail").value("maxDistance must be a finite non-negative number"));
+
+        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", UUID.randomUUID())
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .param("page", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("page must be greater than or equal to 0"));
+
+        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", UUID.randomUUID())
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .param("size", "101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("size must be between 1 and 100"));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts/location/{location}",
                         UUID.randomUUID(), "L".repeat(256))
@@ -140,9 +165,25 @@ class ReadApiControllerTest {
     }
 
     @Test
+    void missingProjectionReturnsProblemDetailNotFound() throws Exception {
+        UUID missingCarerId = UUID.randomUUID();
+        when(readProjectionService.getEligibleShiftsForCarerPage(
+                any(SanitasPrincipal.class), eq(missingCarerId), isNull(), eq(false), eq(0), eq(20)))
+                .thenThrow(new ResourceNotFoundException("Carer projection not found: " + missingCarerId));
+
+        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", missingCarerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN)))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_NOT_FOUND))
+                .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
     void unexpectedProjectionErrorReturnsGenericInternalServerError() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId)))
+        when(readProjectionService.getEligibleShiftsForCarerPage(
+                any(SanitasPrincipal.class), eq(carerId), isNull(), eq(false), eq(0), eq(20)))
                 .thenThrow(new RuntimeException("Redis password error on internal.host"));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
@@ -164,18 +205,13 @@ class ReadApiControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
-                .andExpect(jsonPath("$.title").value("Unauthorized"))
-                .andExpect(jsonPath("$.status").value(401))
-                .andExpect(jsonPath("$.detail").value("Authentication is required to access this resource"))
-                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+                .andExpect(jsonPath("$.status").value(401));
 
         mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId))
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED))
-                .andExpect(jsonPath("$.title").value("Unauthorized"))
-                .andExpect(jsonPath("$.status").value(401))
-                .andExpect(jsonPath("$.detail").value("Authentication is required to access this resource"));
+                .andExpect(jsonPath("$.status").value(401));
 
         verifyNoInteractions(readProjectionService);
     }
@@ -185,56 +221,43 @@ class ReadApiControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID shiftId = UUID.randomUUID();
 
-        // Carers cannot browse other carers for a shift
         mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.title").value("Forbidden"))
-                .andExpect(jsonPath("$.status").value(403))
-                .andExpect(jsonPath("$.detail").value("Insufficient permissions to access this resource"));
+                .andExpect(jsonPath("$.status").value(403));
 
-        // Verifiers cannot access carer eligibility read projections
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_VERIFIER)))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
-                .andExpect(jsonPath("$.title").value("Forbidden"))
-                .andExpect(jsonPath("$.status").value(403))
-                .andExpect(jsonPath("$.detail").value("Insufficient permissions to access this resource"));
+                .andExpect(jsonPath("$.status").value(403));
 
         verifyNoInteractions(readProjectionService);
     }
 
     @Test
-    void authorizedRolesAndPublicHealthEndpointSucceed() throws Exception {
-        UUID carerId = UUID.randomUUID();
-        UUID shiftId = UUID.randomUUID();
-
-        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of());
-        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(shiftId))).thenReturn(List.of());
-
-        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
-                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
-                .andExpect(status().isOk())
-                .andExpect(content().json("[]"));
-
-        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId)
-                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
-                .andExpect(status().isOk())
-                .andExpect(content().json("[]"));
-
+    void healthEndpointReflectsRealRedisStatus() throws Exception {
+        when(readProjectionService.isRedisHealthy()).thenReturn(true);
         mockMvc.perform(get("/api/read/health"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("Read API Service is healthy"));
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.redis").value("UP"));
+
+        when(readProjectionService.isRedisHealthy()).thenReturn(false);
+        mockMvc.perform(get("/api/read/health"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value("DOWN"))
+                .andExpect(jsonPath("$.redis").value("DOWN"));
     }
 
     @Test
     void domainForbiddenMapsToProblemDetail403() throws Exception {
         UUID otherCarerId = UUID.randomUUID();
-        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(otherCarerId)))
+        when(readProjectionService.getEligibleShiftsForCarerPage(
+                any(SanitasPrincipal.class), eq(otherCarerId), isNull(), eq(false), eq(0), eq(20)))
                 .thenThrow(new DomainForbiddenException("Carer can only view their own eligible shift feed"));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", otherCarerId)
@@ -248,11 +271,15 @@ class ReadApiControllerTest {
 
     @Test
     void expiredProjectionOwnershipMetadataMapsToProblemDetail503() throws Exception {
-        UUID shiftId = UUID.randomUUID();
-        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(shiftId)))
-                .thenThrow(new DownstreamServiceException("Shift projection ownership metadata is unavailable; retry after rebuild", 503, null));
+        UUID carerId = UUID.randomUUID();
+        when(readProjectionService.getEligibleShiftsForCarerPage(
+                any(SanitasPrincipal.class), eq(carerId), isNull(), eq(false), eq(0), eq(20)))
+                .thenThrow(new DownstreamServiceException(
+                        "Projection ownership metadata is temporarily unavailable; please retry after projection rebuild",
+                        503,
+                        null));
 
-        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId)
+        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN)))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))

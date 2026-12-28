@@ -2,13 +2,16 @@ package com.healthcare.staffing.readapi.service;
 
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.projection.ProjectionRedisKeys;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -22,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -69,7 +73,7 @@ class ReadProjectionServiceTest {
     }
 
     @Test
-    void deserializesHashEntriesFiltersAndEnforcesTenancyAndSelfScopingWithJackson3() {
+    void deserializesHashEntriesPaginatesFiltersAndDistinguishesMissingVsEmptyProjections() {
         @SuppressWarnings("unchecked")
         RedisTemplate<String, String> template = mock(RedisTemplate.class);
         @SuppressWarnings("unchecked")
@@ -83,13 +87,15 @@ class ReadProjectionServiceTest {
         ReadProjectionService service = new ReadProjectionService(template, mapper);
 
         UUID carerId = UUID.randomUUID();
+        UUID emptyCarerId = UUID.randomUUID();
         UUID otherCarerId = UUID.randomUUID();
         UUID bookingNear = UUID.randomUUID();
         UUID bookingFar = UUID.randomUUID();
+        UUID emptyBooking = UUID.randomUUID();
 
         EligibleShiftDto farShift = new EligibleShiftDto(bookingFar, ORG_A, FAC_2, null, "NIGHT",
                 LocalDateTime.of(2027, 6, 1, 20, 0), LocalDateTime.of(2027, 6, 2, 8, 0),
-                "RN", new BigDecimal("41.25"), "Manchester", null, List.of("BLS"), "OPEN", 30.0);
+                "RN", new BigDecimal("41.25"), "Watford", null, List.of("BLS"), "OPEN", 15.3);
         EligibleShiftDto nearShift = new EligibleShiftDto(bookingNear, ORG_A, FAC_1, null, "DAY",
                 LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
                 "RN", new BigDecimal("35.50"), "London", null, List.of("BLS"), "OPEN", 5.0);
@@ -100,21 +106,36 @@ class ReadProjectionServiceTest {
         );
         when(valueOps.get(ProjectionRedisKeys.carerData(carerId)))
                 .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(valueOps.get(ProjectionRedisKeys.carerData(emptyCarerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
         when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(carerId))).thenReturn(shiftHash);
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(emptyCarerId))).thenReturn(Map.of());
         when(valueOps.get(ProjectionRedisKeys.bookingData(bookingNear)))
                 .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A, "facilityId", FAC_1)));
+        when(valueOps.get(ProjectionRedisKeys.bookingData(emptyBooking)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A, "facilityId", FAC_1)));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(emptyBooking))).thenReturn(Map.of());
 
         SanitasPrincipal selfCarer = carer(ORG_A, carerId);
         SanitasPrincipal fmFac1 = facilityManager(ORG_A, FAC_1);
         SanitasPrincipal fmFac2 = facilityManager(ORG_A, FAC_2);
+        SanitasPrincipal orgAAdmin = orgAdmin(ORG_A);
         SanitasPrincipal orgBAdmin = orgAdmin(ORG_B);
 
-        // Self-carer sees all eligible shifts in their org, sorted/filtered
-        List<EligibleShiftDto> sorted = service.getEligibleShiftsForCarerSortedByDistance(selfCarer, carerId);
-        assertEquals(2, sorted.size());
-        assertEquals(bookingNear, sorted.get(0).getBookingId());
-        assertEquals(new BigDecimal("35.50"), sorted.get(0).getHourlyRate());
-        assertEquals(1, service.getEligibleShiftsForCarerWithinDistance(selfCarer, carerId, 10.0).size());
+        // Self-carer sees paginated eligible shifts in their org, sorted & filtered by miles
+        PageResponse<EligibleShiftDto> page0 = service.getEligibleShiftsForCarerPage(
+                selfCarer, carerId, null, true, 0, 1);
+        assertEquals(2, page0.totalElements());
+        assertEquals(2, page0.totalPages());
+        assertTrue(page0.first());
+        assertFalse(page0.last());
+        assertEquals(bookingNear, page0.content().getFirst().getBookingId());
+        assertEquals(5.0, page0.content().getFirst().getDistanceMiles());
+
+        PageResponse<EligibleShiftDto> filteredPage = service.getEligibleShiftsForCarerPage(
+                selfCarer, carerId, 10.0, true, 0, 20);
+        assertEquals(1, filteredPage.totalElements());
+        assertEquals(bookingNear, filteredPage.content().getFirst().getBookingId());
 
         // Carer CANNOT read another carer's feed
         assertThrows(DomainForbiddenException.class,
@@ -140,29 +161,123 @@ class ReadProjectionServiceTest {
         assertThrows(DomainForbiddenException.class,
                 () -> service.getEligibleCarersForShift(orgBAdmin, bookingNear));
 
-        // Orphaned shift projection without BookingData ownership metadata fails closed with 503
+        // Known entity with zero matches returns 200 empty list/page cleanly
+        PageResponse<EligibleShiftDto> emptyCarerPage = service.getEligibleShiftsForCarerPage(
+                orgAAdmin, emptyCarerId, null, false, 0, 20);
+        assertEquals(0, emptyCarerPage.totalElements());
+        assertTrue(emptyCarerPage.content().isEmpty());
+        assertTrue(service.getEligibleCarersForShift(fmFac1, emptyBooking).isEmpty());
+
+        // Missing projection throws ResourceNotFoundException (HTTP 404) instead of returning empty []
+        UUID unknownCarerId = UUID.randomUUID();
+        UUID unknownShiftId = UUID.randomUUID();
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.getEligibleShiftsForCarer(orgAAdmin, unknownCarerId));
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.getEligibleCarersForShift(orgAAdmin, unknownShiftId));
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.isCarerEligibleForShift(orgAAdmin, carerId, unknownShiftId));
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.isCarerEligibleForShift(orgAAdmin, unknownCarerId, bookingNear));
+
+        // Orphaned shift/carer projections without ownership metadata still fail closed with 503
         UUID orphanShift = UUID.randomUUID();
         when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(orphanShift))).thenReturn(carerHash);
         DownstreamServiceException orphanShiftError = assertThrows(DownstreamServiceException.class,
-                () -> service.getEligibleCarersForShift(orgAdmin(ORG_A), orphanShift));
+                () -> service.getEligibleCarersForShift(orgAAdmin, orphanShift));
         assertEquals(503, orphanShiftError.getStatusCode());
 
-        // Orphaned carer projection without CarerData ownership metadata fails closed with 503
         UUID orphanCarer = UUID.randomUUID();
         when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(orphanCarer))).thenReturn(shiftHash);
         DownstreamServiceException orphanCarerError = assertThrows(DownstreamServiceException.class,
-                () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), orphanCarer));
+                () -> service.getEligibleShiftsForCarer(orgAAdmin, orphanCarer));
         assertEquals(503, orphanCarerError.getStatusCode());
-
-        // Missing projection returns empty list cleanly
-        assertTrue(service.getEligibleShiftsForCarer(orgAdmin(ORG_A), UUID.randomUUID()).isEmpty());
 
         // Corrupt JSON fails loudly
         UUID corruptCarerId = UUID.randomUUID();
+        when(valueOps.get(ProjectionRedisKeys.carerData(corruptCarerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
         when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(corruptCarerId)))
                 .thenReturn(Map.of(UUID.randomUUID().toString(), "{not-valid-json"));
         RuntimeException err = assertThrows(RuntimeException.class,
-                () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), corruptCarerId));
+                () -> service.getEligibleShiftsForCarer(orgAAdmin, corruptCarerId));
         assertTrue(err.getMessage().contains("Failed to deserialize"));
+    }
+
+    @Test
+    void redisHealthProbeReflectsRealPingStatusAndHandlesErrorsSafely() {
+        @SuppressWarnings("unchecked")
+        RedisTemplate<String, String> template = mock(RedisTemplate.class);
+        ReadProjectionService service = new ReadProjectionService(template, JsonMapper.builder().build());
+
+        when(template.execute(any(RedisCallback.class))).thenReturn("PONG");
+        assertTrue(service.isRedisHealthy());
+
+        when(template.execute(any(RedisCallback.class))).thenReturn(null);
+        assertFalse(service.isRedisHealthy());
+
+        when(template.execute(any(RedisCallback.class))).thenThrow(new RuntimeException("Connection refused: redis:6379"));
+        assertFalse(service.isRedisHealthy());
+    }
+
+    @Test
+    void filtersOutPastOpenShiftsFromBothFeedsWhileRetainingFutureOpenAndBookedShifts() {
+        @SuppressWarnings("unchecked")
+        RedisTemplate<String, String> template = mock(RedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        @SuppressWarnings("unchecked")
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(template.opsForValue()).thenReturn(valueOps);
+        when(template.opsForHash()).thenReturn(hashOps);
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        java.time.Clock fixedClock = java.time.Clock.fixed(
+                Instant.parse("2027-06-05T12:00:00Z"), java.time.ZoneOffset.UTC);
+        ReadProjectionService service = new ReadProjectionService(template, mapper, fixedClock);
+
+        UUID carerId = UUID.randomUUID();
+        UUID pastOpenId = UUID.randomUUID();
+        UUID futureOpenId = UUID.randomUUID();
+        UUID pastBookedId = UUID.randomUUID();
+
+        EligibleShiftDto pastOpen = new EligibleShiftDto(pastOpenId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
+        EligibleShiftDto futureOpen = new EligibleShiftDto(futureOpenId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 6, 8, 0), LocalDateTime.of(2027, 6, 6, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
+        EligibleShiftDto pastBooked = new EligibleShiftDto(pastBookedId, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 2.0);
+
+        when(valueOps.get(ProjectionRedisKeys.carerData(carerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(carerId))).thenReturn(Map.of(
+                pastOpenId.toString(), mapper.writeValueAsString(pastOpen),
+                futureOpenId.toString(), mapper.writeValueAsString(futureOpen),
+                pastBookedId.toString(), mapper.writeValueAsString(pastBooked)
+        ));
+
+        List<EligibleShiftDto> carerShifts = service.getEligibleShiftsForCarer(orgAdmin(ORG_A), carerId);
+        assertEquals(2, carerShifts.size());
+        assertTrue(carerShifts.stream().noneMatch(s -> pastOpenId.equals(s.getBookingId())),
+                "Past OPEN shifts must not appear in carer feeds");
+        assertTrue(carerShifts.stream().anyMatch(s -> futureOpenId.equals(s.getBookingId())));
+        assertTrue(carerShifts.stream().anyMatch(s -> pastBookedId.equals(s.getBookingId())));
+
+        // Past OPEN shift also returns 0 eligible carers on shift feed
+        EligibleCarerDto eligibleCarer = new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse",
+                "London", "RN", List.of("BLS"), 50, 2.0, true);
+        when(valueOps.get(ProjectionRedisKeys.bookingData(pastOpenId)))
+                .thenReturn(mapper.writeValueAsString(Map.of(
+                        "organisationId", ORG_A,
+                        "facilityId", FAC_1,
+                        "status", "OPEN",
+                        "endTime", "2027-06-04T16:00:00")));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(pastOpenId)))
+                .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
+        assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), pastOpenId).isEmpty(),
+                "Past OPEN shift must return 0 eligible carers");
     }
 }
