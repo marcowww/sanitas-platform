@@ -66,6 +66,7 @@ public class CarerEventHandler {
         EligibilityRulesEngine.CarerProjection carerProjection = 
             new EligibilityRulesEngine.CarerProjection(
                 event.getCarerId(),
+                event.getOrganisationId(),
                 event.getFirstName(),
                 event.getLastName(),
                 event.getEmail(),
@@ -280,6 +281,7 @@ public class CarerEventHandler {
         
         return new EligibleShiftDto(
             booking.getBookingId(),
+            booking.getOrganisationId(),
             booking.getFacilityId(),
             null, // facilityName not available in projection (would need facility service lookup)
             booking.getShift(),
@@ -303,6 +305,7 @@ public class CarerEventHandler {
         
         return new com.healthcare.staffing.shared.dto.EligibleCarerDto(
             carer.getCarerId(),
+            carer.getOrganisationId(),
             carer.getFirstName(),
             carer.getLastName(),
             carer.getEmail(),

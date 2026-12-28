@@ -66,38 +66,52 @@ class SyntheticEventFlowIntegrationTest {
                     "spring.json.trusted.packages", "com.healthcare.staffing.shared.events"
             ), false);
 
+            UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+            UUID orgB = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
             UUID eligibleCarerId = UUID.randomUUID();
             UUID ineligibleCarerId = UUID.randomUUID();
+            UUID otherOrgCarerId = UUID.randomUUID();
             UUID bookingId = UUID.randomUUID();
             UUID overlappingBookingId = UUID.randomUUID();
             UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
             NewCarer eligibleCarer = new NewCarer(
-                    eligibleCarerId, "Synthetic", "Nurse", "eligible@example.test", "+440000000001",
-                    "London", "RN", List.of("BLS", "ACLS"), "CITIZEN", 50);
+                    eligibleCarerId, orgA, "Synthetic", "Nurse", "eligible@example.test", "+440000000001",
+                    "London", "RN", List.of("BLS", "ACLS"), "CITIZEN", 50, "admin-sub-1");
             NewCarer ineligibleCarer = new NewCarer(
-                    ineligibleCarerId, "Synthetic", "Assistant", "ineligible@example.test", "+440000000002",
-                    "London", "HCA", List.of("BLS"), "CITIZEN", 50);
+                    ineligibleCarerId, orgA, "Synthetic", "Assistant", "ineligible@example.test", "+440000000002",
+                    "London", "HCA", List.of("BLS"), "CITIZEN", 50, "admin-sub-1");
+            NewCarer otherOrgCarer = new NewCarer(
+                    otherOrgCarerId, orgB, "OtherOrg", "Nurse", "otherorg@example.test", "+440000000003",
+                    "London", "RN", List.of("BLS", "ACLS"), "CITIZEN", 50, "admin-sub-2");
 
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(), eligibleCarer, serializer, deserializer));
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", ineligibleCarerId.toString(), ineligibleCarer, serializer, deserializer));
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", otherOrgCarerId.toString(), otherOrgCarer, serializer, deserializer));
 
             LocalDateTime start = LocalDateTime.of(2027, 2, 10, 8, 0);
             LocalDateTime end = LocalDateTime.of(2027, 2, 10, 16, 0);
 
             BookingCreated primaryShift = new BookingCreated(
-                    bookingId, facilityId, "DAY", start, end,
-                    "RN", new BigDecimal("35.00"), "London", "Synthetic shift", List.of("BLS"));
+                    bookingId, orgA, facilityId, "DAY", start, end,
+                    "RN", new BigDecimal("35.00"), "London", "Synthetic shift", List.of("BLS"), "admin-sub-1");
             BookingCreated overlappingShift = new BookingCreated(
-                    overlappingBookingId, facilityId, "DAY", start.plusHours(2), end.plusHours(2),
-                    "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"));
+                    overlappingBookingId, orgA, facilityId, "DAY", start.plusHours(2), end.plusHours(2),
+                    "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"), "admin-sub-1");
 
-            bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer));
+            ConsumerRecord<String, Object> primaryRecord = roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer);
+            BookingCreated roundTrippedCreate = assertInstanceOf(BookingCreated.class, primaryRecord.value());
+            assertEquals(orgA, roundTrippedCreate.getOrganisationId());
+            assertEquals("admin-sub-1", roundTrippedCreate.getActorId());
+            bookingEventHandler.handleBookingEvent(primaryRecord);
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", overlappingBookingId.toString(), overlappingShift, serializer, deserializer));
 
             List<EligibleCarerDto> eligibleCarers = projectionService.getEligibleCarersForShift(bookingId);
             assertEquals(1, eligibleCarers.size());
             assertEquals(eligibleCarerId, eligibleCarers.getFirst().getCarerId());
+            assertEquals(orgA, eligibleCarers.getFirst().getOrganisationId());
+            assertTrue(projectionService.getAvailableShiftsForCarer(otherOrgCarerId).isEmpty(),
+                    "Cross-organisation carer must never match orgA shifts");
 
             List<EligibleShiftDto> ineligibleShifts = projectionService.getAvailableShiftsForCarer(ineligibleCarerId);
             assertTrue(ineligibleShifts.isEmpty());
@@ -137,6 +151,7 @@ class SyntheticEventFlowIntegrationTest {
                     "spring.json.trusted.packages", "com.healthcare.staffing.shared.events"
             ), false);
 
+            UUID orgA = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
             UUID carerId = UUID.randomUUID();
             UUID bookedShiftId = UUID.randomUUID();
             UUID openShiftId = UUID.randomUUID();
@@ -144,21 +159,21 @@ class SyntheticEventFlowIntegrationTest {
             UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
             NewCarer carer = new NewCarer(
-                    carerId, "Synthetic", "Nurse", "nurse@example.test", "+440000000010",
-                    "London", "RN", List.of("BLS"), "CITIZEN", 50);
+                    carerId, orgA, "Synthetic", "Nurse", "nurse@example.test", "+440000000010",
+                    "London", "RN", List.of("BLS"), "CITIZEN", 50, "admin-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), carer, serializer, deserializer));
 
             LocalDateTime dayStart = LocalDateTime.of(2027, 6, 1, 8, 0);
             LocalDateTime dayEnd = LocalDateTime.of(2027, 6, 1, 16, 0);
             BookingCreated bookedShift = new BookingCreated(
-                    bookedShiftId, facilityId, "DAY", dayStart, dayEnd,
-                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+                    bookedShiftId, orgA, facilityId, "DAY", dayStart, dayEnd,
+                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-sub-1");
             BookingCreated openShift = new BookingCreated(
-                    openShiftId, facilityId, "EVENING", dayEnd, dayEnd.plusHours(4),
-                    "RN", new BigDecimal("38.00"), "London", null, List.of("BLS"));
+                    openShiftId, orgA, facilityId, "EVENING", dayEnd, dayEnd.plusHours(4),
+                    "RN", new BigDecimal("38.00"), "London", null, List.of("BLS"), "admin-sub-1");
             BookingCreated cancelledShift = new BookingCreated(
-                    cancelledShiftId, facilityId, "NEXT_DAY", dayStart.plusDays(1), dayEnd.plusDays(1),
-                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+                    cancelledShiftId, orgA, facilityId, "NEXT_DAY", dayStart.plusDays(1), dayEnd.plusDays(1),
+                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-sub-1");
 
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookedShiftId.toString(), bookedShift, serializer, deserializer));
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", openShiftId.toString(), openShift, serializer, deserializer));

@@ -74,6 +74,7 @@ public class BookingEventHandler {
         EligibilityRulesEngine.BookingProjection bookingProjection = 
             new EligibilityRulesEngine.BookingProjection(
                 event.getBookingId(),
+                event.getOrganisationId(),
                 event.getFacilityId(),
                 event.getShift(),
                 event.getGrade(),
@@ -133,6 +134,15 @@ public class BookingEventHandler {
         
         if (bookedBooking == null) {
             log.warn("Booking data not found for booked booking; event processing aborted");
+            return;
+        }
+
+        // Defense-in-depth tenancy guard: ignore BookingBooked if carer and booking organisations differ
+        EligibilityRulesEngine.CarerProjection assignedCarer = viewProjectionService.getCarerData(event.getCarerId());
+        if (assignedCarer != null
+                && (bookedBooking.getOrganisationId() == null
+                        || !bookedBooking.getOrganisationId().equals(assignedCarer.getOrganisationId()))) {
+            log.warn("Ignoring BookingBooked event due to organisation mismatch between booking and carer");
             return;
         }
         
@@ -531,6 +541,7 @@ public class BookingEventHandler {
         
         return new EligibleCarerDto(
             carer.getCarerId(),
+            carer.getOrganisationId(),
             carer.getFirstName(),
             carer.getLastName(),
             carer.getEmail(),
@@ -548,6 +559,7 @@ public class BookingEventHandler {
     private EligibleShiftDto createEligibleShiftDto(EligibilityRulesEngine.BookingProjection booking) {
         return new EligibleShiftDto(
             booking.getBookingId(),
+            booking.getOrganisationId(),
             booking.getFacilityId(),
             null, // facilityName not available in projection (would need facility service lookup)
             booking.getShift(),

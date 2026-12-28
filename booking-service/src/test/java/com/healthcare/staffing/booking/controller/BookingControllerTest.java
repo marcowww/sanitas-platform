@@ -9,13 +9,16 @@ import com.healthcare.staffing.booking.service.InvalidHourlyRateException;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -43,8 +46,10 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -64,6 +69,9 @@ class BookingControllerTest {
 
     private static final String VALID_M2M_TOKEN = "valid-m2m";
     private static final String VALID_M2M_HEADER = SanitasJwtClaims.BEARER_PREFIX + VALID_M2M_TOKEN;
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID FAC_ID = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static final UUID CARER_ID = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
 
     @Autowired
     private MockMvc mockMvc;
@@ -81,23 +89,44 @@ class BookingControllerTest {
     }
 
     private static RequestPostProcessor orgAdminJwt() {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN));
+        return jwt()
+                .jwt(j -> j.subject("admin-sub-1")
+                        .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString()))
+                .authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN));
     }
 
     private static RequestPostProcessor facilityManagerJwt() {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER));
+        return jwt()
+                .jwt(j -> j.subject("fm-sub-1")
+                        .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                        .claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(FAC_ID.toString())))
+                .authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER));
     }
 
     private static RequestPostProcessor carerJwt() {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_CARER));
+        return jwt()
+                .jwt(j -> j.subject("carer-sub-1")
+                        .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_CARER))
+                        .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                        .claim(SanitasJwtClaims.CLAIM_CARER_ID, CARER_ID.toString()))
+                .authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_CARER));
     }
 
     private static RequestPostProcessor verifierJwt() {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_VERIFIER));
+        return jwt()
+                .jwt(j -> j.subject("verifier-sub-1")
+                        .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_VERIFIER)))
+                .authorities(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_VERIFIER));
     }
 
     private static RequestPostProcessor reconcilerJwt() {
-        return jwt().authorities(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE));
+        return jwt()
+                .jwt(j -> j.subject("booking-orchestration-reconciler")
+                        .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, "booking-orchestration-reconciler")
+                        .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE))
+                .authorities(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE));
     }
 
     private static Jwt m2mJwt(String tokenValue, String scope) {
@@ -114,8 +143,10 @@ class BookingControllerTest {
     private static Jwt userJwt(String tokenValue, String role, String scope) {
         Jwt.Builder builder = Jwt.withTokenValue(tokenValue)
                 .header("alg", "RS256")
-                .subject(UUID.randomUUID().toString())
+                .subject("user-" + role.toLowerCase())
                 .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(role))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                .claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(FAC_ID.toString()))
                 .issuedAt(Instant.now())
                 .expiresAt(Instant.now().plusSeconds(300));
         if (scope != null) {
@@ -174,7 +205,7 @@ class BookingControllerTest {
                 facilityId, "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", "ICU", List.of("BLS"));
-        when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(created);
 
         mockMvc.perform(post("/api/bookings")
@@ -261,7 +292,8 @@ class BookingControllerTest {
                 UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("27.50"), "Ward A\nWing B", null, List.of("BLS"));
-        when(bookingService.updateBooking(eq(bookingId), any(BookingUpdates.class), any())).thenReturn(updated);
+        when(bookingService.updateBooking(any(SanitasPrincipal.class), eq(bookingId), any(BookingUpdates.class), any()))
+                .thenReturn(updated);
 
         mockMvc.perform(put("/api/bookings/{id}", bookingId)
                         .with(orgAdminJwt())
@@ -298,7 +330,7 @@ class BookingControllerTest {
         completed.setId(bookingId);
         completed.setAssignedCarerId(UUID.randomUUID());
         completed.setStatus(Booking.BookingStatus.COMPLETED);
-        when(bookingService.completeBooking(bookingId)).thenReturn(completed);
+        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(bookingId))).thenReturn(completed);
 
         mockMvc.perform(post("/api/bookings/{id}/complete", bookingId)
                         .with(orgAdminJwt()))
@@ -307,7 +339,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
 
         UUID openId = UUID.randomUUID();
-        when(bookingService.completeBooking(openId))
+        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(openId)))
                 .thenThrow(new DomainConflictException("Only BOOKED bookings can be marked COMPLETED (current status: OPEN)"));
         mockMvc.perform(post("/api/bookings/{id}/complete", openId)
                         .with(orgAdminJwt()))
@@ -322,7 +354,7 @@ class BookingControllerTest {
                 UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
-        when(bookingService.getBookings(0, 10)).thenReturn(new PageResponse<>(
+        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(10))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 10, 1L, 1, true, true));
 
         mockMvc.perform(get("/api/bookings")
@@ -337,7 +369,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.first").value(true))
                 .andExpect(jsonPath("$.last").value(true));
 
-        when(bookingService.getBookings(0, 101))
+        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(101)))
                 .thenThrow(new DomainValidationException("size must be between 1 and 100"));
         mockMvc.perform(get("/api/bookings")
                         .with(orgAdminJwt())
@@ -350,7 +382,7 @@ class BookingControllerTest {
 
     @Test
     void replacesUnsafeOrMissingCorrelationIdHeaderWithGeneratedUuid() throws Exception {
-        when(bookingService.updateBooking(any(), any(BookingUpdates.class), any()))
+        when(bookingService.updateBooking(any(SanitasPrincipal.class), any(), any(BookingUpdates.class), any()))
                 .thenThrow(new InvalidHourlyRateException("invalid rate"));
 
         mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
@@ -369,7 +401,7 @@ class BookingControllerTest {
     @Test
     void missingBookingReturnsProblemDetailNotFound() throws Exception {
         UUID bookingId = UUID.randomUUID();
-        when(bookingService.getBooking(bookingId))
+        when(bookingService.getBooking(any(SanitasPrincipal.class), eq(bookingId)))
                 .thenThrow(new ResourceNotFoundException("Booking not found: " + bookingId));
 
         mockMvc.perform(get("/api/bookings/{id}", bookingId)
@@ -489,7 +521,7 @@ class BookingControllerTest {
     @Test
     void unexpectedExceptionReturnsGenericInternalServerErrorWithoutLeakingDetails() throws Exception {
         UUID bookingId = UUID.randomUUID();
-        when(bookingService.getBooking(bookingId))
+        when(bookingService.getBooking(any(SanitasPrincipal.class), eq(bookingId)))
                 .thenThrow(new IllegalStateException("JDBC connection failed for secret.user@example.test"));
 
         mockMvc.perform(get("/api/bookings/{id}", bookingId)
@@ -516,7 +548,7 @@ class BookingControllerTest {
                         .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"orchestrator\"}"))
                 .andExpect(status().isNoContent());
 
-        verify(bookingService).bookCarer(bookingId, carerId, "orchestrator", "saga-1:book");
+        verify(bookingService).bookCarer(any(SanitasPrincipal.class), eq(bookingId), eq(carerId), eq("saga-1:book"));
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId)
                         .with(orgAdminJwt())
@@ -528,7 +560,7 @@ class BookingControllerTest {
                 .andExpect(status().isNoContent());
 
         verify(bookingService).pulloutCarer(
-                bookingId, carerId, "Compensation", "orchestrator", "saga-1:pullout", "saga-1:book");
+                any(SanitasPrincipal.class), eq(bookingId), eq(carerId), eq("Compensation"), eq("saga-1:pullout"), eq("saga-1:book"));
     }
 
     @Test
@@ -835,39 +867,43 @@ class BookingControllerTest {
         UUID bookingId2 = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
-        // Facility manager + valid orchestrator Dual-JWT
+        // Facility manager + valid orchestrator Dual-JWT (bookedBy/pulloutBy omitted; actor derived from JWT sub)
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId1)
                         .with(facilityManagerJwt())
                         .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"fm-user\"}"))
+                        .content("{\"carerId\":\"" + carerId + "\"}"))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId1)
                         .with(facilityManagerJwt())
                         .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Shift change\",\"pulloutBy\":\"fm-user\"}"))
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Shift change\"}"))
                 .andExpect(status().isNoContent());
 
-        verify(bookingService).bookCarer(bookingId1, carerId, "fm-user", null);
-        verify(bookingService).pulloutCarer(bookingId1, carerId, "Shift change", "fm-user", null, null);
+        ArgumentCaptor<SanitasPrincipal> fmBookPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
+        verify(bookingService).bookCarer(fmBookPrincipal.capture(), eq(bookingId1), eq(carerId), isNull());
+        assertEquals("fm-sub-1", fmBookPrincipal.getValue().auditActor());
+        verify(bookingService).pulloutCarer(any(SanitasPrincipal.class), eq(bookingId1), eq(carerId), eq("Shift change"), isNull(), isNull());
 
         // Background reconciler (SCOPE_internal:reconcile) succeeds without X-Service-Authorization
         mockMvc.perform(post("/api/bookings/{id}/book", bookingId2)
                         .with(reconcilerJwt())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"SYSTEM:reconciler\"}"))
+                        .content("{\"carerId\":\"" + carerId + "\",\"bookedBy\":\"spoofed-actor\"}"))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(post("/api/bookings/{id}/pullout", bookingId2)
                         .with(reconcilerJwt())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Compensation\",\"pulloutBy\":\"SYSTEM:reconciler\"}"))
+                        .content("{\"carerId\":\"" + carerId + "\",\"pulloutReason\":\"Compensation\"}"))
                 .andExpect(status().isNoContent());
 
-        verify(bookingService).bookCarer(bookingId2, carerId, "SYSTEM:reconciler", null);
-        verify(bookingService).pulloutCarer(bookingId2, carerId, "Compensation", "SYSTEM:reconciler", null, null);
+        ArgumentCaptor<SanitasPrincipal> recBookPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
+        verify(bookingService).bookCarer(recBookPrincipal.capture(), eq(bookingId2), eq(carerId), isNull());
+        assertEquals("SYSTEM:booking-orchestration-reconciler", recBookPrincipal.getValue().auditActor());
+        verify(bookingService).pulloutCarer(any(SanitasPrincipal.class), eq(bookingId2), eq(carerId), eq("Compensation"), isNull(), isNull());
     }
 
     @Test
@@ -876,7 +912,7 @@ class BookingControllerTest {
                 UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
-        when(bookingService.getBookings(0, 20)).thenReturn(new PageResponse<>(
+        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(20))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 20, 1L, 1, true, true));
 
         when(jwtDecoder.decode("facility-manager-bearer"))
@@ -889,10 +925,11 @@ class BookingControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()));
 
+        // Bare unscoped M2M orchestrator token cannot list all bookings across tenants
         mockMvc.perform(get("/api/bookings")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer orchestrator-m2m-bearer"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].id").value(booking.getId().toString()));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
     }
 
     @Test
@@ -959,7 +996,61 @@ class BookingControllerTest {
                         .content(pulloutPayload))
                 .andExpect(status().isNoContent());
 
-        verify(bookingService).bookCarer(bookingId, carerId, "admin", null);
-        verify(bookingService).pulloutCarer(bookingId, carerId, "Shift change", "admin", null, null);
+        verify(bookingService).bookCarer(any(SanitasPrincipal.class), eq(bookingId), eq(carerId), isNull());
+        verify(bookingService).pulloutCarer(any(SanitasPrincipal.class), eq(bookingId), eq(carerId), eq("Shift change"), isNull(), isNull());
+    }
+
+    @Test
+    void domainForbiddenMapsToProblemDetail403AndCancelIgnoresSpoofedCancelledBy() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        when(bookingService.getBooking(any(SanitasPrincipal.class), eq(bookingId)))
+                .thenThrow(new DomainForbiddenException("Caller is not authorised for this booking's facility"));
+
+        mockMvc.perform(get("/api/bookings/{id}", bookingId)
+                        .with(facilityManagerJwt()))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Caller is not authorised for this booking's facility"));
+
+        // Cancel succeeds without cancelledBy and passes authenticated JWT principal
+        mockMvc.perform(post("/api/bookings/{id}/cancel", bookingId)
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cancellationReason\":\"Ward closed\"}"))
+                .andExpect(status().isNoContent());
+
+        ArgumentCaptor<SanitasPrincipal> cancelPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
+        verify(bookingService).cancelBooking(cancelPrincipal.capture(), eq(bookingId), eq("Ward closed"));
+        assertEquals("admin-sub-1", cancelPrincipal.getValue().auditActor());
+    }
+
+    @Test
+    void carerBookingReadOmitsAuditActorFieldsWhileOrgAdminReceivesThem() throws Exception {
+        Booking booking = new Booking(
+                ORG_ID, FAC_ID, "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-creator-sub");
+        booking.setUpdatedBy("admin-editor-sub");
+        booking.setBookedBy("fm-booker-sub");
+        when(bookingService.getBooking(any(SanitasPrincipal.class), eq(booking.getId()))).thenReturn(booking);
+
+        mockMvc.perform(get("/api/bookings/{id}", booking.getId())
+                        .with(carerJwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(booking.getId().toString()))
+                .andExpect(jsonPath("$.createdBy").doesNotExist())
+                .andExpect(jsonPath("$.updatedBy").doesNotExist())
+                .andExpect(jsonPath("$.bookedBy").doesNotExist())
+                .andExpect(jsonPath("$.cancelledBy").doesNotExist())
+                .andExpect(jsonPath("$.completedBy").doesNotExist());
+
+        mockMvc.perform(get("/api/bookings/{id}", booking.getId())
+                        .with(orgAdminJwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdBy").value("admin-creator-sub"))
+                .andExpect(jsonPath("$.updatedBy").value("admin-editor-sub"))
+                .andExpect(jsonPath("$.bookedBy").value("fm-booker-sub"));
     }
 }

@@ -15,7 +15,10 @@ public class AssignCarerRequest {
     @NotNull(message = "carerId is required")
     private UUID carerId;
     
-    @NotBlank(message = "bookedBy is required")
+    /**
+     * Optional legacy field kept for backwards compatibility; ignored in favor of the
+     * authenticated JWT principal ({@code sub}) (PF-34 / #26).
+     */
     @Size(max = 255, message = "bookedBy must be at most 255 characters")
     private String bookedBy;
     

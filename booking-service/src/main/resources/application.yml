@@ -14,7 +14,8 @@ spring:
           jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/jwks}
 
   datasource:
-    url: ${BOOKING_DB_URL:jdbc:postgresql://localhost:5432/booking_db}
+    # Bound PostgreSQL lock_timeout (3s) and statement_timeout (4s) for DDL migrations and below the orchestrator's 5s HTTP deadline
+    url: ${BOOKING_DB_URL:jdbc:postgresql://localhost:5432/booking_db?options=-c%20lock_timeout=3000%20-c%20statement_timeout=4000}
     username: ${BOOKING_DB_USERNAME:booking_user}
     password: ${BOOKING_DB_PASSWORD:booking_pass}
     driver-class-name: org.postgresql.Driver

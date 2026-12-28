@@ -5,7 +5,10 @@ import com.healthcare.staffing.readapi.service.ReadProjectionService;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -24,6 +27,8 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -45,8 +50,24 @@ class ReadApiControllerTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID FAC_ID = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static final UUID CARER_ID = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
+
     private static SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor jwtWithRole(String role) {
-        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role));
+        return jwt()
+                .jwt(j -> {
+                    j.subject("user-" + role.toLowerCase())
+                            .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(role))
+                            .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString());
+                    if (SanitasJwtClaims.ROLE_FACILITY_MANAGER.equals(role)) {
+                        j.claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(FAC_ID.toString()));
+                    }
+                    if (SanitasJwtClaims.ROLE_CARER.equals(role)) {
+                        j.claim(SanitasJwtClaims.CLAIM_CARER_ID, CARER_ID.toString());
+                    }
+                })
+                .authorities(new SimpleGrantedAuthority("ROLE_" + role));
     }
 
     @Test
@@ -63,8 +84,8 @@ class ReadApiControllerTest {
                 carerId, "Synthetic", "Nurse", "eligible@example.test", "+440000000001",
                 "London", "RN", List.of("BLS"), "CITIZEN", 50, 0.0, true);
 
-        when(readProjectionService.getEligibleShiftsForCarer(carerId)).thenReturn(List.of(shift));
-        when(readProjectionService.getEligibleCarersForShift(bookingId)).thenReturn(List.of(carer));
+        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of(shift));
+        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(bookingId))).thenReturn(List.of(carer));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
@@ -118,7 +139,7 @@ class ReadApiControllerTest {
     @Test
     void unexpectedProjectionErrorReturnsGenericInternalServerError() throws Exception {
         UUID carerId = UUID.randomUUID();
-        when(readProjectionService.getEligibleShiftsForCarer(carerId))
+        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId)))
                 .thenThrow(new RuntimeException("Redis password error on internal.host"));
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
@@ -189,8 +210,8 @@ class ReadApiControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID shiftId = UUID.randomUUID();
 
-        when(readProjectionService.getEligibleShiftsForCarer(carerId)).thenReturn(List.of());
-        when(readProjectionService.getEligibleCarersForShift(shiftId)).thenReturn(List.of());
+        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of());
+        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(shiftId))).thenReturn(List.of());
 
         mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
@@ -205,5 +226,34 @@ class ReadApiControllerTest {
         mockMvc.perform(get("/api/read/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("Read API Service is healthy"));
+    }
+
+    @Test
+    void domainForbiddenMapsToProblemDetail403() throws Exception {
+        UUID otherCarerId = UUID.randomUUID();
+        when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(otherCarerId)))
+                .thenThrow(new DomainForbiddenException("Carer can only view their own eligible shift feed"));
+
+        mockMvc.perform(get("/api/read/carer/{carerId}/eligible-shifts", otherCarerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Carer can only view their own eligible shift feed"));
+    }
+
+    @Test
+    void expiredProjectionOwnershipMetadataMapsToProblemDetail503() throws Exception {
+        UUID shiftId = UUID.randomUUID();
+        when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(shiftId)))
+                .thenThrow(new DownstreamServiceException("Shift projection ownership metadata is unavailable; retry after rebuild", 503, null));
+
+        mockMvc.perform(get("/api/read/shift/{shiftId}/eligible-carers", shiftId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE))
+                .andExpect(jsonPath("$.status").value(503));
     }
 }

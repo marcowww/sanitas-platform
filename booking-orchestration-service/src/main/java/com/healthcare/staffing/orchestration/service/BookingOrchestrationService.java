@@ -5,6 +5,7 @@ import com.healthcare.staffing.orchestration.client.CarerServiceClient;
 import com.healthcare.staffing.orchestration.dto.BookingSummary;
 import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,36 +13,37 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
 public class BookingOrchestrationService {
-    
+
     private static final Logger logger = LoggerFactory.getLogger(BookingOrchestrationService.class);
-    
+
     private final BookingServiceClient bookingServiceClient;
     private final CarerServiceClient carerServiceClient;
-    
+
     @Autowired
-    public BookingOrchestrationService(BookingServiceClient bookingServiceClient, 
+    public BookingOrchestrationService(BookingServiceClient bookingServiceClient,
                                      CarerServiceClient carerServiceClient) {
         this.bookingServiceClient = bookingServiceClient;
         this.carerServiceClient = carerServiceClient;
     }
-    
+
     /**
      * Orchestrates the assignment of a carer to a booking.
-     * Phase 1 transitions the booking to BOOKED in booking-service (locking its shift times against
-     * OPEN-booking edits), Phase 1b loads and verifies the authoritative booking state and shift
-     * window (rejecting client-supplied time spoofing and confirming the shift is still BOOKED to
-     * this carer), and Phase 2 blocks carer availability using those authoritative times.
-     * Full multi-step distributed coordination and reconciliation remain tracked in RM-11 (#9).
+     * Validates caller tenancy and carer self-scoping at the orchestrator boundary before
+     * forwarding Dual-JWT calls (owning services independently enforce full resource ownership
+     * and record {@code jwt.sub}). Compensation and cleanup calls authenticate with system
+     * reconciler M2M credentials ({@code internal:reconcile}) so expired user tokens cannot
+     * block rollback and owning services record {@code SYSTEM:<client_id>}.
      */
-    public void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy) {
-        assignCarerToBooking(bookingId, carerId, bookedBy, null);
-    }
+    public void assignCarerToBooking(SanitasPrincipal principal, UUID bookingId, UUID carerId, String rawIdempotencyKey) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        principal.auditActor();
+        principal.requireCanInitiateCarerOperation(carerId);
 
-    public void assignCarerToBooking(UUID bookingId, UUID carerId, String bookedBy, String rawIdempotencyKey) {
         String rootKey = IdempotencyKeys.resolveOrGenerateRootKey(rawIdempotencyKey);
         String bookKey = IdempotencyKeys.derive(rootKey, ":book");
         String blockKey = IdempotencyKeys.derive(rootKey, ":block");
@@ -49,14 +51,24 @@ public class BookingOrchestrationService {
         String rollbackPulloutKey = IdempotencyKeys.derive(rootKey, ":rollback-pullout");
 
         logger.info("Starting carer assignment orchestration for bookingId={}", bookingId);
-        
+
+        try {
+            // Preflight: verify carer exists and belongs to the caller's authorised tenancy BEFORE
+            // committing BOOKED or emitting BookingBooked (prevents cross-org booking + projection pollution)
+            carerServiceClient.verifyCarerAccess(carerId);
+        } catch (CarerServiceClient.CarerServiceException e) {
+            logger.error("Carer preflight tenancy/existence check failed for bookingId={} with HTTP status {}",
+                    bookingId, e.getStatusCode());
+            throw new OrchestrationException("Carer not available: " + e.getMessage(), e.getStatusCode(), e);
+        }
+
         try {
             // Phase 1: Book the carer in the booking service (locks the shift into BOOKED)
             logger.info("Booking carer in booking service for bookingId={}", bookingId);
-            bookingServiceClient.bookCarer(bookingId, carerId, bookedBy, bookKey);
+            bookingServiceClient.bookCarer(bookingId, carerId, bookKey);
         } catch (BookingServiceClient.RetryableBookingServiceException e) {
             // Phase 1 failed with an uncertain retryable error (5xx / timeout): a timed-out attempt
-            // may have committed BOOKED, so attempt tokenized cleanup pullout before failing.
+            // may have committed BOOKED, so attempt tokenized system-credential cleanup pullout.
             logger.error("Booking service failed with uncertain outcome for bookingId={}; attempting tokenized cleanup", bookingId);
             reconcilePossibleBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
             throw new OrchestrationException("Booking not available: " + e.getMessage(), e.getStatusCode(), e);
@@ -81,11 +93,11 @@ public class BookingOrchestrationService {
             // Phase 2: Block carer availability using authoritative shift times
             logger.info("Blocking carer availability for bookingId={}", bookingId);
             carerServiceClient.blockAvailability(
-                    carerId, bookingId, booking.startTime(), booking.endTime(), bookedBy, blockKey);
+                    carerId, bookingId, booking.startTime(), booking.endTime(), blockKey);
 
             logger.info("Successfully completed carer assignment orchestration for bookingId={}", bookingId);
         } catch (BookingServiceClient.BookingServiceException e) {
-            // Phase 1b failed after Phase 1 succeeded - rollback phase 1
+            // Phase 1b failed after Phase 1 succeeded - rollback phase 1 using reconciler credentials
             logger.error("Failed to load authoritative booking details for bookingId={}; initiating booking rollback", bookingId);
             rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
             throw new OrchestrationException("Failed to load booking details: " + e.getMessage(), e.getStatusCode(), e);
@@ -114,15 +126,12 @@ public class BookingOrchestrationService {
             UUID bookingId, UUID carerId, String rollbackPulloutKey, String expectedAssignmentToken) {
         try {
             logger.info("Attempting tokenized cleanup pullout after uncertain Phase 1 failure for bookingId={}", bookingId);
-            bookingServiceClient.pulloutCarer(
-                    bookingId, carerId, "System rollback", "SYSTEM", rollbackPulloutKey, expectedAssignmentToken);
+            bookingServiceClient.reconcilePulloutCarer(
+                    bookingId, carerId, "System rollback", rollbackPulloutKey, expectedAssignmentToken);
             logger.info("Tokenized cleanup pullout succeeded for bookingId={}", bookingId);
         } catch (BookingServiceClient.BookingClientException cleanupException) {
             int status = cleanupException.getStatusCode();
             if (status == HttpStatus.CONFLICT.value() || status == HttpStatus.NOT_FOUND.value()) {
-                // 409 (not BOOKED / different carer / different token / version conflict) or 404 indicates
-                // no assignment under this token is currently active; late commits from a still-in-flight
-                // timed-out /book request remain covered by durable saga reconciliation (#9 / RM-11).
                 logger.info("Tokenized cleanup pullout found no active assignment under token for bookingId={} (HTTP {})",
                         bookingId, status);
                 return;
@@ -147,7 +156,7 @@ public class BookingOrchestrationService {
     private void reconcilePossibleAvailabilityBlock(UUID carerId, UUID bookingId, String rollbackUnblockKey) {
         try {
             logger.info("Attempting cleanup availability unblock after uncertain Phase 2 failure for bookingId={}", bookingId);
-            carerServiceClient.unblockAvailability(carerId, bookingId, "SYSTEM", rollbackUnblockKey);
+            carerServiceClient.reconcileUnblockAvailability(carerId, bookingId, rollbackUnblockKey);
             logger.info("Cleanup availability unblock succeeded for bookingId={}", bookingId);
         } catch (CarerServiceClient.CarerClientException cleanupException) {
             if (cleanupException.getStatusCode() == HttpStatus.NOT_FOUND.value()) {
@@ -175,43 +184,40 @@ public class BookingOrchestrationService {
             UUID bookingId, UUID carerId, String rollbackPulloutKey, String expectedAssignmentToken) {
         try {
             logger.info("Rolling back booking assignment for bookingId={}", bookingId);
-            bookingServiceClient.pulloutCarer(
-                    bookingId, carerId, "System rollback", "SYSTEM", rollbackPulloutKey, expectedAssignmentToken);
+            bookingServiceClient.reconcilePulloutCarer(
+                    bookingId, carerId, "System rollback", rollbackPulloutKey, expectedAssignmentToken);
             logger.info("Successfully rolled back booking assignment for bookingId={}", bookingId);
         } catch (Exception rollbackException) {
             logger.error("Critical: booking rollback failed for bookingId={}; manual intervention required", bookingId);
             throw new OrchestrationException(
-                "Carer assignment failed and rollback failed. Manual intervention required.",
-                HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                true,
-                rollbackException);
+                    "Carer assignment failed and rollback failed. Manual intervention required.",
+                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                    true,
+                    rollbackException);
         }
     }
-    
+
     /**
      * Orchestrates the removal of a carer from a booking.
-     * This method implements the two-phase operation for pullout.
      */
-    public void removeCarerFromBooking(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
-        removeCarerFromBooking(bookingId, carerId, pulloutReason, pulloutBy, null);
-    }
-
     public void removeCarerFromBooking(
-            UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy, String rawIdempotencyKey) {
+            SanitasPrincipal principal, UUID bookingId, UUID carerId, String pulloutReason, String rawIdempotencyKey) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        principal.auditActor();
+        principal.requireCanInitiateCarerOperation(carerId);
+
         String rootKey = IdempotencyKeys.resolveOrGenerateRootKey(rawIdempotencyKey);
         String pulloutKey = IdempotencyKeys.derive(rootKey, ":pullout");
         String unblockKey = IdempotencyKeys.derive(rootKey, ":unblock");
         String rollbackBookKey = IdempotencyKeys.derive(rootKey, ":rollback-book");
 
         logger.info("Starting carer removal orchestration for bookingId={}", bookingId);
-        
+
         try {
             // Phase 1: Remove carer from booking service
             logger.info("Removing carer from booking service for bookingId={}", bookingId);
-            bookingServiceClient.pulloutCarer(bookingId, carerId, pulloutReason, pulloutBy, pulloutKey, null);
+            bookingServiceClient.pulloutCarer(bookingId, carerId, pulloutReason, pulloutKey, null);
         } catch (BookingServiceClient.RetryableBookingServiceException e) {
-            // Uncertain retryable failure on Phase 1 pullout: booking may have reverted to OPEN while
-            // the carer availability block remains; surface UNKNOWN rather than claiming clean failure.
             logger.error("Critical: carer pullout failed with uncertain outcome for bookingId={}; manual intervention required", bookingId);
             throw new OrchestrationException(
                     "Carer removal outcome is unknown after downstream failure. Manual intervention required.",
@@ -219,7 +225,6 @@ public class BookingOrchestrationService {
                     true,
                     e);
         } catch (BookingServiceClient.BookingServiceException e) {
-            // Definite 4xx rejection or open circuit breaker - no rollback needed
             logger.error("Booking service rejected carer removal for bookingId={}", bookingId);
             throw new OrchestrationException("Failed to remove carer from booking: " + e.getMessage(), e.getStatusCode(), e);
         }
@@ -227,23 +232,19 @@ public class BookingOrchestrationService {
         try {
             // Phase 2: Unblock carer availability
             logger.info("Unblocking carer availability for bookingId={}", bookingId);
-            carerServiceClient.unblockAvailability(carerId, bookingId, pulloutBy, unblockKey);
+            carerServiceClient.unblockAvailability(carerId, bookingId, unblockKey);
 
             logger.info("Successfully completed carer removal orchestration for bookingId={}", bookingId);
         } catch (CarerServiceClient.CarerClientException e) {
             if (e.getStatusCode() == HttpStatus.NOT_FOUND.value()) {
-                // Availability block is already absent: desired removal post-condition is satisfied
                 logger.warn("Availability block already absent during carer removal for bookingId={}; treating unblock as satisfied", bookingId);
                 return;
             }
-            // Definite non-404 client error: block was not removed, so roll back Phase 1
             logger.error("Carer availability unblock rejected for bookingId={} with HTTP status {}; initiating booking rollback",
                     bookingId, e.getStatusCode());
-            rollbackCarerRemoval(bookingId, carerId, pulloutBy, rollbackBookKey);
+            rollbackCarerRemoval(bookingId, carerId, rollbackBookKey);
             throw new OrchestrationException("Failed to unblock carer availability: " + e.getMessage(), e.getStatusCode(), e);
         } catch (CarerServiceClient.RetryableCarerServiceException e) {
-            // Uncertain 5xx/timeout failure: unblock may have committed; do NOT re-book blindly (would risk
-            // leaving the shift BOOKED without an availability block). Surface UNKNOWN for reconciliation (#9 / RM-11).
             logger.error("Critical: carer availability unblock failed with uncertain outcome for bookingId={}; skipping re-book", bookingId);
             throw new OrchestrationException(
                     "Carer availability unblock outcome is unknown; booking was pulled out without re-booking. Manual intervention required.",
@@ -251,23 +252,20 @@ public class BookingOrchestrationService {
                     true,
                     e);
         } catch (CarerServiceClient.CarerServiceException e) {
-            // Open circuit breaker (call never sent) - safe to roll back Phase 1
             logger.error("Carer availability unblock failed for bookingId={}; initiating booking rollback", bookingId);
-            rollbackCarerRemoval(bookingId, carerId, pulloutBy, rollbackBookKey);
+            rollbackCarerRemoval(bookingId, carerId, rollbackBookKey);
             throw new OrchestrationException("Failed to unblock carer availability: " + e.getMessage(), e.getStatusCode(), e);
         } catch (ServiceTokenAcquisitionException e) {
-            // Token acquisition failed AFTER Phase 1 pullout committed; Phase 2 unblock was never sent,
-            // so attempt booking rollback (which will surface 500 outcome=UNKNOWN if auth remains unavailable).
             logger.error("Service token acquisition failed after Phase 1 pullout for bookingId={}; initiating booking rollback", bookingId);
-            rollbackCarerRemoval(bookingId, carerId, pulloutBy, rollbackBookKey);
+            rollbackCarerRemoval(bookingId, carerId, rollbackBookKey);
             throw e;
         }
     }
 
-    private void rollbackCarerRemoval(UUID bookingId, UUID carerId, String pulloutBy, String rollbackBookKey) {
+    private void rollbackCarerRemoval(UUID bookingId, UUID carerId, String rollbackBookKey) {
         try {
             logger.info("Rolling back carer removal for bookingId={}", bookingId);
-            bookingServiceClient.bookCarer(bookingId, carerId, pulloutBy, rollbackBookKey);
+            bookingServiceClient.reconcileBookCarer(bookingId, carerId, rollbackBookKey);
             logger.info("Successfully rolled back carer removal for bookingId={}", bookingId);
         } catch (Exception rollbackException) {
             logger.error("Critical: booking removal rollback failed for bookingId={}; manual intervention required", bookingId);
@@ -278,7 +276,7 @@ public class BookingOrchestrationService {
                     rollbackException);
         }
     }
-    
+
     public static class OrchestrationException extends DownstreamServiceException {
         public OrchestrationException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);

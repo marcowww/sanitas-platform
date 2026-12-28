@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.UUID;
 
 public class NewCarer extends CarerEvent {
+    private UUID organisationId;
+
     @NotNull
     private String firstName;
     
@@ -40,7 +42,15 @@ public class NewCarer extends CarerEvent {
     public NewCarer(UUID carerId, String firstName, String lastName, String email, 
                    String phone, String location, String grade, List<String> qualifications,
                    String visaStatus, Integer maxTravelDistance) {
-        super(carerId, "NewCarer");
+        this(carerId, null, firstName, lastName, email, phone, location, grade, qualifications,
+                visaStatus, maxTravelDistance, null);
+    }
+
+    public NewCarer(UUID carerId, UUID organisationId, String firstName, String lastName, String email,
+                   String phone, String location, String grade, List<String> qualifications,
+                   String visaStatus, Integer maxTravelDistance, String actorId) {
+        super(carerId, "NewCarer", actorId);
+        this.organisationId = organisationId;
         this.firstName = firstName;
         this.lastName = lastName;
         this.email = email;
@@ -53,6 +63,7 @@ public class NewCarer extends CarerEvent {
     }
 
     // Getters
+    public UUID getOrganisationId() { return organisationId; }
     public String getFirstName() { return firstName; }
     public String getLastName() { return lastName; }
     public String getEmail() { return email; }

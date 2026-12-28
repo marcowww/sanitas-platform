@@ -6,6 +6,7 @@ import com.healthcare.staffing.carer.dto.CarerResponse;
 import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
@@ -18,6 +19,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -28,7 +30,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/carers")
 public class CarerController {
-    
+
     private final CarerService carerService;
 
     @Autowired
@@ -37,74 +39,96 @@ public class CarerController {
     }
 
     @PostMapping
-    public ResponseEntity<CarerResponse> createCarer(@Valid @RequestBody CreateCarerRequest request) {
+    public ResponseEntity<CarerResponse> createCarer(
+            Authentication authentication,
+            @Valid @RequestBody CreateCarerRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         Carer carer = carerService.createCarer(
-            request.getFirstName(),
-            request.getLastName(),
-            request.getEmail(),
-            request.getPhone(),
-            request.getLocation(),
-            request.getGrade(),
-            request.getQualifications(),
-            request.getVisaStatus(),
-            request.getMaxTravelDistance()
-        );
-        
+                principal,
+                request.getOrganisationId(),
+                request.getFirstName(),
+                request.getLastName(),
+                request.getEmail(),
+                request.getPhone(),
+                request.getLocation(),
+                request.getGrade(),
+                request.getQualifications(),
+                request.getVisaStatus(),
+                request.getMaxTravelDistance());
+
         return ResponseEntity.status(HttpStatus.CREATED).body(CarerResponse.from(carer));
     }
 
     @PutMapping("/{carerId}")
-    public ResponseEntity<CarerResponse> updateCarer(@PathVariable UUID carerId,
-                                           @Valid @RequestBody UpdateCarerRequest request) {
-        Carer carer = carerService.updateCarer(carerId, request.getUpdates(), request.getUpdateReason());
+    public ResponseEntity<CarerResponse> updateCarer(
+            Authentication authentication,
+            @PathVariable UUID carerId,
+            @Valid @RequestBody UpdateCarerRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Carer carer = carerService.updateCarer(principal, carerId, request.getUpdates(), request.getUpdateReason());
         return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
     @PutMapping("/{carerId}/status")
-    public ResponseEntity<CarerResponse> updateCarerStatus(@PathVariable UUID carerId,
-                                                           @Valid @RequestBody UpdateCarerStatusRequest request) {
-        Carer carer = carerService.updateCarerStatus(carerId, request.getStatus(), request.getReason());
+    public ResponseEntity<CarerResponse> updateCarerStatus(
+            Authentication authentication,
+            @PathVariable UUID carerId,
+            @Valid @RequestBody UpdateCarerStatusRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Carer carer = carerService.updateCarerStatus(principal, carerId, request.getStatus(), request.getReason());
         return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
     @GetMapping("/{carerId}")
-    public ResponseEntity<CarerResponse> getCarer(@PathVariable UUID carerId) {
-        Carer carer = carerService.getCarer(carerId);
+    public ResponseEntity<CarerResponse> getCarer(
+            Authentication authentication,
+            @PathVariable UUID carerId) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Carer carer = carerService.getCarer(principal, carerId);
         return ResponseEntity.ok(CarerResponse.from(carer));
     }
 
     @GetMapping
     public ResponseEntity<PageResponse<CarerResponse>> getAllCarers(
+            Authentication authentication,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        PageResponse<CarerResponse> carers = carerService.getCarers(page, size);
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        PageResponse<CarerResponse> carers = carerService.getCarers(principal, page, size);
         return ResponseEntity.ok(carers);
     }
 
     @PutMapping("/{carerId}/availability/block")
     public ResponseEntity<Void> blockAvailability(
+            Authentication authentication,
             @PathVariable UUID carerId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
             @Valid @RequestBody BlockAvailabilityRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
-        carerService.blockAvailability(carerId, request.getStartTime(), request.getEndTime(),
-                                     request.getBookingId(), request.getBlockedBy(), normalizedKey);
+        carerService.blockAvailability(
+                principal, carerId, request.getStartTime(), request.getEndTime(), request.getBookingId(), normalizedKey);
         return ResponseEntity.noContent().build();
     }
 
     @PutMapping("/{carerId}/availability/unblock")
     public ResponseEntity<Void> unblockAvailability(
+            Authentication authentication,
             @PathVariable UUID carerId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
             @Valid @RequestBody UnblockAvailabilityRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
-        carerService.unblockAvailability(carerId, request.getBookingId(), request.getUnblockedBy(), normalizedKey);
+        carerService.unblockAvailability(principal, carerId, request.getBookingId(), normalizedKey);
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{carerId}/availability/blocks")
-    public ResponseEntity<List<CarerAvailabilityBlockResponse>> getCarerAvailabilityBlocks(@PathVariable UUID carerId) {
-        List<CarerAvailabilityBlockResponse> blocks = carerService.getCarerAvailabilityBlocks(carerId).stream()
+    public ResponseEntity<List<CarerAvailabilityBlockResponse>> getCarerAvailabilityBlocks(
+            Authentication authentication,
+            @PathVariable UUID carerId) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        List<CarerAvailabilityBlockResponse> blocks = carerService.getCarerAvailabilityBlocks(principal, carerId).stream()
                 .map(CarerAvailabilityBlockResponse::from)
                 .toList();
         return ResponseEntity.ok(blocks);
@@ -112,6 +136,11 @@ public class CarerController {
 
     // Request DTOs
     public static class CreateCarerRequest {
+        /**
+         * Optional organisationId; when supplied, must match the authenticated caller's {@code org_id} claim.
+         */
+        private UUID organisationId;
+
         @NotBlank(message = "firstName is required")
         @Size(max = 100, message = "firstName must be at most 100 characters")
         private String firstName;
@@ -149,6 +178,9 @@ public class CarerController {
         private Integer maxTravelDistance;
 
         // Getters and Setters
+        public UUID getOrganisationId() { return organisationId; }
+        public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
+
         public String getFirstName() { return firstName; }
         public void setFirstName(String firstName) { this.firstName = firstName; }
 
@@ -216,7 +248,10 @@ public class CarerController {
         @NotNull(message = "endTime is required")
         private LocalDateTime endTime;
 
-        @NotBlank(message = "blockedBy is required")
+        /**
+         * Optional legacy field kept for backwards compatibility; ignored in favor of the
+         * authenticated JWT principal ({@code sub} or {@code SYSTEM:<client_id>}) (PF-34 / #26).
+         */
         @Size(max = 255, message = "blockedBy must be at most 255 characters")
         private String blockedBy;
 
@@ -245,7 +280,10 @@ public class CarerController {
         @NotNull(message = "bookingId is required")
         private UUID bookingId;
 
-        @NotBlank(message = "unblockedBy is required")
+        /**
+         * Optional legacy field kept for backwards compatibility; ignored in favor of the
+         * authenticated JWT principal ({@code sub} or {@code SYSTEM:<client_id>}) (PF-34 / #26).
+         */
         @Size(max = 255, message = "unblockedBy must be at most 255 characters")
         private String unblockedBy;
 

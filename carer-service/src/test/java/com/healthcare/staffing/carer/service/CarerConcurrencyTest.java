@@ -5,6 +5,8 @@ import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository
 import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -13,12 +15,14 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -60,6 +64,19 @@ class CarerConcurrencyTest {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+
+    private static SanitasPrincipal adminPrincipal(String sub) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
+
     private CarerService newCarerService() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
@@ -68,6 +85,7 @@ class CarerConcurrencyTest {
 
     private Carer createCommittedCarer(CarerService carerService, TransactionTemplate txTemplate, String prefix) {
         return txTemplate.execute(status -> carerService.createCarer(
+                adminPrincipal("admin-setup"), null,
                 "Synthetic", "Concurrent",
                 prefix + "." + UUID.randomUUID() + "@example.test",
                 "+440000000099", "London", "RN", List.of("BLS"), "CITIZEN", 40));
@@ -89,11 +107,11 @@ class CarerConcurrencyTest {
         try {
             Future<?> firstFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
                 carerService.blockAvailability(
+                        adminPrincipal("synthetic-orchestrator-1"),
                         carer.getId(),
                         LocalDateTime.of(2027, 8, 1, 8, 0),
                         LocalDateTime.of(2027, 8, 1, 16, 0),
-                        UUID.randomUUID(),
-                        "synthetic-orchestrator-1");
+                        UUID.randomUUID());
                 firstAcquiredLock.countDown();
                 awaitLatch(allowFirstCommit, "allowFirstCommit");
             }));
@@ -105,11 +123,11 @@ class CarerConcurrencyTest {
                         txTemplate.executeWithoutResult(status -> {
                             secondEnteredTx.countDown();
                             carerService.blockAvailability(
+                                    adminPrincipal("synthetic-orchestrator-2"),
                                     carer.getId(),
                                     LocalDateTime.of(2027, 8, 1, 12, 0),
                                     LocalDateTime.of(2027, 8, 1, 20, 0),
-                                    UUID.randomUUID(),
-                                    "synthetic-orchestrator-2");
+                                    UUID.randomUUID());
                         }));
             });
 
@@ -150,11 +168,11 @@ class CarerConcurrencyTest {
                 try {
                     assertTrue(start.await(5, TimeUnit.SECONDS));
                     txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
+                            adminPrincipal("synthetic-orchestrator-1"),
                             carer.getId(),
                             LocalDateTime.of(2027, 8, 2, 8, 0),
                             LocalDateTime.of(2027, 8, 2, 16, 0),
-                            UUID.randomUUID(),
-                            "synthetic-orchestrator-1"));
+                            UUID.randomUUID()));
                     successes.incrementAndGet();
                 } catch (Throwable t) {
                     unexpected.add(t);
@@ -166,11 +184,11 @@ class CarerConcurrencyTest {
                 try {
                     assertTrue(start.await(5, TimeUnit.SECONDS));
                     txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
+                            adminPrincipal("synthetic-orchestrator-2"),
                             carer.getId(),
                             LocalDateTime.of(2027, 8, 2, 16, 0),
                             LocalDateTime.of(2027, 8, 2, 22, 0),
-                            UUID.randomUUID(),
-                            "synthetic-orchestrator-2"));
+                            UUID.randomUUID()));
                     successes.incrementAndGet();
                 } catch (Throwable t) {
                     unexpected.add(t);
@@ -209,7 +227,7 @@ class CarerConcurrencyTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> suspendFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
-                carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
+                carerService.updateCarerStatus(adminPrincipal("admin-suspend"), carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
                 suspensionLockedRow.countDown();
                 awaitLatch(allowSuspensionCommit, "allowSuspensionCommit");
             }));
@@ -221,11 +239,11 @@ class CarerConcurrencyTest {
                         txTemplate.executeWithoutResult(status -> {
                             blockEnteredTx.countDown();
                             carerService.blockAvailability(
+                                    adminPrincipal("synthetic-orchestrator"),
                                     carer.getId(),
                                     LocalDateTime.of(2027, 8, 3, 8, 0),
                                     LocalDateTime.of(2027, 8, 3, 16, 0),
-                                    UUID.randomUUID(),
-                                    "synthetic-orchestrator");
+                                    UUID.randomUUID());
                         }));
             });
 
@@ -270,8 +288,8 @@ class CarerConcurrencyTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             Future<?> firstFuture = executor.submit(() -> txTemplate.executeWithoutResult(status -> {
-                carerService.blockAvailability(carer.getId(), start, end, bookingId,
-                        "synthetic-orchestrator", idempotencyKey);
+                carerService.blockAvailability(adminPrincipal("synthetic-orchestrator"), carer.getId(), start, end, bookingId,
+                        idempotencyKey);
                 firstAcquiredLock.countDown();
                 awaitLatch(allowFirstCommit, "allowFirstCommit");
             }));
@@ -281,8 +299,8 @@ class CarerConcurrencyTest {
                 awaitLatch(firstAcquiredLock, "firstAcquiredLock");
                 txTemplate.executeWithoutResult(status -> {
                     secondEnteredTx.countDown();
-                    carerService.blockAvailability(carer.getId(), start, end, bookingId,
-                            "synthetic-orchestrator", idempotencyKey);
+                    carerService.blockAvailability(adminPrincipal("synthetic-orchestrator"), carer.getId(), start, end, bookingId,
+                            idempotencyKey);
                 });
             });
 

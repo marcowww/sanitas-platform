@@ -3,6 +3,7 @@ package com.healthcare.staffing.devauth;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.security.SanitasJwtAuthenticationConverter;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -94,6 +95,35 @@ class DevAuthServerIntegrationTest {
         assertEquals("booking-orchestration-service", decoded.getSubject());
         assertTrue(SanitasJwtClaims.extractScopes(decoded).contains(SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE));
         assertTrue(SanitasJwtClaims.extractRoles(decoded).isEmpty());
+    }
+
+    @Test
+    void mintsClientCredentialsJwtWithReconcilerScopeMatchingOrchestratorDefaultClientId() throws Exception {
+        String basicAuth = "Basic " + Base64.getEncoder().encodeToString(
+                "booking-orchestration-reconciler:local-dev-reconciler-secret"
+                        .getBytes(StandardCharsets.UTF_8));
+
+        MvcResult result = mockMvc.perform(post("/oauth2/token")
+                        .header("Authorization", basicAuth)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("grant_type", "client_credentials")
+                        .param("scope", SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token_type").value("Bearer"))
+                .andExpect(jsonPath("$.access_token").isNotEmpty())
+                .andReturn();
+
+        String accessToken = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("access_token")
+                .asString();
+
+        Jwt decoded = jwtDecoder.decode(accessToken);
+        assertEquals("booking-orchestration-reconciler", decoded.getSubject());
+        assertTrue(SanitasJwtClaims.extractScopes(decoded).contains(SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE));
+        assertTrue(SanitasJwtClaims.extractRoles(decoded).isEmpty());
+        SanitasPrincipal principal = SanitasPrincipal.fromJwt(decoded);
+        assertTrue(principal.isSystemReconciler());
+        assertEquals("SYSTEM:booking-orchestration-reconciler", principal.auditActor());
     }
 
     @Test

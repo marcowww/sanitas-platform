@@ -25,6 +25,12 @@ spring:
             client-secret: ${ORCHESTRATOR_OAUTH2_CLIENT_SECRET:local-dev-orchestrator-secret}
             authorization-grant-type: client_credentials
             scope: internal:orchestrate
+          reconciler-m2m:
+            provider: sanitas-oidc
+            client-id: ${RECONCILER_OAUTH2_CLIENT_ID:booking-orchestration-reconciler}
+            client-secret: ${RECONCILER_OAUTH2_CLIENT_SECRET:local-dev-reconciler-secret}
+            authorization-grant-type: client_credentials
+            scope: internal:reconcile
         provider:
           sanitas-oidc:
             token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/token}

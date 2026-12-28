@@ -5,6 +5,7 @@ import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
 import jakarta.validation.Valid;
@@ -17,6 +18,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
@@ -28,7 +30,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/bookings")
 public class BookingController {
-    
+
     private final BookingService bookingService;
 
     @Autowired
@@ -37,86 +39,114 @@ public class BookingController {
     }
 
     @PostMapping
-    public ResponseEntity<BookingResponse> createBooking(@Valid @RequestBody CreateBookingRequest request) {
+    public ResponseEntity<BookingResponse> createBooking(
+            Authentication authentication,
+            @Valid @RequestBody CreateBookingRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         Booking booking = bookingService.createBooking(
-            request.getFacilityId(),
-            request.getShift(),
-            request.getStartTime(),
-            request.getEndTime(),
-            request.getGrade(),
-            request.getHourlyRate(),
-            request.getLocation(),
-            request.getSpecialRequirements(),
-            request.getRequiredQualifications()
-        );
-        
+                principal,
+                request.getOrganisationId(),
+                request.getFacilityId(),
+                request.getShift(),
+                request.getStartTime(),
+                request.getEndTime(),
+                request.getGrade(),
+                request.getHourlyRate(),
+                request.getLocation(),
+                request.getSpecialRequirements(),
+                request.getRequiredQualifications());
+
         return ResponseEntity.status(HttpStatus.CREATED).body(BookingResponse.from(booking));
     }
 
     @PutMapping("/{bookingId}")
-    public ResponseEntity<BookingResponse> updateBooking(@PathVariable UUID bookingId,
-                                               @Valid @RequestBody UpdateBookingRequest request) {
-        Booking booking = bookingService.updateBooking(bookingId, request.getUpdates(), request.getModificationReason());
+    public ResponseEntity<BookingResponse> updateBooking(
+            Authentication authentication,
+            @PathVariable UUID bookingId,
+            @Valid @RequestBody UpdateBookingRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Booking booking = bookingService.updateBooking(
+                principal, bookingId, request.getUpdates(), request.getModificationReason());
         return ResponseEntity.ok(BookingResponse.from(booking));
     }
 
     @PostMapping("/{bookingId}/cancel")
-    public ResponseEntity<Void> cancelBooking(@PathVariable UUID bookingId,
-                                            @Valid @RequestBody CancelBookingRequest request) {
-        bookingService.cancelBooking(bookingId, request.getCancellationReason(), request.getCancelledBy());
+    public ResponseEntity<Void> cancelBooking(
+            Authentication authentication,
+            @PathVariable UUID bookingId,
+            @Valid @RequestBody CancelBookingRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        bookingService.cancelBooking(principal, bookingId, request.getCancellationReason());
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{bookingId}/book")
     public ResponseEntity<Void> bookCarer(
+            Authentication authentication,
             @PathVariable UUID bookingId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
             @Valid @RequestBody BookCarerRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedIdempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
-        bookingService.bookCarer(bookingId, request.getCarerId(), request.getBookedBy(), normalizedIdempotencyKey);
+        bookingService.bookCarer(principal, bookingId, request.getCarerId(), normalizedIdempotencyKey);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{bookingId}/pullout")
     public ResponseEntity<Void> pulloutCarer(
+            Authentication authentication,
             @PathVariable UUID bookingId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
             @RequestHeader(value = IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, required = false) String expectedAssignmentToken,
             @Valid @RequestBody PulloutCarerRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedIdempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
         String normalizedAssignmentToken = IdempotencyKeys.normalizeOptionalAssignmentToken(expectedAssignmentToken);
         bookingService.pulloutCarer(
+                principal,
                 bookingId,
                 request.getCarerId(),
                 request.getPulloutReason(),
-                request.getPulloutBy(),
                 normalizedIdempotencyKey,
                 normalizedAssignmentToken);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{bookingId}/complete")
-    public ResponseEntity<BookingResponse> completeBooking(@PathVariable UUID bookingId) {
-        Booking booking = bookingService.completeBooking(bookingId);
+    public ResponseEntity<BookingResponse> completeBooking(
+            Authentication authentication,
+            @PathVariable UUID bookingId) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Booking booking = bookingService.completeBooking(principal, bookingId);
         return ResponseEntity.ok(BookingResponse.from(booking));
     }
 
     @GetMapping("/{bookingId}")
-    public ResponseEntity<BookingResponse> getBooking(@PathVariable UUID bookingId) {
-        Booking booking = bookingService.getBooking(bookingId);
-        return ResponseEntity.ok(BookingResponse.from(booking));
+    public ResponseEntity<BookingResponse> getBooking(
+            Authentication authentication,
+            @PathVariable UUID bookingId) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Booking booking = bookingService.getBooking(principal, bookingId);
+        return ResponseEntity.ok(BookingResponse.from(booking, principal));
     }
 
     @GetMapping
     public ResponseEntity<PageResponse<BookingResponse>> getAllBookings(
+            Authentication authentication,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        PageResponse<BookingResponse> bookings = bookingService.getBookings(page, size);
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        PageResponse<BookingResponse> bookings = bookingService.getBookings(principal, page, size);
         return ResponseEntity.ok(bookings);
     }
 
     // Request DTOs
     public static class CreateBookingRequest {
+        /**
+         * Optional organisationId; when supplied, must match the authenticated caller's {@code org_id} claim.
+         */
+        private UUID organisationId;
+
         @NotNull(message = "facilityId is required")
         private UUID facilityId;
 
@@ -159,6 +189,9 @@ public class BookingController {
         }
 
         // Getters and Setters
+        public UUID getOrganisationId() { return organisationId; }
+        public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
+
         public UUID getFacilityId() { return facilityId; }
         public void setFacilityId(UUID facilityId) { this.facilityId = facilityId; }
 
@@ -207,7 +240,10 @@ public class BookingController {
         @Size(max = 500, message = "cancellationReason must be at most 500 characters")
         private String cancellationReason;
 
-        @NotBlank(message = "cancelledBy is required")
+        /**
+         * Optional legacy field kept for backwards compatibility; ignored in favor of the
+         * authenticated JWT principal ({@code sub} or {@code SYSTEM:<client_id>}) (PF-34 / #26).
+         */
         @Size(max = 255, message = "cancelledBy must be at most 255 characters")
         private String cancelledBy;
 
@@ -222,7 +258,10 @@ public class BookingController {
         @NotNull(message = "carerId is required")
         private UUID carerId;
 
-        @NotBlank(message = "bookedBy is required")
+        /**
+         * Optional legacy field kept for backwards compatibility; ignored in favor of the
+         * authenticated JWT principal ({@code sub} or {@code SYSTEM:<client_id>}) (PF-34 / #26).
+         */
         @Size(max = 255, message = "bookedBy must be at most 255 characters")
         private String bookedBy;
 
@@ -241,7 +280,10 @@ public class BookingController {
         @Size(max = 500, message = "pulloutReason must be at most 500 characters")
         private String pulloutReason;
 
-        @NotBlank(message = "pulloutBy is required")
+        /**
+         * Optional legacy field kept for backwards compatibility; ignored in favor of the
+         * authenticated JWT principal ({@code sub} or {@code SYSTEM:<client_id>}) (PF-34 / #26).
+         */
         @Size(max = 255, message = "pulloutBy must be at most 255 characters")
         private String pulloutBy;
 

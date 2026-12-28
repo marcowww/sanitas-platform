@@ -24,7 +24,7 @@ public class BookingCancelled extends BookingEvent {
 
     public BookingCancelled(UUID bookingId, String cancellationReason, String cancelledBy,
                             UUID previouslyAssignedCarerId) {
-        super(bookingId, "BookingCancelled");
+        super(bookingId, "BookingCancelled", cancelledBy);
         this.cancellationReason = cancellationReason;
         this.cancelledBy = cancelledBy;
         this.previouslyAssignedCarerId = previouslyAssignedCarerId;

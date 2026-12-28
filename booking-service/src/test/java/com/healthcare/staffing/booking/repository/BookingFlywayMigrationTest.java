@@ -41,10 +41,11 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(4, result.migrationsExecuted);
-        assertEquals("4", result.targetSchemaVersion);
+        assertEquals(5, result.migrationsExecuted);
+        assertEquals("5", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
         UUID facilityId = UUID.randomUUID();
         Timestamp start = Timestamp.valueOf(LocalDateTime.of(2027, 5, 1, 8, 0));
         Timestamp end = Timestamp.valueOf(LocalDateTime.of(2027, 5, 1, 16, 0));
@@ -52,20 +53,23 @@ class BookingFlywayMigrationTest {
         try (Connection conn = ds.getConnection()) {
             // Valid OPEN booking succeeds and defaults optimistic locking version to 0
             try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
-                    "VALUES (?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'OPEN', ?)")) {
+                    "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at, created_by) " +
+                    "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'OPEN', ?, 'user-sub-1')")) {
                 ps.setObject(1, bookingId);
-                ps.setObject(2, facilityId);
-                ps.setTimestamp(3, start);
-                ps.setTimestamp(4, end);
-                ps.setTimestamp(5, start);
+                ps.setObject(2, orgId);
+                ps.setObject(3, facilityId);
+                ps.setTimestamp(4, start);
+                ps.setTimestamp(5, end);
+                ps.setTimestamp(6, start);
                 assertEquals(1, ps.executeUpdate());
             }
 
-            try (PreparedStatement ps = conn.prepareStatement("SELECT version, assignment_token FROM bookings WHERE id = ?")) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT organisation_id, created_by, version, assignment_token FROM bookings WHERE id = ?")) {
                 ps.setObject(1, bookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
+                    assertEquals(orgId, rs.getObject("organisation_id", UUID.class));
+                    assertEquals("user-sub-1", rs.getString("created_by"));
                     assertEquals(0L, rs.getLong("version"));
                     assertNull(rs.getString("assignment_token"));
                 }
@@ -93,13 +97,14 @@ class BookingFlywayMigrationTest {
             // Negative check 1: end_time <= start_time fails chk_bookings_time_range
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
-                        "VALUES (?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'OPEN', ?)")) {
+                        "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at, created_by) " +
+                        "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'OPEN', ?, 'user-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setObject(2, facilityId);
-                    ps.setTimestamp(3, end);
-                    ps.setTimestamp(4, start);
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setTimestamp(4, end);
                     ps.setTimestamp(5, start);
+                    ps.setTimestamp(6, start);
                     ps.executeUpdate();
                 }
             });
@@ -107,13 +112,14 @@ class BookingFlywayMigrationTest {
             // Negative check 2: non-positive hourly_rate fails chk_bookings_hourly_rate_positive
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
-                        "VALUES (?, ?, 'DAY', ?, ?, 'RN', 0.00, 'London', 'OPEN', ?)")) {
+                        "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at, created_by) " +
+                        "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', 0.00, 'London', 'OPEN', ?, 'user-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setObject(2, facilityId);
-                    ps.setTimestamp(3, start);
-                    ps.setTimestamp(4, end);
-                    ps.setTimestamp(5, start);
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setTimestamp(4, start);
+                    ps.setTimestamp(5, end);
+                    ps.setTimestamp(6, start);
                     ps.executeUpdate();
                 }
             });
@@ -121,13 +127,14 @@ class BookingFlywayMigrationTest {
             // Negative check 3: BOOKED without assigned_carer_id fails chk_bookings_assignment_status
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, assigned_carer_id, status, created_at) " +
-                        "VALUES (?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', NULL, 'BOOKED', ?)")) {
+                        "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, assigned_carer_id, status, created_at, created_by) " +
+                        "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', NULL, 'BOOKED', ?, 'user-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setObject(2, facilityId);
-                    ps.setTimestamp(3, start);
-                    ps.setTimestamp(4, end);
-                    ps.setTimestamp(5, start);
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setTimestamp(4, start);
+                    ps.setTimestamp(5, end);
+                    ps.setTimestamp(6, start);
                     ps.executeUpdate();
                 }
             });
@@ -135,13 +142,14 @@ class BookingFlywayMigrationTest {
             // Negative check 4: invalid status fails chk_bookings_status
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
-                        "VALUES (?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'UNKNOWN', ?)")) {
+                        "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at, created_by) " +
+                        "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', 35.00, 'London', 'UNKNOWN', ?, 'user-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setObject(2, facilityId);
-                    ps.setTimestamp(3, start);
-                    ps.setTimestamp(4, end);
-                    ps.setTimestamp(5, start);
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setTimestamp(4, start);
+                    ps.setTimestamp(5, end);
+                    ps.setTimestamp(6, start);
                     ps.executeUpdate();
                 }
             });
@@ -233,16 +241,18 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(3, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V4 executed");
-        assertEquals("4", migrateResult.targetSchemaVersion);
+        assertEquals(4, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V5 executed");
+        assertEquals("5", migrateResult.targetSchemaVersion);
 
-        // 3. Verify zero data loss across pre-existing bookings and qualifications
+        // 3. Verify zero data loss across pre-existing bookings and qualifications (and V5 legacy backfill)
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT hourly_rate, location, status, version, assignment_token FROM bookings WHERE id = ?")) {
+                    "SELECT organisation_id, created_by, hourly_rate, location, status, version, assignment_token FROM bookings WHERE id = ?")) {
                 ps.setObject(1, openBookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
+                    assertEquals(new UUID(0L, 0L), rs.getObject("organisation_id", UUID.class));
+                    assertEquals("SYSTEM:legacy", rs.getString("created_by"));
                     assertEquals(new BigDecimal("38.75"), rs.getBigDecimal("hourly_rate"));
                     assertEquals("Manchester", rs.getString("location"));
                     assertEquals("OPEN", rs.getString("status"));
@@ -285,13 +295,14 @@ class BookingFlywayMigrationTest {
             // 4. Confirm V2 constraints are now active on the migrated legacy database
             assertThrows(SQLException.class, () -> {
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO bookings (id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at) " +
-                        "VALUES (?, ?, 'DAY', ?, ?, 'RN', -5.00, 'London', 'OPEN', ?)")) {
+                        "INSERT INTO bookings (id, organisation_id, facility_id, shift_type, start_time, end_time, grade, hourly_rate, location, status, created_at, created_by) " +
+                        "VALUES (?, ?, ?, 'DAY', ?, ?, 'RN', -5.00, 'London', 'OPEN', ?, 'user-sub-1')")) {
                     ps.setObject(1, UUID.randomUUID());
-                    ps.setObject(2, facilityId);
-                    ps.setTimestamp(3, start);
-                    ps.setTimestamp(4, end);
-                    ps.setTimestamp(5, start);
+                    ps.setObject(2, UUID.randomUUID());
+                    ps.setObject(3, facilityId);
+                    ps.setTimestamp(4, start);
+                    ps.setTimestamp(5, end);
+                    ps.setTimestamp(6, start);
                     ps.executeUpdate();
                 }
             });

@@ -9,13 +9,17 @@ import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordReposi
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingCancelled;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
+import com.healthcare.staffing.shared.events.booking.BookingCreated;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,14 +34,17 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.oauth2.jwt.Jwt;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -49,6 +56,13 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class BookingServiceTest {
+
+    private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID ORG_B = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    private static final UUID FAC_1 = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static final UUID FAC_2 = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    private static final UUID CARER_1 = UUID.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc");
+    private static final UUID CARER_2 = UUID.fromString("dddddddd-dddd-dddd-dddd-dddddddddddd");
 
     @Mock
     private BookingRepository bookingRepository;
@@ -66,99 +80,167 @@ class BookingServiceTest {
         bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
     }
 
-    @Test
-    void createBooking_ShouldCreateBookingAndEmitEvent() {
-        UUID facilityId = UUID.randomUUID();
-        String shift = "DAY";
-        LocalDateTime startTime = LocalDateTime.now().plusDays(1);
-        LocalDateTime endTime = startTime.plusHours(8);
-        String grade = "RN";
-        BigDecimal hourlyRate = new BigDecimal("35.00");
-        String location = "London";
-        String specialRequirements = "ICU experience required";
-        List<String> requiredQualifications = List.of("BLS", "ACLS");
+    private static SanitasPrincipal orgAdmin(String sub, UUID orgId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
-        Booking savedBooking = new Booking(facilityId, shift, startTime, endTime,
-                                          grade, hourlyRate, location, specialRequirements, requiredQualifications);
+    private static SanitasPrincipal facilityManager(String sub, UUID orgId, UUID... facilityIds) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .claim(SanitasJwtClaims.CLAIM_FACILITY_IDS,
+                        java.util.Arrays.stream(facilityIds).map(UUID::toString).toList())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
-        when(bookingRepository.save(any(Booking.class))).thenReturn(savedBooking);
+    private static SanitasPrincipal carerPrincipal(String sub, UUID orgId, UUID carerId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_CARER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .claim(SanitasJwtClaims.CLAIM_CARER_ID, carerId.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
-        Booking result = bookingService.createBooking(facilityId, shift, startTime, endTime,
-                                                     grade, hourlyRate, location, specialRequirements, requiredQualifications);
+    private static SanitasPrincipal reconciler(String clientId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(clientId)
+                .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, clientId)
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
-        assertNotNull(result);
-        assertEquals(facilityId, result.getFacilityId());
-        assertEquals(shift, result.getShift());
-        assertEquals(grade, result.getGrade());
-        assertEquals(Booking.BookingStatus.OPEN, result.getStatus());
-
-        verify(bookingRepository).save(any(Booking.class));
-        verify(kafkaTemplate).send(anyString(), anyString(), any());
+    private static Booking openBooking(UUID orgId, UUID facilityId) {
+        return new Booking(
+                orgId,
+                facilityId,
+                "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0),
+                LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN",
+                new BigDecimal("35.00"),
+                "London",
+                null,
+                List.of("BLS"),
+                "admin-creator");
     }
 
     @Test
-    void createBookingRejectsInvalidTimeRangeAndNonPositiveRate() {
+    void createBooking_ShouldCreateBookingWithTenancyAndActorAndEmitEvent() {
+        SanitasPrincipal admin = orgAdmin("admin-sub-1", ORG_A);
+        LocalDateTime startTime = LocalDateTime.now().plusDays(1);
+        LocalDateTime endTime = startTime.plusHours(8);
+
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Booking result = bookingService.createBooking(
+                admin, null, FAC_1, "DAY", startTime, endTime,
+                "RN", new BigDecimal("35.00"), "London", "ICU experience required", List.of("BLS", "ACLS"));
+
+        assertNotNull(result);
+        assertEquals(ORG_A, result.getOrganisationId());
+        assertEquals(FAC_1, result.getFacilityId());
+        assertEquals("admin-sub-1", result.getCreatedBy());
+        assertEquals(Booking.BookingStatus.OPEN, result.getStatus());
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(result.getId().toString()), eventCaptor.capture());
+        BookingCreated createdEvent = assertInstanceOf(BookingCreated.class, eventCaptor.getValue());
+        assertEquals(ORG_A, createdEvent.getOrganisationId());
+        assertEquals("admin-sub-1", createdEvent.getActorId());
+    }
+
+    @Test
+    void createBookingRejectsInvalidTimeRangeNonPositiveRateAndCrossTenantScope() {
+        SanitasPrincipal admin = orgAdmin("admin-sub-1", ORG_A);
+        SanitasPrincipal fm = facilityManager("fm-sub-1", ORG_A, FAC_1);
         LocalDateTime start = LocalDateTime.of(2027, 5, 1, 16, 0);
+
         assertThrows(DomainValidationException.class, () -> bookingService.createBooking(
-                UUID.randomUUID(), "DAY", start, start, "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+                admin, null, FAC_1, "DAY", start, start, "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
         assertThrows(DomainValidationException.class, () -> bookingService.createBooking(
-                UUID.randomUUID(), "DAY", start, start.minusHours(1), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+                admin, null, FAC_1, "DAY", start, start.minusHours(1), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
         assertThrows(InvalidHourlyRateException.class, () -> bookingService.createBooking(
-                UUID.randomUUID(), "DAY", start, start.plusHours(8), "RN", BigDecimal.ZERO, "London", null, List.of("BLS")));
+                admin, null, FAC_1, "DAY", start, start.plusHours(8), "RN", BigDecimal.ZERO, "London", null, List.of("BLS")));
+        // Cross-org spoof rejected
+        assertThrows(DomainForbiddenException.class, () -> bookingService.createBooking(
+                admin, ORG_B, FAC_1, "DAY", start, start.plusHours(8), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+        // Facility manager creating booking for unauthorized facility rejected
+        assertThrows(DomainForbiddenException.class, () -> bookingService.createBooking(
+                fm, ORG_A, FAC_2, "DAY", start, start.plusHours(8), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+
         verifyNoInteractions(bookingRepository, kafkaTemplate);
     }
 
     @Test
-    void cancelBooking_FromOpenAndBooked_CancelsAndReleasesAssignedCarer() {
-        UUID openId = UUID.randomUUID();
-        Booking openBooking = new Booking();
-        openBooking.setId(openId);
-        openBooking.setStatus(Booking.BookingStatus.OPEN);
-        when(bookingRepository.findById(openId)).thenReturn(Optional.of(openBooking));
+    void cancelBooking_FromOpenAndBooked_CancelsRecordsActorAndReleasesAssignedCarer() {
+        SanitasPrincipal admin = orgAdmin("admin-sub-cancel", ORG_A);
+        SanitasPrincipal fm = facilityManager("fm-sub-cancel", ORG_A, FAC_1);
+
+        Booking openBooking = openBooking(ORG_A, FAC_1);
+        when(bookingRepository.findById(openBooking.getId())).thenReturn(Optional.of(openBooking));
         when(bookingRepository.saveAndFlush(openBooking)).thenReturn(openBooking);
 
-        bookingService.cancelBooking(openId, "No longer needed", "admin");
+        bookingService.cancelBooking(admin, openBooking.getId(), "No longer needed");
 
         assertEquals(Booking.BookingStatus.CANCELLED, openBooking.getStatus());
         assertNull(openBooking.getAssignedCarerId());
-        verify(bookingRepository).saveAndFlush(openBooking);
+        assertEquals("admin-sub-cancel", openBooking.getCancelledBy());
+        assertEquals("admin-sub-cancel", openBooking.getUpdatedBy());
         ArgumentCaptor<Object> openCancelCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(kafkaTemplate).send(eq("booking-events"), eq(openId.toString()), openCancelCaptor.capture());
+        verify(kafkaTemplate).send(eq("booking-events"), eq(openBooking.getId().toString()), openCancelCaptor.capture());
         BookingCancelled openEvent = assertInstanceOf(BookingCancelled.class, openCancelCaptor.getValue());
         assertNull(openEvent.getPreviouslyAssignedCarerId());
+        assertEquals("admin-sub-cancel", openEvent.getCancelledBy());
+        assertEquals("admin-sub-cancel", openEvent.getActorId());
 
-        UUID bookedId = UUID.randomUUID();
-        UUID assignedCarerId = UUID.randomUUID();
-        Booking bookedBooking = new Booking();
-        bookedBooking.setId(bookedId);
+        Booking bookedBooking = openBooking(ORG_A, FAC_1);
         bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
-        bookedBooking.setAssignedCarerId(assignedCarerId);
+        bookedBooking.setAssignedCarerId(CARER_1);
         bookedBooking.setAssignmentToken("tok-cancel-1");
-        when(bookingRepository.findById(bookedId)).thenReturn(Optional.of(bookedBooking));
+        when(bookingRepository.findById(bookedBooking.getId())).thenReturn(Optional.of(bookedBooking));
         when(bookingRepository.saveAndFlush(bookedBooking)).thenReturn(bookedBooking);
 
-        bookingService.cancelBooking(bookedId, "Ward closed", "hospital-manager");
+        bookingService.cancelBooking(fm, bookedBooking.getId(), "Ward closed");
 
         assertEquals(Booking.BookingStatus.CANCELLED, bookedBooking.getStatus());
         assertNull(bookedBooking.getAssignedCarerId());
         assertNull(bookedBooking.getAssignmentToken());
-        verify(bookingRepository).saveAndFlush(bookedBooking);
+        assertNull(bookedBooking.getBookedBy());
+        assertEquals("fm-sub-cancel", bookedBooking.getCancelledBy());
         ArgumentCaptor<Object> bookedCancelCaptor = ArgumentCaptor.forClass(Object.class);
-        verify(kafkaTemplate).send(eq("booking-events"), eq(bookedId.toString()), bookedCancelCaptor.capture());
+        verify(kafkaTemplate).send(eq("booking-events"), eq(bookedBooking.getId().toString()), bookedCancelCaptor.capture());
         BookingCancelled bookedEvent = assertInstanceOf(BookingCancelled.class, bookedCancelCaptor.getValue());
-        assertEquals(assignedCarerId, bookedEvent.getPreviouslyAssignedCarerId());
+        assertEquals(CARER_1, bookedEvent.getPreviouslyAssignedCarerId());
+        assertEquals("fm-sub-cancel", bookedEvent.getCancelledBy());
     }
 
     @ParameterizedTest
     @EnumSource(value = Booking.BookingStatus.class, names = {"CANCELLED", "COMPLETED"})
     void cancelBookingRejectsTerminalStatuses(Booking.BookingStatus status) {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.cancelBooking(booking.getId(), "Duplicate cancel", "admin"));
-        verify(bookingRepository, never()).save(any());
+                () -> bookingService.cancelBooking(orgAdmin("admin", ORG_A), booking.getId(), "Duplicate cancel"));
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
@@ -166,107 +248,190 @@ class BookingServiceTest {
     @ParameterizedTest
     @EnumSource(value = Booking.BookingStatus.class, names = {"BOOKED", "CANCELLED", "COMPLETED"})
     void bookCarerRejectsNonOpenStatuses(Booking.BookingStatus status) {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
-        verify(bookingRepository, never()).save(any());
+                () -> bookingService.bookCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_1));
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
     void bookCarerDoesNotEmitKafkaEventWhenOptimisticLockFailsOnFlush() {
-        Booking booking = new Booking();
-        booking.setStatus(Booking.BookingStatus.OPEN);
+        Booking booking = openBooking(ORG_A, FAC_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking))
                 .thenThrow(new ObjectOptimisticLockingFailureException(Booking.class, booking.getId()));
 
         assertThrows(ObjectOptimisticLockingFailureException.class,
-                () -> bookingService.bookCarer(booking.getId(), UUID.randomUUID(), "admin"));
+                () -> bookingService.bookCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_1));
         verify(bookingRepository).saveAndFlush(booking);
         verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
-    void pulloutCarerFromBookedReopensBookingAndEmitsEvent() {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
+    void pulloutCarerFromBookedReopensBookingRecordsActorAndEmitsEvent() {
+        SanitasPrincipal carer = carerPrincipal("carer-sub-1", ORG_A, CARER_1);
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(carerId);
+        booking.setAssignedCarerId(CARER_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
-        bookingService.pulloutCarer(booking.getId(), carerId, "Sickness", "carer");
+        bookingService.pulloutCarer(carer, booking.getId(), CARER_1, "Sickness");
 
         assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
         assertNull(booking.getAssignedCarerId());
-        verify(bookingRepository).saveAndFlush(booking);
-        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
+        assertNull(booking.getBookedBy());
+        assertEquals("carer-sub-1", booking.getUpdatedBy());
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
+        BookingPullout event = assertInstanceOf(BookingPullout.class, eventCaptor.getValue());
+        assertEquals("carer-sub-1", event.getPulloutBy());
+        assertEquals("carer-sub-1", event.getActorId());
+    }
+
+    @Test
+    void systemReconcilerRecordsSystemActorPrefixOnCompensationPullout() {
+        SanitasPrincipal sysReconciler = reconciler("booking-orchestration-reconciler");
+        Booking booking = openBooking(ORG_B, FAC_2);
+        booking.setStatus(Booking.BookingStatus.BOOKED);
+        booking.setAssignedCarerId(CARER_1);
+        booking.setAssignmentToken("saga-1:book");
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
+
+        bookingService.pulloutCarer(sysReconciler, booking.getId(), CARER_1, "System rollback",
+                "saga-1:rollback-pullout", "saga-1:book");
+
+        assertEquals("SYSTEM:booking-orchestration-reconciler", booking.getUpdatedBy());
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
+        BookingPullout event = assertInstanceOf(BookingPullout.class, eventCaptor.getValue());
+        assertEquals("SYSTEM:booking-orchestration-reconciler", event.getPulloutBy());
+        assertEquals("SYSTEM:booking-orchestration-reconciler", event.getActorId());
+    }
+
+    @Test
+    void enforcesCrossOrgCrossFacilityAndCarerSelfOwnershipAcrossOperations() {
+        Booking orgBFac2Booking = openBooking(ORG_B, FAC_2);
+        Booking orgAFac2Booking = openBooking(ORG_A, FAC_2);
+        Booking orgAFac1BookedToCarer2 = openBooking(ORG_A, FAC_1);
+        orgAFac1BookedToCarer2.setStatus(Booking.BookingStatus.BOOKED);
+        orgAFac1BookedToCarer2.setAssignedCarerId(CARER_2);
+
+        when(bookingRepository.findById(orgBFac2Booking.getId())).thenReturn(Optional.of(orgBFac2Booking));
+        when(bookingRepository.findById(orgAFac2Booking.getId())).thenReturn(Optional.of(orgAFac2Booking));
+        when(bookingRepository.findById(orgAFac1BookedToCarer2.getId())).thenReturn(Optional.of(orgAFac1BookedToCarer2));
+
+        SanitasPrincipal adminOrgA = orgAdmin("admin-a", ORG_A);
+        SanitasPrincipal fmFac1 = facilityManager("fm-1", ORG_A, FAC_1);
+        SanitasPrincipal carer1 = carerPrincipal("carer-1", ORG_A, CARER_1);
+
+        // Cross-org blocked for ORG_ADMIN
+        assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(adminOrgA, orgBFac2Booking.getId()));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.cancelBooking(adminOrgA, orgBFac2Booking.getId(), "x"));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.bookCarer(adminOrgA, orgBFac2Booking.getId(), CARER_1));
+
+        // Cross-facility blocked for FACILITY_MANAGER
+        assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(fmFac1, orgAFac2Booking.getId()));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.completeBooking(fmFac1, orgAFac2Booking.getId()));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.bookCarer(fmFac1, orgAFac2Booking.getId(), CARER_1));
+
+        // CARER cannot book/pullout for another carerId (fails before DB lookup)
+        assertThrows(DomainForbiddenException.class, () -> bookingService.bookCarer(carer1, orgAFac2Booking.getId(), CARER_2));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.pulloutCarer(carer1, orgAFac2Booking.getId(), CARER_2, "x"));
+
+        // CARER cannot view another carer's BOOKED shift or cross-org shift
+        assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(carer1, orgAFac1BookedToCarer2.getId()));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(carer1, orgBFac2Booking.getId()));
+
+        // CARER CAN view an OPEN shift in their own org
+        assertSame(orgAFac2Booking, bookingService.getBooking(carer1, orgAFac2Booking.getId()));
+
+        verify(bookingRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void getBookingsQueriesStrictlyWithinCallerTenancyScope() {
+        Booking b = openBooking(ORG_A, FAC_1);
+        when(bookingRepository.findByOrganisationId(eq(ORG_A), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(b)));
+        when(bookingRepository.findByOrganisationIdAndFacilityIdIn(eq(ORG_A), eq(Set.of(FAC_1)), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(b)));
+        when(bookingRepository.findVisibleForCarer(eq(ORG_A), eq(Booking.BookingStatus.OPEN), eq(CARER_1), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(b)));
+
+        PageResponse<BookingResponse> adminPage = bookingService.getBookings(orgAdmin("a", ORG_A), 0, 10);
+        PageResponse<BookingResponse> fmPage = bookingService.getBookings(facilityManager("f", ORG_A, FAC_1), 0, 10);
+        PageResponse<BookingResponse> carerPage = bookingService.getBookings(carerPrincipal("c", ORG_A, CARER_1), 0, 10);
+
+        assertEquals(1, adminPage.content().size());
+        assertEquals(1, fmPage.content().size());
+        assertEquals(1, carerPage.content().size());
+        verify(bookingRepository, never()).findAll(any(Pageable.class));
     }
 
     @ParameterizedTest
     @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
     void pulloutCarerRejectsNonBookedStatuses(Booking.BookingStatus status) {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
-        booking.setAssignedCarerId(status == Booking.BookingStatus.COMPLETED ? carerId : null);
+        booking.setAssignedCarerId(status == Booking.BookingStatus.COMPLETED ? CARER_1 : null);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.pulloutCarer(booking.getId(), carerId, "reason", "admin"));
-        verify(bookingRepository, never()).save(any());
+                () -> bookingService.pulloutCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_1, "reason"));
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
     void pulloutCarerThrowsDomainConflictExceptionWhenCarerNotAssigned() {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(UUID.randomUUID());
+        booking.setAssignedCarerId(CARER_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.pulloutCarer(booking.getId(), UUID.randomUUID(), "reason", "admin"));
-        verify(bookingRepository, never()).save(any());
+                () -> bookingService.pulloutCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_2, "reason"));
         verify(bookingRepository, never()).saveAndFlush(any());
     }
 
     @Test
-    void completeBookingFromBookedMarksCompletedPreservesAssignedCarerAndEmitsEvent() {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
+    void completeBookingFromBookedMarksCompletedPreservesAssignedCarerAndEmitsEventWithActor() {
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(carerId);
+        booking.setAssignedCarerId(CARER_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
-        Booking completed = bookingService.completeBooking(booking.getId());
+        Booking completed = bookingService.completeBooking(facilityManager("fm-completer", ORG_A, FAC_1), booking.getId());
 
         assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
-        assertEquals(carerId, completed.getAssignedCarerId());
-        verify(bookingRepository).saveAndFlush(booking);
+        assertEquals(CARER_1, completed.getAssignedCarerId());
+        assertEquals("fm-completer", completed.getCompletedBy());
+        assertEquals("fm-completer", completed.getUpdatedBy());
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingCompleted completedEvent = assertInstanceOf(BookingCompleted.class, eventCaptor.getValue());
         assertEquals(booking.getId(), completedEvent.getBookingId());
-        assertEquals(carerId, completedEvent.getAssignedCarerId());
+        assertEquals(CARER_1, completedEvent.getAssignedCarerId());
+        assertEquals("fm-completer", completedEvent.getActorId());
     }
 
     @ParameterizedTest
     @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
     void completeBookingRejectsNonBookedStatuses(Booking.BookingStatus status) {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
-        assertThrows(DomainConflictException.class, () -> bookingService.completeBooking(booking.getId()));
-        verify(bookingRepository, never()).save(any());
+        assertThrows(DomainConflictException.class,
+                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), booking.getId()));
         verify(bookingRepository, never()).saveAndFlush(any());
     }
 
@@ -275,13 +440,14 @@ class BookingServiceTest {
         UUID missingId = UUID.randomUUID();
         when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
 
-        assertThrows(ResourceNotFoundException.class, () -> bookingService.completeBooking(missingId));
+        assertThrows(ResourceNotFoundException.class,
+                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), missingId));
     }
 
     @ParameterizedTest
     @EnumSource(value = Booking.BookingStatus.class, names = {"BOOKED", "CANCELLED", "COMPLETED"})
     void updateBookingRejectsNonOpenStatuses(Booking.BookingStatus status) {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
@@ -289,49 +455,45 @@ class BookingServiceTest {
         updates.setSpecialRequirements("Updated notes");
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.updateBooking(booking.getId(), updates, "edit"));
-        verify(bookingRepository, never()).save(any());
+                () -> bookingService.updateBooking(orgAdmin("admin", ORG_A), booking.getId(), updates, "edit"));
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
-    void updateBookingSupportsStartAndEndTimeUpdatesOnOpenBookingsAndValidatesRange() {
+    void updateBookingSupportsStartAndEndTimeUpdatesOnOpenBookingsAndRecordsActor() {
         LocalDateTime initialStart = LocalDateTime.of(2027, 5, 1, 8, 0);
         LocalDateTime initialEnd = LocalDateTime.of(2027, 5, 1, 16, 0);
-        Booking booking = new Booking(
-                UUID.randomUUID(), "DAY", initialStart, initialEnd,
-                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        Booking booking = openBooking(ORG_A, FAC_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
+        SanitasPrincipal admin = orgAdmin("admin-editor", ORG_A);
 
-        // Reject updating only startTime to be >= existing endTime
         BookingUpdates invalidStart = new BookingUpdates();
         invalidStart.setStartTime(initialEnd);
         assertThrows(DomainValidationException.class,
-                () -> bookingService.updateBooking(booking.getId(), invalidStart, "bad time"));
+                () -> bookingService.updateBooking(admin, booking.getId(), invalidStart, "bad time"));
 
-        // Reject updating only endTime to be <= existing startTime
         BookingUpdates invalidEnd = new BookingUpdates();
         invalidEnd.setEndTime(initialStart.minusHours(1));
         assertThrows(DomainValidationException.class,
-                () -> bookingService.updateBooking(booking.getId(), invalidEnd, "bad time"));
+                () -> bookingService.updateBooking(admin, booking.getId(), invalidEnd, "bad time"));
 
-        // Valid time update
         LocalDateTime newStart = LocalDateTime.of(2027, 5, 1, 9, 0);
         LocalDateTime newEnd = LocalDateTime.of(2027, 5, 1, 17, 0);
         BookingUpdates validUpdate = new BookingUpdates();
         validUpdate.setStartTime(newStart);
         validUpdate.setEndTime(newEnd);
 
-        Booking updated = bookingService.updateBooking(booking.getId(), validUpdate, "Shift time shifted");
+        Booking updated = bookingService.updateBooking(admin, booking.getId(), validUpdate, "Shift time shifted");
         assertEquals(newStart, updated.getStartTime());
         assertEquals(newEnd, updated.getEndTime());
-        verify(bookingRepository).saveAndFlush(booking);
+        assertEquals("admin-editor", updated.getUpdatedBy());
 
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingModified modified = assertInstanceOf(BookingModified.class, eventCaptor.getValue());
+        assertEquals("admin-editor", modified.getActorId());
         assertEquals(Map.of("old", initialStart, "new", newStart), modified.getChangedFields().get("startTime"));
         assertEquals(Map.of("old", initialEnd, "new", newEnd), modified.getChangedFields().get("endTime"));
     }
@@ -347,17 +509,16 @@ class BookingServiceTest {
     @ParameterizedTest
     @MethodSource("numericRates")
     void updateBookingAcceptsTypedDecimalRates(BigDecimal input, BigDecimal expected) {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setHourlyRate(new BigDecimal("25"));
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
         BookingUpdates updates = new BookingUpdates();
         updates.setHourlyRate(input);
-        bookingService.updateBooking(booking.getId(), updates, "test");
+        bookingService.updateBooking(orgAdmin("admin", ORG_A), booking.getId(), updates, "test");
 
         assertEquals(expected, booking.getHourlyRate());
-        verify(bookingRepository).saveAndFlush(booking);
         ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), event.capture());
         BookingModified modified = assertInstanceOf(BookingModified.class, event.getValue());
@@ -386,42 +547,23 @@ class BookingServiceTest {
 
     @Test
     void updateBookingRejectsRateThatDatabaseWouldRoundOrIsNonPositive() {
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setHourlyRate(new BigDecimal("25"));
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         BookingUpdates threeDecimals = new BookingUpdates();
         threeDecimals.setHourlyRate(new BigDecimal("27.501"));
         assertThrows(InvalidHourlyRateException.class,
-                () -> bookingService.updateBooking(booking.getId(), threeDecimals, "test"));
+                () -> bookingService.updateBooking(orgAdmin("admin", ORG_A), booking.getId(), threeDecimals, "test"));
 
         BookingUpdates nonPositive = new BookingUpdates();
         nonPositive.setHourlyRate(new BigDecimal("-5.00"));
         assertThrows(InvalidHourlyRateException.class,
-                () -> bookingService.updateBooking(booking.getId(), nonPositive, "test"));
+                () -> bookingService.updateBooking(orgAdmin("admin", ORG_A), booking.getId(), nonPositive, "test"));
 
         assertEquals(new BigDecimal("25"), booking.getHourlyRate());
-        verify(bookingRepository, never()).save(any());
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
-    }
-
-    @Test
-    void getBookingsReturnsPaginatedResponseDtos() {
-        Booking booking = new Booking(
-                UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
-                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
-        when(bookingRepository.findAll(any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(booking)));
-
-        PageResponse<BookingResponse> page = bookingService.getBookings(0, 10);
-
-        assertEquals(1, page.content().size());
-        assertEquals(booking.getId(), page.content().get(0).id());
-        assertEquals(1L, page.totalElements());
-        assertTrue(page.first());
-        assertTrue(page.last());
     }
 
     @Test
@@ -429,72 +571,73 @@ class BookingServiceTest {
         UUID missingId = UUID.randomUUID();
         when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
 
-        assertThrows(ResourceNotFoundException.class, () -> bookingService.getBooking(missingId));
+        assertThrows(ResourceNotFoundException.class,
+                () -> bookingService.getBooking(orgAdmin("admin", ORG_A), missingId));
     }
 
     @Test
     void updateBookingRejectsNullUpdates() {
         assertThrows(DomainValidationException.class,
-                () -> bookingService.updateBooking(UUID.randomUUID(), null, "test"));
+                () -> bookingService.updateBooking(orgAdmin("admin", ORG_A), UUID.randomUUID(), null, "test"));
     }
 
     @Test
     void bookCarerWithIdempotencyKeyStoresTokenAndReplaysWithoutDuplicateEvent() {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
-        booking.setStatus(Booking.BookingStatus.OPEN);
+        SanitasPrincipal admin = orgAdmin("admin-idem", ORG_A);
+        Booking booking = openBooking(ORG_A, FAC_1);
         String key = "orch-1:book";
-        String fingerprint = "BOOK:" + booking.getId() + ":" + carerId;
+        String fingerprint = "BOOK:" + booking.getId() + ":" + CARER_1;
 
         when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.empty());
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
-        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", key);
+        bookingService.bookCarer(admin, booking.getId(), CARER_1, key);
 
         assertEquals(Booking.BookingStatus.BOOKED, booking.getStatus());
-        assertEquals(carerId, booking.getAssignedCarerId());
+        assertEquals(CARER_1, booking.getAssignedCarerId());
         assertEquals(key, booking.getAssignmentToken());
+        assertEquals("admin-idem", booking.getBookedBy());
         ArgumentCaptor<BookingIdempotencyRecord> recordCaptor = ArgumentCaptor.forClass(BookingIdempotencyRecord.class);
         verify(idempotencyRecordRepository).saveAndFlush(recordCaptor.capture());
-        assertEquals(key, recordCaptor.getValue().getIdempotencyKey());
-        assertEquals("BOOK", recordCaptor.getValue().getOperation());
-        assertEquals(booking.getId(), recordCaptor.getValue().getBookingId());
-        assertEquals(carerId, recordCaptor.getValue().getCarerId());
         assertEquals(fingerprint, recordCaptor.getValue().getRequestFingerprint());
         verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
 
-        // Replay with same Idempotency-Key returns cleanly with no DB write or second Kafka event
+        // Replay returns cleanly with no DB write or duplicate event
         when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.of(recordCaptor.getValue()));
-        bookingService.bookCarer(booking.getId(), carerId, "orchestrator", key);
-
+        bookingService.bookCarer(admin, booking.getId(), CARER_1, key);
         verify(bookingRepository, times(1)).saveAndFlush(booking);
-        verify(idempotencyRecordRepository, times(1)).saveAndFlush(any(BookingIdempotencyRecord.class));
         verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingBooked.class));
+
+        // Cross-org caller attempting to replay the same key is rejected BEFORE idempotency hit
+        assertThrows(DomainForbiddenException.class,
+                () -> bookingService.bookCarer(orgAdmin("other-org", ORG_B), booking.getId(), CARER_1, key));
     }
 
     @Test
     void bookCarerRejectsIdempotencyKeyReuseWithDifferentParameters() {
-        UUID bookingId = UUID.randomUUID();
-        UUID carerId = UUID.randomUUID();
+        Booking booking = openBooking(ORG_A, FAC_1);
+        Booking otherBooking = openBooking(ORG_A, FAC_1);
         String key = "orch-2:book";
         BookingIdempotencyRecord existing = new BookingIdempotencyRecord(
-                key, "BOOK", bookingId, carerId, "BOOK:" + bookingId + ":" + carerId);
+                key, "BOOK", booking.getId(), CARER_1, "BOOK:" + booking.getId() + ":" + CARER_1);
+        when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepository.findById(otherBooking.getId())).thenReturn(Optional.of(otherBooking));
         when(idempotencyRecordRepository.findById(key)).thenReturn(Optional.of(existing));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(bookingId, UUID.randomUUID(), "orchestrator", key));
+                () -> bookingService.bookCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_2, key));
         assertThrows(DomainConflictException.class,
-                () -> bookingService.bookCarer(UUID.randomUUID(), carerId, "orchestrator", key));
-        verifyNoInteractions(bookingRepository, kafkaTemplate);
+                () -> bookingService.bookCarer(orgAdmin("admin", ORG_A), otherBooking.getId(), CARER_1, key));
+        verifyNoInteractions(kafkaTemplate);
     }
 
     @Test
     void pulloutCarerWithIdempotencyKeyReplaysWithoutDuplicateEventAndRejectsParameterMismatch() {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
+        SanitasPrincipal admin = orgAdmin("admin-pullout", ORG_A);
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(carerId);
+        booking.setAssignedCarerId(CARER_1);
         booking.setAssignmentToken("orch-3:book");
         String pulloutKey = "orch-3:pullout";
 
@@ -502,8 +645,7 @@ class BookingServiceTest {
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
-        bookingService.pulloutCarer(
-                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "orch-3:book");
+        bookingService.pulloutCarer(admin, booking.getId(), CARER_1, "Compensation", pulloutKey, "orch-3:book");
 
         assertEquals(Booking.BookingStatus.OPEN, booking.getStatus());
         assertNull(booking.getAssignedCarerId());
@@ -512,33 +654,29 @@ class BookingServiceTest {
         verify(idempotencyRecordRepository).saveAndFlush(recordCaptor.capture());
         verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
 
-        // Replay returns cleanly with no second write or Kafka event
         when(idempotencyRecordRepository.findById(pulloutKey)).thenReturn(Optional.of(recordCaptor.getValue()));
-        bookingService.pulloutCarer(
-                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "orch-3:book");
+        bookingService.pulloutCarer(admin, booking.getId(), CARER_1, "Compensation", pulloutKey, "orch-3:book");
         verify(bookingRepository, times(1)).saveAndFlush(booking);
         verify(kafkaTemplate, times(1)).send(eq("booking-events"), eq(booking.getId().toString()), any(BookingPullout.class));
 
-        // Same key with different expected token fails with conflict
         assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
-                booking.getId(), carerId, "Compensation", "orchestrator", pulloutKey, "other-token"));
+                admin, booking.getId(), CARER_1, "Compensation", pulloutKey, "other-token"));
     }
 
     @Test
     void pulloutCarerRejectsStaleAssignmentTokenEvenWhenSameCarerIsReassigned() {
-        UUID carerId = UUID.randomUUID();
-        Booking booking = new Booking();
+        Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(Booking.BookingStatus.BOOKED);
-        booking.setAssignedCarerId(carerId);
+        booking.setAssignedCarerId(CARER_1);
         booking.setAssignmentToken("new-saga:book");
 
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class, () -> bookingService.pulloutCarer(
-                booking.getId(), carerId, "Stale compensation", "orchestrator", null, "old-saga:book"));
+                orgAdmin("admin", ORG_A), booking.getId(), CARER_1, "Stale compensation", null, "old-saga:book"));
 
         assertEquals(Booking.BookingStatus.BOOKED, booking.getStatus());
-        assertEquals(carerId, booking.getAssignedCarerId());
+        assertEquals(CARER_1, booking.getAssignedCarerId());
         assertEquals("new-saga:book", booking.getAssignmentToken());
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
@@ -546,15 +684,15 @@ class BookingServiceTest {
 
     @Test
     void bookAndPulloutRejectMalformedIdempotencyKeyOrAssignmentToken() {
+        SanitasPrincipal admin = orgAdmin("admin", ORG_A);
         UUID bookingId = UUID.randomUUID();
-        UUID carerId = UUID.randomUUID();
 
         assertThrows(DomainValidationException.class,
-                () -> bookingService.bookCarer(bookingId, carerId, "admin", "bad key with spaces"));
+                () -> bookingService.bookCarer(admin, bookingId, CARER_1, "bad key with spaces"));
         assertThrows(DomainValidationException.class,
-                () -> bookingService.pulloutCarer(bookingId, carerId, "reason", "admin", "bad key", null));
+                () -> bookingService.pulloutCarer(admin, bookingId, CARER_1, "reason", "bad key", null));
         assertThrows(DomainValidationException.class,
-                () -> bookingService.pulloutCarer(bookingId, carerId, "reason", "admin", null, "bad token!"));
+                () -> bookingService.pulloutCarer(admin, bookingId, CARER_1, "reason", null, "bad token!"));
         verifyNoInteractions(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
     }
 }

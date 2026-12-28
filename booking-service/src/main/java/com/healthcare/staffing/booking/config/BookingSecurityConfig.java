@@ -64,12 +64,16 @@ public class BookingSecurityConfig {
                                         AUTHORITY_FACILITY_MANAGER,
                                         AUTHORITY_CARER,
                                         SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)
-                        .requestMatchers(HttpMethod.GET, "/api/bookings", "/api/bookings/**")
+                        .requestMatchers(HttpMethod.GET, "/api/bookings")
+                                .hasAnyAuthority(
+                                        AUTHORITY_ORG_ADMIN,
+                                        AUTHORITY_FACILITY_MANAGER,
+                                        AUTHORITY_CARER)
+                        .requestMatchers(HttpMethod.GET, "/api/bookings/**")
                                 .hasAnyAuthority(
                                         AUTHORITY_ORG_ADMIN,
                                         AUTHORITY_FACILITY_MANAGER,
                                         AUTHORITY_CARER,
-                                        SanitasJwtClaims.AUTHORITY_SCOPE_ORCHESTRATE,
                                         SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)
                         .anyRequest().authenticated());
 

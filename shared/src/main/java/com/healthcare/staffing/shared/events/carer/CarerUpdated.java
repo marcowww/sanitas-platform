@@ -18,7 +18,11 @@ public class CarerUpdated extends CarerEvent {
     }
 
     public CarerUpdated(UUID carerId, Map<String, Object> changedFields, String updateReason) {
-        super(carerId, "CarerUpdated");
+        this(carerId, changedFields, updateReason, null);
+    }
+
+    public CarerUpdated(UUID carerId, Map<String, Object> changedFields, String updateReason, String actorId) {
+        super(carerId, "CarerUpdated", actorId);
         this.changedFields = changedFields;
         this.updateReason = updateReason;
     }

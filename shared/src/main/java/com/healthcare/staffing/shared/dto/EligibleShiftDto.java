@@ -7,6 +7,7 @@ import java.util.UUID;
 
 public class EligibleShiftDto {
     private UUID bookingId;
+    private UUID organisationId;
     private UUID facilityId;
     private String facilityName;
     private String shift;
@@ -27,7 +28,16 @@ public class EligibleShiftDto {
                            LocalDateTime startTime, LocalDateTime endTime, String grade,
                            BigDecimal hourlyRate, String location, String specialRequirements,
                            List<String> requiredQualifications, String status, Double distanceKm) {
+        this(bookingId, null, facilityId, facilityName, shift, startTime, endTime, grade,
+                hourlyRate, location, specialRequirements, requiredQualifications, status, distanceKm);
+    }
+
+    public EligibleShiftDto(UUID bookingId, UUID organisationId, UUID facilityId, String facilityName, String shift,
+                           LocalDateTime startTime, LocalDateTime endTime, String grade,
+                           BigDecimal hourlyRate, String location, String specialRequirements,
+                           List<String> requiredQualifications, String status, Double distanceKm) {
         this.bookingId = bookingId;
+        this.organisationId = organisationId;
         this.facilityId = facilityId;
         this.facilityName = facilityName;
         this.shift = shift;
@@ -45,6 +55,9 @@ public class EligibleShiftDto {
     // Getters and Setters
     public UUID getBookingId() { return bookingId; }
     public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
+
+    public UUID getOrganisationId() { return organisationId; }
+    public void setOrganisationId(UUID organisationId) { this.organisationId = organisationId; }
 
     public UUID getFacilityId() { return facilityId; }
     public void setFacilityId(UUID facilityId) { this.facilityId = facilityId; }

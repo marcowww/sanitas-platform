@@ -7,6 +7,8 @@ import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingCancelled;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +21,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -26,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,6 +60,19 @@ import static org.mockito.Mockito.verify;
         "spring.jpa.hibernate.ddl-auto=validate"
 })
 class BookingConcurrencyTest {
+
+    private static final UUID ORG_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
+
+    private static SanitasPrincipal adminPrincipal(String sub) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
 
     @Autowired
     private BookingRepository bookingRepository;
@@ -95,9 +112,9 @@ class BookingConcurrencyTest {
                 bookingId,
                 0L,
                 "carer1",
-                () -> bookingService.bookCarer(bookingId, carer1, "coordinator-1"),
+                () -> bookingService.bookCarer(adminPrincipal("coordinator-1"), bookingId, carer1),
                 "carer2",
-                () -> bookingService.bookCarer(bookingId, carer2, "coordinator-2")
+                () -> bookingService.bookCarer(adminPrincipal("coordinator-2"), bookingId, carer2)
         );
 
         assertEquals(1, outcome.winners().size(), "Exactly one concurrent assignment must succeed");
@@ -131,9 +148,9 @@ class BookingConcurrencyTest {
                 bookingId,
                 0L,
                 "bookCarer",
-                () -> bookingService.bookCarer(bookingId, carerId, "coordinator"),
+                () -> bookingService.bookCarer(adminPrincipal("coordinator"), bookingId, carerId),
                 "updateBooking",
-                () -> bookingService.updateBooking(bookingId, rateUpdate, "rate increase")
+                () -> bookingService.updateBooking(adminPrincipal("coordinator"), bookingId, rateUpdate, "rate increase")
         );
 
         assertEquals(1, outcome.winners().size(), "Exactly one concurrent mutation must succeed");
@@ -180,9 +197,9 @@ class BookingConcurrencyTest {
                 bookingId,
                 1L,
                 "cancelBooking",
-                () -> bookingService.cancelBooking(bookingId, "Ward closed", "hospital"),
+                () -> bookingService.cancelBooking(adminPrincipal("hospital"), bookingId, "Ward closed"),
                 "completeBooking",
-                () -> bookingService.completeBooking(bookingId)
+                () -> bookingService.completeBooking(adminPrincipal("hospital"), bookingId)
         );
 
         assertEquals(1, outcome.winners().size(), "Exactly one terminal transition must succeed");
@@ -213,6 +230,7 @@ class BookingConcurrencyTest {
     private UUID createOpenBooking(BigDecimal hourlyRate) {
         return transactionTemplate.execute(status -> {
             Booking booking = new Booking(
+                    ORG_ID,
                     UUID.randomUUID(),
                     "DAY",
                     LocalDateTime.of(2027, 6, 1, 8, 0),
@@ -221,7 +239,8 @@ class BookingConcurrencyTest {
                     hourlyRate,
                     "London",
                     null,
-                    List.of("BLS")
+                    List.of("BLS"),
+                    "admin-setup"
             );
             return bookingRepository.saveAndFlush(booking).getId();
         });

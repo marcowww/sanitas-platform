@@ -44,6 +44,8 @@ public class ViewProjectionService {
         try {
             String jsonValue = objectMapper.writeValueAsString(eligibleShifts);
             redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+            // Keep CarerData ownership metadata alive at least as long as the shift list
+            redisTemplate.expire(CARER_DATA_PREFIX + carerId.toString(), PROJECTION_TTL);
         } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize eligible shifts for carer: " + carerId, e);
         }
@@ -57,6 +59,8 @@ public class ViewProjectionService {
         try {
             String jsonValue = objectMapper.writeValueAsString(eligibleCarers);
             redisTemplate.opsForValue().set(key, jsonValue, PROJECTION_TTL);
+            // Keep BookingData ownership metadata alive at least as long as the eligible-carer list
+            redisTemplate.expire(BOOKING_DATA_PREFIX + bookingId.toString(), PROJECTION_TTL);
         } catch (JacksonException e) {
             throw new RuntimeException("Failed to serialize eligible carers for shift: " + bookingId, e);
         }

@@ -8,9 +8,15 @@ import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.events.carer.CarerUpdated;
+import com.healthcare.staffing.shared.events.carer.NewCarer;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -18,8 +24,10 @@ import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -43,6 +51,32 @@ import static org.mockito.Mockito.verify;
 })
 class CarerServiceIntegrationTest {
 
+    private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID ORG_B = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
+    private static SanitasPrincipal orgAdmin(String sub, UUID orgId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
+
+    private static SanitasPrincipal carerPrincipal(String sub, UUID orgId, UUID carerId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_CARER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .claim(SanitasJwtClaims.CLAIM_CARER_ID, carerId.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+    }
+
     @Autowired
     private CarerRepository carerRepository;
 
@@ -62,49 +96,128 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-sub-1", ORG_A);
         Carer carer = carerService.createCarer(
+                admin, null,
                 "Synthetic", "Carer", "synthetic.carer@example.test", "+440000000000",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
-        verify(kafkaTemplate).send(eq("carer-events"), eq(carer.getId().toString()), any());
+        assertEquals(ORG_A, carer.getOrganisationId());
+        assertEquals("admin-sub-1", carer.getCreatedBy());
+        ArgumentCaptor<Object> createEventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("carer-events"), eq(carer.getId().toString()), createEventCaptor.capture());
+        NewCarer createdEvent = assertInstanceOf(NewCarer.class, createEventCaptor.getValue());
+        assertEquals(ORG_A, createdEvent.getOrganisationId());
+        assertEquals("admin-sub-1", createdEvent.getActorId());
 
         UUID bookingId = UUID.randomUUID();
         LocalDateTime start = LocalDateTime.of(2027, 4, 1, 8, 0);
         LocalDateTime end = LocalDateTime.of(2027, 4, 1, 16, 0);
 
-        carerService.blockAvailability(carer.getId(), start, end, bookingId, "synthetic-admin");
-        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId);
+        var blocks = carerService.getCarerAvailabilityBlocks(admin, carer.getId());
+        assertEquals(1, blocks.size());
+        assertEquals("admin-sub-1", blocks.getFirst().getBlockedBy());
 
         DomainConflictException overlap = assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID(), "synthetic-admin"));
+                carerService.blockAvailability(admin, carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID()));
         assertTrue(overlap.getMessage().contains("overlapping"));
 
         assertThrows(DomainValidationException.class, () ->
-                carerService.blockAvailability(carer.getId(), end, start, UUID.randomUUID(), "synthetic-admin"));
+                carerService.blockAvailability(admin, carer.getId(), end, start, UUID.randomUUID()));
 
         CarerUpdates updates = new CarerUpdates();
         updates.setMaxTravelDistance(75);
         updates.setQualifications(List.of("BLS", "ACLS"));
-        Carer updated = carerService.updateCarer(carer.getId(), updates, "Relocated");
+        Carer updated = carerService.updateCarer(admin, carer.getId(), updates, "Relocated");
         assertEquals(75, updated.getMaxTravelDistance());
+        assertEquals("admin-sub-1", updated.getUpdatedBy());
         entityManager.flush();
         entityManager.clear();
 
         CarerUpdates secondUpdate = new CarerUpdates();
         secondUpdate.setQualifications(List.of("ICU"));
-        carerService.updateCarer(carer.getId(), secondUpdate, "Updated quals");
+        carerService.updateCarer(admin, carer.getId(), secondUpdate, "Updated quals");
         entityManager.flush();
         entityManager.clear();
 
         Carer reloaded = carerRepository.findById(carer.getId()).orElseThrow();
         assertEquals(List.of("ICU"), reloaded.getQualifications());
 
-        PageResponse<CarerResponse> page = carerService.getCarers(0, 10);
+        PageResponse<CarerResponse> page = carerService.getCarers(admin, 0, 10);
         assertEquals(1, page.content().size());
         assertEquals(75, page.content().get(0).maxTravelDistance());
+        assertEquals(ORG_A, page.content().get(0).organisationId());
+
+        // Cross-org admin sees 0 carers in ORG_B and cannot read/mutate ORG_A carer
+        SanitasPrincipal orgBAdmin = orgAdmin("admin-b", ORG_B);
+        assertEquals(0, carerService.getCarers(orgBAdmin, 0, 10).totalElements());
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(orgBAdmin, carer.getId()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(orgBAdmin, carer.getId()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.blockAvailability(orgBAdmin, carer.getId(), start.plusDays(3), end.plusDays(3), UUID.randomUUID()));
+
+        // Carer self-scoping: can read/update own contact fields and travel preference within the SaaS cap,
+        // CANNOT read another carer or self-modify admin-verified fields (status, grade, qualifications, visaStatus)
+        SanitasPrincipal selfCarer = carerPrincipal("carer-self-sub", ORG_A, carer.getId());
+        SanitasPrincipal otherCarer = carerPrincipal("carer-other-sub", ORG_A, UUID.randomUUID());
+        assertEquals(carer.getId(), carerService.getCarer(selfCarer, carer.getId()).getId());
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(otherCarer, carer.getId()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(otherCarer, carer.getId()));
+
+        CarerUpdates selfContactAndDistanceUpdate = new CarerUpdates();
+        selfContactAndDistanceUpdate.setPhone("+440000000099");
+        selfContactAndDistanceUpdate.setMaxTravelDistance(60);
+        Carer updatedBySelf = carerService.updateCarer(
+                selfCarer, carer.getId(), selfContactAndDistanceUpdate, "Updated phone and travel radius");
+        assertEquals("+440000000099", updatedBySelf.getPhone());
+        assertEquals(60, updatedBySelf.getMaxTravelDistance());
+        assertEquals("carer-self-sub", updatedBySelf.getUpdatedBy());
+
+        CarerUpdates statusEscalation = new CarerUpdates();
+        statusEscalation.setStatus(Carer.CarerStatus.ACTIVE);
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), statusEscalation, "self-promote"));
+
+        CarerUpdates gradeEscalation = new CarerUpdates();
+        gradeEscalation.setGrade("Senior RN");
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), gradeEscalation, "self-grade"));
+
+        CarerUpdates qualEscalation = new CarerUpdates();
+        qualEscalation.setQualifications(List.of("ICU", "ACLS"));
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), qualEscalation, "self-qual"));
+
+        CarerUpdates visaEscalation = new CarerUpdates();
+        visaEscalation.setVisaStatus("CITIZEN");
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), visaEscalation, "self-visa"));
+
+        // Exceeding the SaaS maxTravelDistance ceiling is rejected with 400 validation error
+        CarerUpdates overCapDistance = new CarerUpdates();
+        overCapDistance.setMaxTravelDistance(CarerService.DEFAULT_MAX_TRAVEL_DISTANCE_LIMIT + 1);
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(selfCarer, carer.getId(), overCapDistance, "over-cap"));
+        assertThrows(DomainValidationException.class,
+                () -> carerService.updateCarer(admin, carer.getId(), overCapDistance, "over-cap-admin"));
+
+        // Facility manager without facility_ids claim fails closed on carer operations
+        SanitasPrincipal unscopedFm = SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("fm-no-facilities")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_A.toString())
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarers(unscopedFm, 0, 10));
+        assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(unscopedFm, carer.getId()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.createCarer(
+                unscopedFm, null, "Blocked", "FM", "blocked.fm@example.test", "+440000000088",
+                "London", "RN", List.of("BLS"), "CITIZEN", 25));
 
         assertThrows(ResourceNotFoundException.class, () ->
-                carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "synthetic-admin"));
+                carerService.unblockAvailability(admin, carer.getId(), UUID.randomUUID()));
     }
 
     @Test
@@ -114,18 +227,20 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-status", ORG_A);
         Carer carer = carerService.createCarer(
+                admin, null,
                 "Status", "Carer", "status.carer@example.test", "+440000000009",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
         UUID existingBookingId = UUID.randomUUID();
         LocalDateTime start = LocalDateTime.of(2027, 6, 1, 8, 0);
         LocalDateTime end = LocalDateTime.of(2027, 6, 1, 16, 0);
-        carerService.blockAvailability(carer.getId(), start, end, existingBookingId, "admin");
+        carerService.blockAvailability(admin, carer.getId(), start, end, existingBookingId);
         entityManager.flush();
         entityManager.clear();
 
         // Suspend carer: new availability blocks must be rejected, but unblocking an existing block still works
-        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
+        carerService.updateCarerStatus(admin, carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance hold");
         entityManager.flush();
         entityManager.clear();
 
@@ -133,27 +248,27 @@ class CarerServiceIntegrationTest {
         assertEquals(Carer.CarerStatus.SUSPENDED, suspended.getStatus());
 
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), start.plusDays(1), end.plusDays(1), UUID.randomUUID(), "admin"));
+                carerService.blockAvailability(admin, carer.getId(), start.plusDays(1), end.plusDays(1), UUID.randomUUID()));
 
         // Existing shift pullout/cancellation must still be able to release the block
-        carerService.unblockAvailability(carer.getId(), existingBookingId, "admin");
+        carerService.unblockAvailability(admin, carer.getId(), existingBookingId);
         entityManager.flush();
         entityManager.clear();
-        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+        assertTrue(carerService.getCarerAvailabilityBlocks(admin, carer.getId()).isEmpty());
 
         // INACTIVE carer also cannot accept new availability blocks
-        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.INACTIVE, "On leave");
+        carerService.updateCarerStatus(admin, carer.getId(), Carer.CarerStatus.INACTIVE, "On leave");
         entityManager.flush();
         entityManager.clear();
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID(), "admin"));
+                carerService.blockAvailability(admin, carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID()));
 
         // Reinstating to ACTIVE allows blocking again
-        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.ACTIVE, "Cleared");
+        carerService.updateCarerStatus(admin, carer.getId(), Carer.CarerStatus.ACTIVE, "Cleared");
         entityManager.flush();
         entityManager.clear();
-        carerService.blockAvailability(carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID(), "admin");
-        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+        carerService.blockAvailability(admin, carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID());
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
     }
 
     @Test
@@ -163,59 +278,61 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-boundary", ORG_A);
         Carer carer = carerService.createCarer(
+                admin, null,
                 "Boundary", "Carer", "boundary.carer@example.test", "+440000000010",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
         LocalDateTime baseStart = LocalDateTime.of(2027, 4, 10, 8, 0);
         LocalDateTime baseEnd = LocalDateTime.of(2027, 4, 10, 16, 0);
-        carerService.blockAvailability(carer.getId(), baseStart, baseEnd, UUID.randomUUID(), "synthetic-admin");
+        carerService.blockAvailability(admin, carer.getId(), baseStart, baseEnd, UUID.randomUUID());
 
         // Exact overlap [08:00, 16:00)
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), baseStart, baseEnd, UUID.randomUUID(), "synthetic-admin"));
+                carerService.blockAvailability(admin, carer.getId(), baseStart, baseEnd, UUID.randomUUID()));
 
         // Partial start overlap [06:00, 10:00)
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(),
+                carerService.blockAvailability(admin, carer.getId(),
                         LocalDateTime.of(2027, 4, 10, 6, 0),
                         LocalDateTime.of(2027, 4, 10, 10, 0),
-                        UUID.randomUUID(), "synthetic-admin"));
+                        UUID.randomUUID()));
 
         // Partial end overlap [14:00, 18:00)
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(),
+                carerService.blockAvailability(admin, carer.getId(),
                         LocalDateTime.of(2027, 4, 10, 14, 0),
                         LocalDateTime.of(2027, 4, 10, 18, 0),
-                        UUID.randomUUID(), "synthetic-admin"));
+                        UUID.randomUUID()));
 
         // Contained interval [10:00, 14:00)
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(),
+                carerService.blockAvailability(admin, carer.getId(),
                         LocalDateTime.of(2027, 4, 10, 10, 0),
                         LocalDateTime.of(2027, 4, 10, 14, 0),
-                        UUID.randomUUID(), "synthetic-admin"));
+                        UUID.randomUUID()));
 
         // Enclosing interval [06:00, 18:00)
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(),
+                carerService.blockAvailability(admin, carer.getId(),
                         LocalDateTime.of(2027, 4, 10, 6, 0),
                         LocalDateTime.of(2027, 4, 10, 18, 0),
-                        UUID.randomUUID(), "synthetic-admin"));
+                        UUID.randomUUID()));
 
         // Back-to-back shift starting exactly at previous endTime [16:00, 22:00) SUCCEEDS
-        carerService.blockAvailability(carer.getId(),
+        carerService.blockAvailability(admin, carer.getId(),
                 LocalDateTime.of(2027, 4, 10, 16, 0),
                 LocalDateTime.of(2027, 4, 10, 22, 0),
-                UUID.randomUUID(), "synthetic-admin");
+                UUID.randomUUID());
 
         // Back-to-back shift ending exactly at previous startTime [04:00, 08:00) SUCCEEDS
-        carerService.blockAvailability(carer.getId(),
+        carerService.blockAvailability(admin, carer.getId(),
                 LocalDateTime.of(2027, 4, 10, 4, 0),
                 LocalDateTime.of(2027, 4, 10, 8, 0),
-                UUID.randomUUID(), "synthetic-admin");
+                UUID.randomUUID());
 
-        assertEquals(3, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+        assertEquals(3, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
     }
 
     @Test
@@ -225,24 +342,26 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-version", ORG_A);
         Carer created = carerService.createCarer(
+                admin, null,
                 "Version", "Carer", "version.carer@example.test", "+440000000011",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
         assertEquals(0L, created.getVersion());
 
         CarerUpdates updates = new CarerUpdates();
         updates.setMaxTravelDistance(60);
-        Carer afterFirstUpdate = carerService.updateCarer(created.getId(), updates, "Relocated");
+        Carer afterFirstUpdate = carerService.updateCarer(admin, created.getId(), updates, "Relocated");
         assertEquals(1L, afterFirstUpdate.getVersion());
 
         // No-op update must not bump version
         CarerUpdates noOp = new CarerUpdates();
         noOp.setMaxTravelDistance(60);
-        Carer afterNoOp = carerService.updateCarer(created.getId(), noOp, "No change");
+        Carer afterNoOp = carerService.updateCarer(admin, created.getId(), noOp, "No change");
         assertEquals(1L, afterNoOp.getVersion());
 
         Carer afterStatusUpdate = carerService.updateCarerStatus(
-                created.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
+                admin, created.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
         assertEquals(2L, afterStatusUpdate.getVersion());
 
         entityManager.flush();
@@ -259,7 +378,9 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-idem-block", ORG_A);
         Carer carer = carerService.createCarer(
+                admin, null,
                 "Idempotent", "Blocker", "idem.blocker@example.test", "+440000000012",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
@@ -268,42 +389,42 @@ class CarerServiceIntegrationTest {
         LocalDateTime end = LocalDateTime.of(2027, 9, 1, 16, 0);
         String key = "idem-block-key-1";
 
-        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, key);
         entityManager.flush();
         entityManager.clear();
 
         // Exact replay succeeds without creating a duplicate block or throwing overlap conflict
-        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, key);
         entityManager.flush();
         entityManager.clear();
-        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
 
         // Exact replay still succeeds even if carer status changed afterward
-        carerService.updateCarerStatus(carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
+        carerService.updateCarerStatus(admin, carer.getId(), Carer.CarerStatus.SUSPENDED, "Compliance review");
         entityManager.flush();
         entityManager.clear();
-        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", key);
-        assertEquals(1, carerService.getCarerAvailabilityBlocks(carer.getId()).size());
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, key);
+        assertEquals(1, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
 
         // Reusing the same key with a different bookingId throws DomainConflictException
         DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), start, end, UUID.randomUUID(), "orchestrator", key));
+                carerService.blockAvailability(admin, carer.getId(), start, end, UUID.randomUUID(), key));
         assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
 
         // Reusing the same key with a different time window throws DomainConflictException
         DomainConflictException differentWindow = assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(carer.getId(), start.plusHours(1), end.plusHours(1), bookingId, "orchestrator", key));
+                carerService.blockAvailability(admin, carer.getId(), start.plusHours(1), end.plusHours(1), bookingId, key));
         assertTrue(differentWindow.getMessage().contains("Idempotency-Key"));
 
         // Reusing a BLOCK key for an UNBLOCK operation throws DomainConflictException
         DomainConflictException wrongOperation = assertThrows(DomainConflictException.class, () ->
-                carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", key));
+                carerService.unblockAvailability(admin, carer.getId(), bookingId, key));
         assertTrue(wrongOperation.getMessage().contains("Idempotency-Key"));
 
         // Invalid key is rejected with DomainValidationException
         assertThrows(DomainValidationException.class, () ->
-                carerService.blockAvailability(carer.getId(), start.plusDays(1), end.plusDays(1),
-                        UUID.randomUUID(), "orchestrator", "invalid key with spaces"));
+                carerService.blockAvailability(admin, carer.getId(), start.plusDays(1), end.plusDays(1),
+                        UUID.randomUUID(), "invalid key with spaces"));
     }
 
     @Test
@@ -313,32 +434,34 @@ class CarerServiceIntegrationTest {
         CarerService carerService = new CarerService(
                 carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
 
+        SanitasPrincipal admin = orgAdmin("admin-idem-unblock", ORG_A);
         Carer carer = carerService.createCarer(
+                admin, null,
                 "Idempotent", "Unblocker", "idem.unblocker@example.test", "+440000000013",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
         UUID bookingId = UUID.randomUUID();
         LocalDateTime start = LocalDateTime.of(2027, 9, 2, 8, 0);
         LocalDateTime end = LocalDateTime.of(2027, 9, 2, 16, 0);
-        carerService.blockAvailability(carer.getId(), start, end, bookingId, "orchestrator", "idem-block-for-unblock");
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, "idem-block-for-unblock");
         entityManager.flush();
         entityManager.clear();
 
         String unblockKey = "idem-unblock-key-1";
-        carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", unblockKey);
+        carerService.unblockAvailability(admin, carer.getId(), bookingId, unblockKey);
         entityManager.flush();
         entityManager.clear();
-        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+        assertTrue(carerService.getCarerAvailabilityBlocks(admin, carer.getId()).isEmpty());
 
         // Exact replay of unblock succeeds without throwing ResourceNotFoundException
-        carerService.unblockAvailability(carer.getId(), bookingId, "orchestrator", unblockKey);
+        carerService.unblockAvailability(admin, carer.getId(), bookingId, unblockKey);
         entityManager.flush();
         entityManager.clear();
-        assertTrue(carerService.getCarerAvailabilityBlocks(carer.getId()).isEmpty());
+        assertTrue(carerService.getCarerAvailabilityBlocks(admin, carer.getId()).isEmpty());
 
         // Reusing the unblock key for a different booking throws DomainConflictException
         DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
-                carerService.unblockAvailability(carer.getId(), UUID.randomUUID(), "orchestrator", unblockKey));
+                carerService.unblockAvailability(admin, carer.getId(), UUID.randomUUID(), unblockKey));
         assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
     }
 }

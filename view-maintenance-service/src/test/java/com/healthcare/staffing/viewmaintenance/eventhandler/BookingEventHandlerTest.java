@@ -3,6 +3,7 @@ package com.healthcare.staffing.viewmaintenance.eventhandler;
 import tools.jackson.databind.json.JsonMapper;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
+import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
@@ -195,17 +196,18 @@ class BookingEventHandlerTest {
         UUID overlappingCarerId = UUID.randomUUID();
         UUID backToBackCarerId = UUID.randomUUID();
 
+        UUID orgId = UUID.fromString("11111111-1111-1111-1111-111111111111");
         var openBooking = new EligibilityRulesEngine.BookingProjection(
-                openBookingId, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                openBookingId, orgId, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
                 LocalDateTime.of(2027, 5, 1, 8, 0),
                 LocalDateTime.of(2027, 5, 1, 12, 0));
 
         var overlappingCarer = new EligibilityRulesEngine.CarerProjection(
-                overlappingCarerId, "Overlap", "Nurse", "overlap@example.test", "000",
+                overlappingCarerId, orgId, "Overlap", "Nurse", "overlap@example.test", "000",
                 "RN", List.of("BLS"), "London", "CITIZEN", 50);
         var backToBackCarer = new EligibilityRulesEngine.CarerProjection(
-                backToBackCarerId, "BackToBack", "Nurse", "b2b@example.test", "000",
+                backToBackCarerId, orgId, "BackToBack", "Nurse", "b2b@example.test", "000",
                 "RN", List.of("BLS"), "London", "CITIZEN", 50);
 
         // Existing BOOKED shift 12:00-20:00 for overlappingCarer (overlaps moved 10:00-14:00)
@@ -261,5 +263,33 @@ class BookingEventHandlerTest {
 
         assertEquals(carerId, roundTripped.getAssignedCarerId());
         verify(service).removeBookingProjections(bookingId);
+    }
+
+    @Test
+    void ignoresBookingBookedWhenBookingAndCarerBelongToDifferentOrganisations() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID orgA = UUID.fromString("11111111-1111-1111-1111-111111111111");
+        UUID orgB = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
+        var booking = new EligibilityRulesEngine.BookingProjection(
+                bookingId, orgA, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                LocalDateTime.of(2027, 5, 1, 8, 0),
+                LocalDateTime.of(2027, 5, 1, 16, 0));
+        var foreignCarer = new EligibilityRulesEngine.CarerProjection(
+                carerId, orgB, "Foreign", "Nurse", "foreign@example.test", "000",
+                "RN", List.of("BLS"), "London", "CITIZEN", 50);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookingId)).thenReturn(booking);
+        when(service.getCarerData(carerId)).thenReturn(foreignCarer);
+
+        var event = new BookingBooked(bookingId, carerId, "admin-sub-1");
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+
+        verify(service, never()).updateAvailableShiftsForCarer(any(), any());
+        verify(service, never()).updateEligibleCarersForShift(any(), any());
     }
 }

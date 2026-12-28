@@ -17,7 +17,7 @@ public class BookingBooked extends BookingEvent {
     }
 
     public BookingBooked(UUID bookingId, UUID carerId, String bookedBy) {
-        super(bookingId, "BookingBooked");
+        super(bookingId, "BookingBooked", bookedBy);
         this.carerId = carerId;
         this.bookedBy = bookedBy;
     }
