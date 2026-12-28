@@ -4,9 +4,11 @@ import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.projection.ProjectionRedisKeys;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -67,12 +69,15 @@ class ReadProjectionServiceTest {
     }
 
     @Test
-    void deserializesFiltersAndEnforcesTenancyAndSelfScopingWithJackson3() {
+    void deserializesHashEntriesFiltersAndEnforcesTenancyAndSelfScopingWithJackson3() {
         @SuppressWarnings("unchecked")
         RedisTemplate<String, String> template = mock(RedisTemplate.class);
         @SuppressWarnings("unchecked")
         ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        @SuppressWarnings("unchecked")
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
         when(template.opsForValue()).thenReturn(valueOps);
+        when(template.opsForHash()).thenReturn(hashOps);
 
         JsonMapper mapper = JsonMapper.builder().build();
         ReadProjectionService service = new ReadProjectionService(template, mapper);
@@ -82,18 +87,22 @@ class ReadProjectionServiceTest {
         UUID bookingNear = UUID.randomUUID();
         UUID bookingFar = UUID.randomUUID();
 
-        List<EligibleShiftDto> storedShifts = List.of(
-                new EligibleShiftDto(bookingFar, ORG_A, FAC_2, null, "NIGHT",
-                        LocalDateTime.of(2027, 6, 1, 20, 0), LocalDateTime.of(2027, 6, 2, 8, 0),
-                        "RN", new BigDecimal("41.25"), "Manchester", null, List.of("BLS"), "OPEN", 30.0),
-                new EligibleShiftDto(bookingNear, ORG_A, FAC_1, null, "DAY",
-                        LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
-                        "RN", new BigDecimal("35.50"), "London", null, List.of("BLS"), "OPEN", 5.0)
+        EligibleShiftDto farShift = new EligibleShiftDto(bookingFar, ORG_A, FAC_2, null, "NIGHT",
+                LocalDateTime.of(2027, 6, 1, 20, 0), LocalDateTime.of(2027, 6, 2, 8, 0),
+                "RN", new BigDecimal("41.25"), "Manchester", null, List.of("BLS"), "OPEN", 30.0);
+        EligibleShiftDto nearShift = new EligibleShiftDto(bookingNear, ORG_A, FAC_1, null, "DAY",
+                LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
+                "RN", new BigDecimal("35.50"), "London", null, List.of("BLS"), "OPEN", 5.0);
+
+        Map<Object, Object> shiftHash = Map.of(
+                bookingFar.toString(), mapper.writeValueAsString(farShift),
+                bookingNear.toString(), mapper.writeValueAsString(nearShift)
         );
-        when(valueOps.get("CarerData:" + carerId)).thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
-        when(valueOps.get("AvailableShiftsPerCarer:" + carerId)).thenReturn(mapper.writeValueAsString(storedShifts));
-        when(valueOps.get("BookingData:" + bookingNear)).thenReturn(
-                mapper.writeValueAsString(Map.of("organisationId", ORG_A, "facilityId", FAC_1)));
+        when(valueOps.get(ProjectionRedisKeys.carerData(carerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(carerId))).thenReturn(shiftHash);
+        when(valueOps.get(ProjectionRedisKeys.bookingData(bookingNear)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A, "facilityId", FAC_1)));
 
         SanitasPrincipal selfCarer = carer(ORG_A, carerId);
         SanitasPrincipal fmFac1 = facilityManager(ORG_A, FAC_1);
@@ -121,37 +130,37 @@ class ReadProjectionServiceTest {
                 () -> service.getEligibleShiftsForCarer(orgBAdmin, carerId));
 
         // Shift eligible-carers lookup enforces org + facility ownership (PII-minimised EligibleCarerDto)
-        List<EligibleCarerDto> storedCarers = List.of(
-                new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse",
-                        "London", "RN", List.of("BLS"), 50, 5.0, true)
-        );
-        when(valueOps.get("EligibleCarersPerShift:" + bookingNear)).thenReturn(mapper.writeValueAsString(storedCarers));
+        EligibleCarerDto eligibleCarer = new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse",
+                "London", "RN", List.of("BLS"), 50, 5.0, true);
+        Map<Object, Object> carerHash = Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(bookingNear))).thenReturn(carerHash);
         assertEquals(1, service.getEligibleCarersForShiftByGrade(fmFac1, bookingNear, "RN").size());
         assertThrows(DomainForbiddenException.class,
                 () -> service.getEligibleCarersForShift(fmFac2, bookingNear));
         assertThrows(DomainForbiddenException.class,
                 () -> service.getEligibleCarersForShift(orgBAdmin, bookingNear));
 
-        // Orphaned/expired shift projection without BookingData ownership metadata fails closed with 503
+        // Orphaned shift projection without BookingData ownership metadata fails closed with 503
         UUID orphanShift = UUID.randomUUID();
-        when(valueOps.get("EligibleCarersPerShift:" + orphanShift)).thenReturn(mapper.writeValueAsString(storedCarers));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(orphanShift))).thenReturn(carerHash);
         DownstreamServiceException orphanShiftError = assertThrows(DownstreamServiceException.class,
                 () -> service.getEligibleCarersForShift(orgAdmin(ORG_A), orphanShift));
         assertEquals(503, orphanShiftError.getStatusCode());
 
-        // Expired CarerData ownership metadata with non-empty shift list fails closed with 503
-        UUID expiredCarer = UUID.randomUUID();
-        when(valueOps.get("AvailableShiftsPerCarer:" + expiredCarer)).thenReturn(mapper.writeValueAsString(storedShifts));
-        DownstreamServiceException expiredCarerError = assertThrows(DownstreamServiceException.class,
-                () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), expiredCarer));
-        assertEquals(503, expiredCarerError.getStatusCode());
+        // Orphaned carer projection without CarerData ownership metadata fails closed with 503
+        UUID orphanCarer = UUID.randomUUID();
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(orphanCarer))).thenReturn(shiftHash);
+        DownstreamServiceException orphanCarerError = assertThrows(DownstreamServiceException.class,
+                () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), orphanCarer));
+        assertEquals(503, orphanCarerError.getStatusCode());
 
         // Missing projection returns empty list cleanly
         assertTrue(service.getEligibleShiftsForCarer(orgAdmin(ORG_A), UUID.randomUUID()).isEmpty());
 
         // Corrupt JSON fails loudly
         UUID corruptCarerId = UUID.randomUUID();
-        when(valueOps.get("AvailableShiftsPerCarer:" + corruptCarerId)).thenReturn("{not-valid-json");
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(corruptCarerId)))
+                .thenReturn(Map.of(UUID.randomUUID().toString(), "{not-valid-json"));
         RuntimeException err = assertThrows(RuntimeException.class,
                 () -> service.getEligibleShiftsForCarer(orgAdmin(ORG_A), corruptCarerId));
         assertTrue(err.getMessage().contains("Failed to deserialize"));

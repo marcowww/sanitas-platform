@@ -4,17 +4,19 @@ import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
+import com.healthcare.staffing.shared.projection.ProjectionRedisKeys;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -24,12 +26,6 @@ public class ReadProjectionService {
 
     private final RedisTemplate<String, String> redisTemplate;
     private final ObjectMapper objectMapper;
-
-    // Redis key prefixes - must match those in view-maintenance-service
-    private static final String AVAILABLE_SHIFTS_PREFIX = "AvailableShiftsPerCarer:";
-    private static final String ELIGIBLE_CARERS_PREFIX = "EligibleCarersPerShift:";
-    private static final String CARER_DATA_PREFIX = "CarerData:";
-    private static final String BOOKING_DATA_PREFIX = "BookingData:";
 
     @Autowired
     public ReadProjectionService(RedisTemplate<String, String> redisTemplate, ObjectMapper objectMapper) {
@@ -213,33 +209,45 @@ public class ReadProjectionService {
     }
 
     private List<EligibleShiftDto> loadRawEligibleShiftsForCarer(UUID carerId) {
-        String key = AVAILABLE_SHIFTS_PREFIX + carerId;
-        String jsonValue = redisTemplate.opsForValue().get(key);
-        if (jsonValue == null) {
+        Map<Object, Object> entries = redisTemplate.opsForHash()
+                .entries(ProjectionRedisKeys.availableShiftsForCarer(carerId));
+        if (entries == null || entries.isEmpty()) {
             return List.of();
         }
-        try {
-            return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleShiftDto>>() {});
-        } catch (JacksonException e) {
-            throw new RuntimeException("Failed to deserialize eligible shifts for carer: " + carerId, e);
+        List<EligibleShiftDto> shifts = new ArrayList<>(entries.size());
+        for (Object value : entries.values()) {
+            if (value instanceof String jsonValue) {
+                try {
+                    shifts.add(objectMapper.readValue(jsonValue, EligibleShiftDto.class));
+                } catch (JacksonException e) {
+                    throw new RuntimeException("Failed to deserialize eligible shifts for carer: " + carerId, e);
+                }
+            }
         }
+        return shifts;
     }
 
     private List<EligibleCarerDto> loadRawEligibleCarersForShift(UUID shiftId) {
-        String key = ELIGIBLE_CARERS_PREFIX + shiftId;
-        String jsonValue = redisTemplate.opsForValue().get(key);
-        if (jsonValue == null) {
+        Map<Object, Object> entries = redisTemplate.opsForHash()
+                .entries(ProjectionRedisKeys.eligibleCarersForShift(shiftId));
+        if (entries == null || entries.isEmpty()) {
             return List.of();
         }
-        try {
-            return objectMapper.readValue(jsonValue, new TypeReference<List<EligibleCarerDto>>() {});
-        } catch (JacksonException e) {
-            throw new RuntimeException("Failed to deserialize eligible carers for shift: " + shiftId, e);
+        List<EligibleCarerDto> carers = new ArrayList<>(entries.size());
+        for (Object value : entries.values()) {
+            if (value instanceof String jsonValue) {
+                try {
+                    carers.add(objectMapper.readValue(jsonValue, EligibleCarerDto.class));
+                } catch (JacksonException e) {
+                    throw new RuntimeException("Failed to deserialize eligible carers for shift: " + shiftId, e);
+                }
+            }
         }
+        return carers;
     }
 
     private CarerScope loadCarerScope(UUID carerId) {
-        String jsonValue = redisTemplate.opsForValue().get(CARER_DATA_PREFIX + carerId);
+        String jsonValue = redisTemplate.opsForValue().get(ProjectionRedisKeys.carerData(carerId));
         if (jsonValue == null) {
             return null;
         }
@@ -253,7 +261,7 @@ public class ReadProjectionService {
     }
 
     private BookingScope loadBookingScope(UUID shiftId) {
-        String jsonValue = redisTemplate.opsForValue().get(BOOKING_DATA_PREFIX + shiftId);
+        String jsonValue = redisTemplate.opsForValue().get(ProjectionRedisKeys.bookingData(shiftId));
         if (jsonValue == null) {
             return null;
         }

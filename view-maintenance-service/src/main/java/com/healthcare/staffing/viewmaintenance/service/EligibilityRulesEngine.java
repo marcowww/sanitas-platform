@@ -176,6 +176,8 @@ public class EligibilityRulesEngine {
         private String specialRequirements;
         private java.time.LocalDateTime startTime;
         private java.time.LocalDateTime endTime;
+        private String status = "OPEN";
+        private UUID assignedCarerId;
 
         public BookingProjection() {}
 
@@ -195,6 +197,16 @@ public class EligibilityRulesEngine {
             this.startTime = startTime;
             this.endTime = endTime;
         }
+
+        public boolean isOpen() {
+            return "OPEN".equals(status);
+        }
+
+        public String getStatus() { return status; }
+        public void setStatus(String status) { this.status = status; }
+
+        public UUID getAssignedCarerId() { return assignedCarerId; }
+        public void setAssignedCarerId(UUID assignedCarerId) { this.assignedCarerId = assignedCarerId; }
 
         public UUID getBookingId() { return bookingId; }
         public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }

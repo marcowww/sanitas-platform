@@ -619,9 +619,8 @@ Recommended limits for production:
 - Read operations: 1000 requests/minute per client
 
 ### Caching Strategy
-- Read projections cached in Redis
-- Cache TTL: Real-time (event-driven updates)
-- Cache invalidation: Automatic via event processing
+- Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`.
+- **Upgrade note (Hash storage):** When upgrading a local environment from whole-list JSON string blobs to Redis Hashes, flush local Redis once so old string keys do not cause `WRONGTYPE` errors.
 
 ### Monitoring Endpoints
 - Health checks: `/actuator/health` on each service
