@@ -16,6 +16,7 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     consumer:
       group-id: ${KAFKA_CONSUMER_GROUP_ID:view-maintenance-service}
+      auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
       properties:
@@ -27,8 +28,19 @@ spring:
           BookingPullout:com.healthcare.staffing.shared.events.booking.BookingPullout,
           BookingCompleted:com.healthcare.staffing.shared.events.booking.BookingCompleted,
           NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer,
-          CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated
+          CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated,
+          CarerDeleted:com.healthcare.staffing.shared.events.carer.CarerDeleted
         spring.json.trusted.packages: "com.healthcare.staffing.shared.events,com.healthcare.staffing.shared.events.booking,com.healthcare.staffing.shared.events.carer"
+
+sanitas:
+  kafka:
+    topics:
+      booking-events:
+        partitions: ${BOOKING_EVENTS_PARTITIONS:3}
+        replicas: ${BOOKING_EVENTS_REPLICAS:1}
+      carer-events:
+        partitions: ${CARER_EVENTS_PARTITIONS:3}
+        replicas: ${CARER_EVENTS_REPLICAS:1}
 
 management:
   endpoints:

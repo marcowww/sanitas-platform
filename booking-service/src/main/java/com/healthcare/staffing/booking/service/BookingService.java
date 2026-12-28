@@ -92,9 +92,9 @@ public class BookingService {
                 mutableQualifications,
                 actor);
 
-        Booking savedBooking = bookingRepository.save(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
-        // Emit BookingCreated event carrying tenancy and authenticated actor
+        // Emit v1 BookingCreated event carrying tenancy, aggregate version, and authenticated actor
         BookingCreated event = new BookingCreated(
                 savedBooking.getId(),
                 organisationId,
@@ -107,6 +107,7 @@ public class BookingService {
                 location,
                 specialRequirements,
                 requiredQualifications,
+                versionOf(savedBooking),
                 actor);
 
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
@@ -139,65 +140,65 @@ public class BookingService {
             }
         }
 
-        Map<String, Object> changedFields = new HashMap<>();
+        BookingChanges changes = new BookingChanges();
 
         if (updates.getShift() != null && !updates.getShift().equals(booking.getShift())) {
-            changedFields.put("shift", changeEntry(booking.getShift(), updates.getShift()));
+            changes.setShift(updates.getShift());
             booking.setShift(updates.getShift());
         }
 
         if (updates.getStartTime() != null && !updates.getStartTime().equals(booking.getStartTime())) {
-            changedFields.put("startTime", changeEntry(booking.getStartTime(), updates.getStartTime()));
+            changes.setStartTime(updates.getStartTime());
             booking.setStartTime(updates.getStartTime());
         }
 
         if (updates.getEndTime() != null && !updates.getEndTime().equals(booking.getEndTime())) {
-            changedFields.put("endTime", changeEntry(booking.getEndTime(), updates.getEndTime()));
+            changes.setEndTime(updates.getEndTime());
             booking.setEndTime(updates.getEndTime());
         }
 
         if (updates.getHourlyRate() != null) {
             BigDecimal newRate = validateAndNormalizeHourlyRate(updates.getHourlyRate());
             if (booking.getHourlyRate() == null || newRate.compareTo(booking.getHourlyRate()) != 0) {
-                changedFields.put("hourlyRate", changeEntry(booking.getHourlyRate(), newRate));
+                changes.setHourlyRate(newRate);
                 booking.setHourlyRate(newRate);
             }
         }
 
         if (updates.getSpecialRequirements() != null
                 && !Objects.equals(updates.getSpecialRequirements(), booking.getSpecialRequirements())) {
-            changedFields.put("specialRequirements",
-                    changeEntry(booking.getSpecialRequirements(), updates.getSpecialRequirements()));
+            changes.setSpecialRequirements(updates.getSpecialRequirements());
             booking.setSpecialRequirements(updates.getSpecialRequirements());
         }
 
         if (updates.getLocation() != null && !updates.getLocation().equals(booking.getLocation())) {
-            changedFields.put("location", changeEntry(booking.getLocation(), updates.getLocation()));
+            changes.setLocation(updates.getLocation());
             booking.setLocation(updates.getLocation());
         }
 
         if (updates.getGrade() != null && !updates.getGrade().equals(booking.getGrade())) {
-            changedFields.put("grade", changeEntry(booking.getGrade(), updates.getGrade()));
+            changes.setGrade(updates.getGrade());
             booking.setGrade(updates.getGrade());
         }
 
         if (updates.getRequiredQualifications() != null
                 && !Objects.equals(updates.getRequiredQualifications(), booking.getRequiredQualifications())) {
-            List<String> oldQualifications = booking.getRequiredQualifications() == null
-                    ? null : List.copyOf(booking.getRequiredQualifications());
             List<String> newQualifications = List.copyOf(updates.getRequiredQualifications());
-            changedFields.put("requiredQualifications",
-                    changeEntry(oldQualifications, newQualifications));
+            changes.setRequiredQualifications(newQualifications);
             booking.setRequiredQualifications(new ArrayList<>(newQualifications));
         }
 
-        if (!changedFields.isEmpty()) {
+        if (!changes.isEmpty()) {
             booking.setUpdatedBy(actor);
             Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
-            // Emit BookingModified event with authenticated actor
+            // Emit v1 BookingModified event with typed changes, aggregate version, and authenticated actor
             BookingModified event = new BookingModified(
-                    bookingId, changedFields, modificationReason != null ? modificationReason : "", actor);
+                    bookingId,
+                    changes,
+                    modificationReason != null ? modificationReason : "",
+                    versionOf(savedBooking),
+                    actor);
             kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
 
             return savedBooking;
@@ -226,11 +227,11 @@ public class BookingService {
         booking.setCancelledBy(actor);
         booking.setUpdatedBy(actor);
         booking.setStatus(Booking.BookingStatus.CANCELLED);
-        bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
-        // Emit BookingCancelled event (preserving former carerId for reconciliation/unblocking)
+        // Emit v1 BookingCancelled event (preserving former carerId for reconciliation/unblocking)
         BookingCancelled event = new BookingCancelled(
-                bookingId, cancellationReason, actor, previouslyAssignedCarerId);
+                bookingId, cancellationReason, previouslyAssignedCarerId, versionOf(savedBooking), actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
@@ -272,15 +273,15 @@ public class BookingService {
         booking.setAssignmentToken(idempotencyKey);
         booking.setBookedBy(actor);
         booking.setUpdatedBy(actor);
-        bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
                     new BookingIdempotencyRecord(idempotencyKey, OPERATION_BOOK, bookingId, carerId, fingerprint));
         }
 
-        // Emit BookingBooked event with unspoofable authenticated actor
-        BookingBooked event = new BookingBooked(bookingId, carerId, actor);
+        // Emit v1 BookingBooked event with unspoofable authenticated actor
+        BookingBooked event = new BookingBooked(bookingId, carerId, versionOf(savedBooking), actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
@@ -339,15 +340,15 @@ public class BookingService {
         booking.setBookedBy(null);
         booking.setUpdatedBy(actor);
         booking.setStatus(Booking.BookingStatus.OPEN);
-        bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
                     new BookingIdempotencyRecord(idempotencyKey, OPERATION_PULLOUT, bookingId, carerId, fingerprint));
         }
 
-        // Emit BookingPullout event with unspoofable authenticated actor
-        BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, actor);
+        // Emit v1 BookingPullout event with unspoofable authenticated actor
+        BookingPullout event = new BookingPullout(bookingId, carerId, pulloutReason, versionOf(savedBooking), actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
@@ -369,8 +370,9 @@ public class BookingService {
         booking.setUpdatedBy(actor);
         Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
-        // Emit BookingCompleted event so read projections remove the completed shift
-        BookingCompleted event = new BookingCompleted(savedBooking.getId(), savedBooking.getAssignedCarerId(), actor);
+        // Emit v1 BookingCompleted event so read projections remove the completed shift
+        BookingCompleted event = new BookingCompleted(
+                savedBooking.getId(), savedBooking.getAssignedCarerId(), versionOf(savedBooking), actor);
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
 
         return savedBooking;
@@ -471,10 +473,7 @@ public class BookingService {
         return normalized;
     }
 
-    private static Map<String, Object> changeEntry(Object oldValue, Object newValue) {
-        Map<String, Object> entry = new HashMap<>();
-        entry.put("old", oldValue);
-        entry.put("new", newValue);
-        return entry;
+    private static long versionOf(Booking booking) {
+        return booking.getVersion() != null ? booking.getVersion() : 0L;
     }
 }

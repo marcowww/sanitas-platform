@@ -4,7 +4,6 @@ import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
 import com.healthcare.staffing.shared.events.booking.*;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
-import com.healthcare.staffing.shared.util.DecimalValues;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
 import com.healthcare.staffing.viewmaintenance.service.ViewProjectionService;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -44,8 +43,20 @@ public class BookingEventHandler {
         MDC.put(CorrelationIds.MDC_KEY, correlationId);
         try {
             Object event = record.value();
-            String eventId = (event instanceof BookingEvent bookingEvent) ? bookingEvent.getEventId() : "unknown";
-            log.info("Received booking event type={} eventId={}", event.getClass().getSimpleName(), eventId);
+            if (event instanceof BookingEvent bookingEvent) {
+                log.info("Received booking event type={} eventId={} schemaVersion={} aggregateVersion={}",
+                        event.getClass().getSimpleName(),
+                        bookingEvent.getEventId(),
+                        bookingEvent.getSchemaVersion(),
+                        bookingEvent.getAggregateVersion());
+                if (bookingEvent.getSchemaVersion() != BookingEvent.CURRENT_SCHEMA_VERSION) {
+                    throw new IllegalArgumentException(
+                            "Unsupported booking event schemaVersion: " + bookingEvent.getSchemaVersion());
+                }
+            } else {
+                log.warn("Unhandled booking event type: {}", event != null ? event.getClass().getSimpleName() : "null");
+                return;
+            }
 
             if (event instanceof BookingCreated) {
                 handleBookingCreated((BookingCreated) event);
@@ -96,22 +107,27 @@ public class BookingEventHandler {
     }
 
     private void handleBookingModified(BookingModified event) {
-        // Get existing booking data
-        EligibilityRulesEngine.BookingProjection existingBooking = 
-            viewProjectionService.getBookingData(event.getBookingId());
-        
+        EligibilityRulesEngine.BookingProjection existingBooking =
+                viewProjectionService.getBookingData(event.getBookingId());
+
         if (existingBooking == null) {
-            return; // Booking not found, might be a race condition
+            return;
         }
-        
-        // Update booking data with changes
-        boolean significantChange = updateBookingProjectionWithChanges(existingBooking, event);
-        
+
+        BookingChanges changes = event.getChanges();
+        if (changes == null || changes.isEmpty()) {
+            return;
+        }
+
+        boolean significantChange = applyBookingChanges(existingBooking, changes);
+
         if (significantChange) {
             updateEligibilityProjectionsForModifiedBooking(event.getBookingId(), existingBooking);
-        } else if (event.getChangedFields().containsKey("hourlyRate")) {
+        } else {
             viewProjectionService.storeBookingData(event.getBookingId(), existingBooking);
-            updateHourlyRateInCarerProjections(event.getBookingId(), existingBooking.getHourlyRate());
+            if (changes.getHourlyRate() != null) {
+                updateHourlyRateInCarerProjections(event.getBookingId(), existingBooking.getHourlyRate());
+            }
         }
     }
 
@@ -212,6 +228,9 @@ public class BookingEventHandler {
         
         for (String carerIdStr : carerIds) {
             UUID carerId = UUID.fromString(carerIdStr);
+            if (viewProjectionService.isCarerDeleted(carerId)) {
+                continue;
+            }
             EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
             
             if (carer != null
@@ -256,55 +275,40 @@ public class BookingEventHandler {
         }
     }
 
-    private boolean updateBookingProjectionWithChanges(EligibilityRulesEngine.BookingProjection booking,
-                                                      BookingModified event) {
+    private boolean applyBookingChanges(EligibilityRulesEngine.BookingProjection booking,
+                                        BookingChanges changes) {
         boolean significantChange = false;
-        
-        for (var entry : event.getChangedFields().entrySet()) {
-            String field = entry.getKey();
-            @SuppressWarnings("unchecked")
-            var changeMap = (java.util.Map<String, Object>) entry.getValue();
-            Object newValue = changeMap.get("new");
-            
-            switch (field) {
-                case "shift":
-                    booking.setShift((String) newValue);
-                    // Shift name changes don't affect eligibility, but we store them for display
-                    break;
-                case "grade":
-                    booking.setGrade((String) newValue);
-                    significantChange = true;
-                    break;
-                case "hourlyRate":
-                    booking.setHourlyRate(DecimalValues.fromNumber(newValue, "hourlyRate"));
-                    // Hourly rate changes don't affect eligibility, but we store them for display
-                    break;
-                case "location":
-                    booking.setLocation((String) newValue);
-                    significantChange = true;
-                    break;
-                case "specialRequirements":
-                    booking.setSpecialRequirements((String) newValue);
-                    // Special requirements changes don't affect basic eligibility, but we store them for display
-                    break;
-                case "requiredQualifications":
-                    @SuppressWarnings("unchecked")
-                    List<String> newQualifications = (List<String>) newValue;
-                    booking.setRequiredQualifications(newQualifications);
-                    significantChange = true;
-                    break;
-                case "startTime":
-                    booking.setStartTime(parseLocalDateTime(newValue, "startTime"));
-                    significantChange = true;
-                    break;
-                case "endTime":
-                    booking.setEndTime(parseLocalDateTime(newValue, "endTime"));
-                    significantChange = true;
-                    break;
-                // All relevant fields are now handled
-            }
+
+        if (changes.getShift() != null) {
+            booking.setShift(changes.getShift());
         }
-        
+        if (changes.getGrade() != null) {
+            booking.setGrade(changes.getGrade());
+            significantChange = true;
+        }
+        if (changes.getHourlyRate() != null) {
+            booking.setHourlyRate(changes.getHourlyRate());
+        }
+        if (changes.getLocation() != null) {
+            booking.setLocation(changes.getLocation());
+            significantChange = true;
+        }
+        if (changes.getSpecialRequirements() != null) {
+            booking.setSpecialRequirements(changes.getSpecialRequirements());
+        }
+        if (changes.getRequiredQualifications() != null) {
+            booking.setRequiredQualifications(new ArrayList<>(changes.getRequiredQualifications()));
+            significantChange = true;
+        }
+        if (changes.getStartTime() != null) {
+            booking.setStartTime(changes.getStartTime());
+            significantChange = true;
+        }
+        if (changes.getEndTime() != null) {
+            booking.setEndTime(changes.getEndTime());
+            significantChange = true;
+        }
+
         return significantChange;
     }
 
@@ -474,7 +478,10 @@ public class BookingEventHandler {
      * Restores a carer's eligibility for bookings that no longer conflict after a pullout
      */
     private void restoreCarerEligibilityAfterPullout(UUID carerId, EligibilityRulesEngine.BookingProjection pulledOutBooking) {
-        // Get carer data
+        // Get carer data (skip restoration if carer has been erased)
+        if (viewProjectionService.isCarerDeleted(carerId)) {
+            return;
+        }
         EligibilityRulesEngine.CarerProjection carer = viewProjectionService.getCarerData(carerId);
         if (carer == null) {
             log.warn("Carer data not found for pullout restoration");
@@ -536,23 +543,19 @@ public class BookingEventHandler {
 
     private EligibleCarerDto createEligibleCarerDto(EligibilityRulesEngine.CarerProjection carer,
                                                    EligibilityRulesEngine.BookingProjection booking) {
-        // Calculate distance for display purposes
         double distance = calculateDistance(carer.getLocation(), booking.getLocation());
-        
+
         return new EligibleCarerDto(
             carer.getCarerId(),
             carer.getOrganisationId(),
             carer.getFirstName(),
             carer.getLastName(),
-            carer.getEmail(),
-            carer.getPhone(),
             carer.getLocation(),
             carer.getGrade(),
             carer.getQualifications(),
-            carer.getVisaStatus(),
             carer.getMaxTravelDistance(),
             distance,
-            true // available (since they passed eligibility check)
+            true
         );
     }
 
@@ -576,24 +579,9 @@ public class BookingEventHandler {
     }
 
     private double calculateDistance(String location1, String location2) {
-        // Simplified distance calculation - in production use actual geolocation
-        if (location1.equals(location2)) {
+        if (location1 != null && location1.equals(location2)) {
             return 0.0;
         }
-        return Math.random() * 50; // Random distance for demo
-    }
-
-    private static java.time.LocalDateTime parseLocalDateTime(Object value, String field) {
-        if (value instanceof java.time.LocalDateTime dt) {
-            return dt;
-        }
-        if (value instanceof String str && !str.isBlank()) {
-            try {
-                return java.time.LocalDateTime.parse(str);
-            } catch (java.time.format.DateTimeParseException e) {
-                throw new IllegalArgumentException(field + " must be a valid ISO-8601 LocalDateTime", e);
-            }
-        }
-        throw new IllegalArgumentException(field + " must be a valid ISO-8601 LocalDateTime");
+        return Math.random() * 50;
     }
 }

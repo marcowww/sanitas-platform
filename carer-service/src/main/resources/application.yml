@@ -37,13 +37,20 @@ spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
+      acks: all
+      retries: 10
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
       properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
         interceptor.classes: com.healthcare.staffing.shared.logging.CorrelationIdKafkaProducerInterceptor
         spring.json.type.mapping: |
           NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer,
-          CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated
+          CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated,
+          CarerDeleted:com.healthcare.staffing.shared.events.carer.CarerDeleted
 
 management:
   endpoints:
@@ -55,6 +62,11 @@ management:
       show-details: always
 
 sanitas:
+  kafka:
+    topics:
+      carer-events:
+        partitions: ${CARER_EVENTS_PARTITIONS:3}
+        replicas: ${CARER_EVENTS_REPLICAS:1}
   carer:
     # SaaS-configured ceiling on carer travel radius preference (km); per-organisation overrides belong in organisation-service (Phase 3)
     max-travel-distance-limit: ${CARER_MAX_TRAVEL_DISTANCE_LIMIT:250}

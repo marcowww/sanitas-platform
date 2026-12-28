@@ -120,10 +120,10 @@ class ReadProjectionServiceTest {
         assertThrows(DomainForbiddenException.class,
                 () -> service.getEligibleShiftsForCarer(orgBAdmin, carerId));
 
-        // Shift eligible-carers lookup enforces org + facility ownership
+        // Shift eligible-carers lookup enforces org + facility ownership (PII-minimised EligibleCarerDto)
         List<EligibleCarerDto> storedCarers = List.of(
-                new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse", "nurse@example.test", "+440000000001",
-                        "London", "RN", List.of("BLS"), "CITIZEN", 50, 5.0, true)
+                new EligibleCarerDto(carerId, ORG_A, "Synthetic", "Nurse",
+                        "London", "RN", List.of("BLS"), 50, 5.0, true)
         );
         when(valueOps.get("EligibleCarersPerShift:" + bookingNear)).thenReturn(mapper.writeValueAsString(storedCarers));
         assertEquals(1, service.getEligibleCarersForShiftByGrade(fmFac1, bookingNear, "RN").size());

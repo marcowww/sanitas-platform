@@ -10,16 +10,11 @@ public class BookingCompleted extends BookingEvent {
         super();
     }
 
-    public BookingCompleted(UUID bookingId, UUID assignedCarerId) {
-        this(bookingId, assignedCarerId, null);
-    }
-
-    public BookingCompleted(UUID bookingId, UUID assignedCarerId, String actorId) {
-        super(bookingId, "BookingCompleted", actorId);
+    public BookingCompleted(UUID bookingId, UUID assignedCarerId, long aggregateVersion, String actorId) {
+        super(bookingId, aggregateVersion, actorId);
         this.assignedCarerId = assignedCarerId;
     }
 
-    public UUID getAssignedCarerId() {
-        return assignedCarerId;
-    }
+    public UUID getAssignedCarerId() { return assignedCarerId; }
+    public void setAssignedCarerId(UUID assignedCarerId) { this.assignedCarerId = assignedCarerId; }
 }

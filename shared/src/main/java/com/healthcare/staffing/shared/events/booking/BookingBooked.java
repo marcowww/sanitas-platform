@@ -7,21 +7,17 @@ import java.util.UUID;
 public class BookingBooked extends BookingEvent {
     @NotNull
     private UUID carerId;
-    
-    @NotNull
-    private String bookedBy;
 
     // Default constructor for Jackson
     public BookingBooked() {
         super();
     }
 
-    public BookingBooked(UUID bookingId, UUID carerId, String bookedBy) {
-        super(bookingId, "BookingBooked", bookedBy);
+    public BookingBooked(UUID bookingId, UUID carerId, long aggregateVersion, String actorId) {
+        super(bookingId, aggregateVersion, actorId);
         this.carerId = carerId;
-        this.bookedBy = bookedBy;
     }
 
     public UUID getCarerId() { return carerId; }
-    public String getBookedBy() { return bookedBy; }
+    public void setCarerId(UUID carerId) { this.carerId = carerId; }
 }

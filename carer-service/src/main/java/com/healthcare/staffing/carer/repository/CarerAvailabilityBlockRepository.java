@@ -27,4 +27,8 @@ public interface CarerAvailabilityBlockRepository extends JpaRepository<CarerAva
     );
     
     void deleteByCarerIdAndBookingId(UUID carerId, UUID bookingId);
+
+    void deleteByCarerId(UUID carerId);
+
+    boolean existsByCarerIdAndEndTimeAfter(UUID carerId, LocalDateTime cutoff);
 }

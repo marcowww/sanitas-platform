@@ -98,6 +98,15 @@ public class CarerController {
         return ResponseEntity.ok(carers);
     }
 
+    @DeleteMapping("/{carerId}")
+    public ResponseEntity<Void> deleteCarer(
+            Authentication authentication,
+            @PathVariable UUID carerId) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        carerService.deleteCarer(principal, carerId);
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping("/{carerId}/availability/block")
     public ResponseEntity<Void> blockAvailability(
             Authentication authentication,

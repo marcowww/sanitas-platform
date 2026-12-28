@@ -148,7 +148,7 @@ class BookingServiceTest {
         LocalDateTime startTime = LocalDateTime.now().plusDays(1);
         LocalDateTime endTime = startTime.plusHours(8);
 
-        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(bookingRepository.saveAndFlush(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Booking result = bookingService.createBooking(
                 admin, null, FAC_1, "DAY", startTime, endTime,
@@ -163,6 +163,8 @@ class BookingServiceTest {
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(result.getId().toString()), eventCaptor.capture());
         BookingCreated createdEvent = assertInstanceOf(BookingCreated.class, eventCaptor.getValue());
+        assertEquals(1, createdEvent.getSchemaVersion());
+        assertNotNull(createdEvent.getOccurredAt());
         assertEquals(ORG_A, createdEvent.getOrganisationId());
         assertEquals("admin-sub-1", createdEvent.getActorId());
     }
@@ -208,8 +210,8 @@ class BookingServiceTest {
         verify(kafkaTemplate).send(eq("booking-events"), eq(openBooking.getId().toString()), openCancelCaptor.capture());
         BookingCancelled openEvent = assertInstanceOf(BookingCancelled.class, openCancelCaptor.getValue());
         assertNull(openEvent.getPreviouslyAssignedCarerId());
-        assertEquals("admin-sub-cancel", openEvent.getCancelledBy());
         assertEquals("admin-sub-cancel", openEvent.getActorId());
+        assertEquals(1, openEvent.getSchemaVersion());
 
         Booking bookedBooking = openBooking(ORG_A, FAC_1);
         bookedBooking.setStatus(Booking.BookingStatus.BOOKED);
@@ -229,7 +231,7 @@ class BookingServiceTest {
         verify(kafkaTemplate).send(eq("booking-events"), eq(bookedBooking.getId().toString()), bookedCancelCaptor.capture());
         BookingCancelled bookedEvent = assertInstanceOf(BookingCancelled.class, bookedCancelCaptor.getValue());
         assertEquals(CARER_1, bookedEvent.getPreviouslyAssignedCarerId());
-        assertEquals("fm-sub-cancel", bookedEvent.getCancelledBy());
+        assertEquals("fm-sub-cancel", bookedEvent.getActorId());
     }
 
     @ParameterizedTest
@@ -289,8 +291,8 @@ class BookingServiceTest {
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingPullout event = assertInstanceOf(BookingPullout.class, eventCaptor.getValue());
-        assertEquals("carer-sub-1", event.getPulloutBy());
         assertEquals("carer-sub-1", event.getActorId());
+        assertEquals(1, event.getSchemaVersion());
     }
 
     @Test
@@ -310,7 +312,6 @@ class BookingServiceTest {
         ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingPullout event = assertInstanceOf(BookingPullout.class, eventCaptor.getValue());
-        assertEquals("SYSTEM:booking-orchestration-reconciler", event.getPulloutBy());
         assertEquals("SYSTEM:booking-orchestration-reconciler", event.getActorId());
     }
 
@@ -494,8 +495,8 @@ class BookingServiceTest {
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), eventCaptor.capture());
         BookingModified modified = assertInstanceOf(BookingModified.class, eventCaptor.getValue());
         assertEquals("admin-editor", modified.getActorId());
-        assertEquals(Map.of("old", initialStart, "new", newStart), modified.getChangedFields().get("startTime"));
-        assertEquals(Map.of("old", initialEnd, "new", newEnd), modified.getChangedFields().get("endTime"));
+        assertEquals(newStart, modified.getChanges().getStartTime());
+        assertEquals(newEnd, modified.getChanges().getEndTime());
     }
 
     static Stream<Arguments> numericRates() {
@@ -522,8 +523,7 @@ class BookingServiceTest {
         ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("booking-events"), eq(booking.getId().toString()), event.capture());
         BookingModified modified = assertInstanceOf(BookingModified.class, event.getValue());
-        assertEquals(Map.of("old", new BigDecimal("25"), "new", expected),
-                modified.getChangedFields().get("hourlyRate"));
+        assertEquals(expected, modified.getChanges().getHourlyRate());
     }
 
     @Test
