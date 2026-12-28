@@ -271,6 +271,13 @@ Content-Type: application/json
 
 **Response**: `204 No Content`
 
+### Delete Carer (Erasure — `ORG_ADMIN` Only)
+```http
+DELETE /api/carers/{carerId}
+```
+
+**Response**: `204 No Content` (Restricted to `ORG_ADMIN` within the carer's organisation; deletes the carer record and associated availability blocks from `carer_db` and emits a v1 `CarerDeleted` event so `view-maintenance-service` purges `CarerData:{carerId}`, `AvailableShiftsPerCarer:{carerId}`, and all `EligibleCarersPerShift:*` entries.)
+
 ### Get Carer Details
 ```http
 GET /api/carers/{carerId}
@@ -334,19 +341,17 @@ GET /api/read/shift/{shiftId}/eligible-carers?maxDistance=30
 GET /api/read/shift/{shiftId}/eligible-carers?sortByDistance=true
 ```
 
-**Response**: `200 OK`
+**Response**: `200 OK` (PII-minimised — excludes `email`, `phone`, and raw `visaStatus`; authorised callers needing contact details query `GET /api/carers/{carerId}` directly.)
 ```json
 [
   {
     "carerId": "uuid",
+    "organisationId": "uuid",
     "firstName": "John",
     "lastName": "Smith",
-    "email": "john.smith@example.com",
-    "phone": "+44123456789",
     "location": "London",
     "grade": "RN",
     "qualifications": ["BLS", "First Aid", "ICU"],
-    "visaStatus": "CITIZEN",
     "maxTravelDistance": 50,
     "distanceKm": 12.5,
     "available": true
@@ -475,18 +480,16 @@ GET /api/read/health
 }
 ```
 
-### EligibleCarerDto
+### EligibleCarerDto (PII-Minimised)
 ```json
 {
   "carerId": "uuid",
+  "organisationId": "uuid",
   "firstName": "string",
   "lastName": "string",
-  "email": "string",
-  "phone": "string",
   "location": "string",
   "grade": "string",
   "qualifications": ["string"],
-  "visaStatus": "string",
   "maxTravelDistance": "integer",
   "distanceKm": "double",
   "available": "boolean"
@@ -545,16 +548,18 @@ GET /api/read/health
 
 ## 🔄 Event-Driven Architecture
 
-### Key Events Published
-- `CarerCreated` - New carer registered
-- `CarerModified` - Carer details updated
-- `CarerAvailabilityUpdated` - Availability changed
+### Key Events Published (v1 Envelope — `schemaVersion: 1`, UTC `Instant occurredAt`, `aggregateVersion`, `actorId`)
+- `NewCarer` - New carer registered (PII-minimised: excludes `email`, `phone`, and raw `visaStatus`, carrying derived `workAuthorization`)
+- `CarerUpdated` - Typed `CarerChanges` delta (emitted only when projected non-PII fields change)
+- `CarerDeleted` - Carer erasure event (`ORG_ADMIN` `DELETE /api/carers/{id}`; purges all Redis projections)
 - `BookingCreated` - New booking created
-- `BookingModified` - Booking details updated (including `startTime`/`endTime` on `OPEN` bookings)
+- `BookingModified` - Typed `BookingChanges` delta (including `startTime`/`endTime` on `OPEN` bookings)
 - `BookingBooked` - Carer assigned to booking
 - `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
+
+> **Upgrade note (v1 break):** Consumers reject events with `schemaVersion != 1`. When upgrading a pre-v1 local environment, reset local Kafka topics and Redis projections once before starting services.
 
 ### Event Processing
 - Events are processed asynchronously via Kafka

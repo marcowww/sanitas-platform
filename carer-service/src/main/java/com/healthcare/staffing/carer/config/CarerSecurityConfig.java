@@ -54,6 +54,8 @@ public class CarerSecurityConfig {
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
                         .requestMatchers(HttpMethod.PUT, "/api/carers/*/status")
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(HttpMethod.DELETE, "/api/carers/*")
+                                .hasRole(SanitasJwtClaims.ROLE_ORG_ADMIN)
                         .requestMatchers(internalAvailabilityMatcher)
                                 .hasAnyAuthority(
                                         "ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN,

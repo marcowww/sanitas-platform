@@ -2,13 +2,8 @@ package com.healthcare.staffing.viewmaintenance;
 
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.dto.EligibleShiftDto;
-import com.healthcare.staffing.shared.events.booking.BookingBooked;
-import com.healthcare.staffing.shared.events.booking.BookingCancelled;
-import com.healthcare.staffing.shared.events.booking.BookingCompleted;
-import com.healthcare.staffing.shared.events.booking.BookingCreated;
-import com.healthcare.staffing.shared.events.booking.BookingModified;
-import com.healthcare.staffing.shared.events.carer.CarerUpdated;
-import com.healthcare.staffing.shared.events.carer.NewCarer;
+import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.events.carer.*;
 import com.healthcare.staffing.viewmaintenance.eventhandler.BookingEventHandler;
 import com.healthcare.staffing.viewmaintenance.eventhandler.CarerEventHandler;
 import com.healthcare.staffing.viewmaintenance.service.EligibilityRulesEngine;
@@ -47,10 +42,11 @@ class SyntheticEventFlowIntegrationTest {
             "BookingPullout:com.healthcare.staffing.shared.events.booking.BookingPullout," +
             "BookingCompleted:com.healthcare.staffing.shared.events.booking.BookingCompleted," +
             "NewCarer:com.healthcare.staffing.shared.events.carer.NewCarer," +
-            "CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated";
+            "CarerUpdated:com.healthcare.staffing.shared.events.carer.CarerUpdated," +
+            "CarerDeleted:com.healthcare.staffing.shared.events.carer.CarerDeleted";
 
     @Test
-    void syntheticKafkaJackson3RoundTripAndProjectionLifecycle() {
+    void syntheticKafkaJackson3RoundTripPiiFreeProjectionLifecycleAndErasure() {
         Map<String, String> redisStore = new ConcurrentHashMap<>();
         ViewProjectionService projectionService = new ViewProjectionService(inMemoryRedisTemplate(redisStore), JsonMapper.builder().build());
         EligibilityRulesEngine rulesEngine = new EligibilityRulesEngine();
@@ -76,14 +72,14 @@ class SyntheticEventFlowIntegrationTest {
             UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
             NewCarer eligibleCarer = new NewCarer(
-                    eligibleCarerId, orgA, "Synthetic", "Nurse", "eligible@example.test", "+440000000001",
-                    "London", "RN", List.of("BLS", "ACLS"), "CITIZEN", 50, "admin-sub-1");
+                    eligibleCarerId, orgA, "Synthetic", "Nurse",
+                    "London", "RN", List.of("BLS", "ACLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
             NewCarer ineligibleCarer = new NewCarer(
-                    ineligibleCarerId, orgA, "Synthetic", "Assistant", "ineligible@example.test", "+440000000002",
-                    "London", "HCA", List.of("BLS"), "CITIZEN", 50, "admin-sub-1");
+                    ineligibleCarerId, orgA, "Synthetic", "Assistant",
+                    "London", "HCA", List.of("BLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
             NewCarer otherOrgCarer = new NewCarer(
-                    otherOrgCarerId, orgB, "OtherOrg", "Nurse", "otherorg@example.test", "+440000000003",
-                    "London", "RN", List.of("BLS", "ACLS"), "CITIZEN", 50, "admin-sub-2");
+                    otherOrgCarerId, orgB, "OtherOrg", "Nurse",
+                    "London", "RN", List.of("BLS", "ACLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-2");
 
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(), eligibleCarer, serializer, deserializer));
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", ineligibleCarerId.toString(), ineligibleCarer, serializer, deserializer));
@@ -94,13 +90,15 @@ class SyntheticEventFlowIntegrationTest {
 
             BookingCreated primaryShift = new BookingCreated(
                     bookingId, orgA, facilityId, "DAY", start, end,
-                    "RN", new BigDecimal("35.00"), "London", "Synthetic shift", List.of("BLS"), "admin-sub-1");
+                    "RN", new BigDecimal("35.00"), "London", "Synthetic shift", List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated overlappingShift = new BookingCreated(
                     overlappingBookingId, orgA, facilityId, "DAY", start.plusHours(2), end.plusHours(2),
-                    "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"), "admin-sub-1");
+                    "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"), 0L, "admin-sub-1");
 
             ConsumerRecord<String, Object> primaryRecord = roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer);
             BookingCreated roundTrippedCreate = assertInstanceOf(BookingCreated.class, primaryRecord.value());
+            assertEquals(1, roundTrippedCreate.getSchemaVersion());
+            assertNotNull(roundTrippedCreate.getOccurredAt());
             assertEquals(orgA, roundTrippedCreate.getOrganisationId());
             assertEquals("admin-sub-1", roundTrippedCreate.getActorId());
             bookingEventHandler.handleBookingEvent(primaryRecord);
@@ -113,17 +111,22 @@ class SyntheticEventFlowIntegrationTest {
             assertTrue(projectionService.getAvailableShiftsForCarer(otherOrgCarerId).isEmpty(),
                     "Cross-organisation carer must never match orgA shifts");
 
+            // Verify Redis projections store zero email, phone, or visaStatus fields (PF-35 / #61, RM-15 / #53)
+            String allRedisJson = String.join("\n", redisStore.values());
+            assertFalse(allRedisJson.contains("\"email\""), "Redis projections must not store email");
+            assertFalse(allRedisJson.contains("\"phone\""), "Redis projections must not store phone");
+            assertFalse(allRedisJson.contains("\"visaStatus\""), "Redis projections must not store raw visaStatus");
+
             List<EligibleShiftDto> ineligibleShifts = projectionService.getAvailableShiftsForCarer(ineligibleCarerId);
             assertTrue(ineligibleShifts.isEmpty());
 
-            BookingModified rateUpdate = new BookingModified(
-                    bookingId,
-                    Map.of("hourlyRate", Map.of("old", new BigDecimal("35.00"), "new", new BigDecimal("38.75"))),
-                    "synthetic rate test");
+            BookingChanges rateChanges = new BookingChanges();
+            rateChanges.setHourlyRate(new BigDecimal("38.75"));
+            BookingModified rateUpdate = new BookingModified(bookingId, rateChanges, "synthetic rate test", 1L, "admin-sub-1");
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), rateUpdate, serializer, deserializer));
             assertEquals(new BigDecimal("38.75"), projectionService.getBookingData(bookingId).getHourlyRate());
 
-            BookingBooked bookedEvent = new BookingBooked(bookingId, eligibleCarerId, "synthetic-admin");
+            BookingBooked bookedEvent = new BookingBooked(bookingId, eligibleCarerId, 2L, "synthetic-admin");
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), bookedEvent, serializer, deserializer));
 
             List<EligibleShiftDto> carerShiftsAfterBooking = projectionService.getAvailableShiftsForCarer(eligibleCarerId);
@@ -131,6 +134,14 @@ class SyntheticEventFlowIntegrationTest {
             assertEquals(bookingId, carerShiftsAfterBooking.getFirst().getBookingId());
             assertEquals("BOOKED", carerShiftsAfterBooking.getFirst().getStatus());
             assertTrue(projectionService.getEligibleCarersForShift(overlappingBookingId).isEmpty());
+
+            // CarerDeleted purges CarerData, AvailableShiftsPerCarer, and EligibleCarersPerShift entries
+            CarerDeleted erased = new CarerDeleted(eligibleCarerId, orgA, 1L, "admin-sub-1");
+            carerEventHandler.handleCarerEvent(roundTrip("carer-events", eligibleCarerId.toString(), erased, serializer, deserializer));
+
+            assertNull(projectionService.getCarerData(eligibleCarerId));
+            assertFalse(redisStore.containsKey("AvailableShiftsPerCarer:" + eligibleCarerId));
+            assertTrue(projectionService.getEligibleCarersForShift(bookingId).isEmpty());
         }
     }
 
@@ -159,34 +170,33 @@ class SyntheticEventFlowIntegrationTest {
             UUID facilityId = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
             NewCarer carer = new NewCarer(
-                    carerId, orgA, "Synthetic", "Nurse", "nurse@example.test", "+440000000010",
-                    "London", "RN", List.of("BLS"), "CITIZEN", 50, "admin-sub-1");
+                    carerId, orgA, "Synthetic", "Nurse",
+                    "London", "RN", List.of("BLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), carer, serializer, deserializer));
 
             LocalDateTime dayStart = LocalDateTime.of(2027, 6, 1, 8, 0);
             LocalDateTime dayEnd = LocalDateTime.of(2027, 6, 1, 16, 0);
             BookingCreated bookedShift = new BookingCreated(
                     bookedShiftId, orgA, facilityId, "DAY", dayStart, dayEnd,
-                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-sub-1");
+                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated openShift = new BookingCreated(
                     openShiftId, orgA, facilityId, "EVENING", dayEnd, dayEnd.plusHours(4),
-                    "RN", new BigDecimal("38.00"), "London", null, List.of("BLS"), "admin-sub-1");
+                    "RN", new BigDecimal("38.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated cancelledShift = new BookingCreated(
                     cancelledShiftId, orgA, facilityId, "NEXT_DAY", dayStart.plusDays(1), dayEnd.plusDays(1),
-                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-sub-1");
+                    "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
 
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookedShiftId.toString(), bookedShift, serializer, deserializer));
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", openShiftId.toString(), openShift, serializer, deserializer));
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", cancelledShiftId.toString(), cancelledShift, serializer, deserializer));
 
-            // Book the primary shift
             bookingEventHandler.handleBookingEvent(roundTrip(
                     "booking-events", bookedShiftId.toString(),
-                    new BookingBooked(bookedShiftId, carerId, "scheduler"), serializer, deserializer));
+                    new BookingBooked(bookedShiftId, carerId, 1L, "scheduler"), serializer, deserializer));
 
-            // Suspend carer: CarerData and BOOKED shift stay; OPEN shifts are removed
-            CarerUpdated suspendEvent = new CarerUpdated(
-                    carerId, Map.of("status", Map.of("old", "ACTIVE", "new", "SUSPENDED")), "Compliance hold");
+            CarerChanges suspendChanges = new CarerChanges();
+            suspendChanges.setStatus("SUSPENDED");
+            CarerUpdated suspendEvent = new CarerUpdated(carerId, suspendChanges, "Compliance hold", 1L, "admin-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), suspendEvent, serializer, deserializer));
 
             EligibilityRulesEngine.CarerProjection cachedAfterSuspend = projectionService.getCarerData(carerId);
@@ -198,9 +208,9 @@ class SyntheticEventFlowIntegrationTest {
             assertEquals("BOOKED", shiftsWhileSuspended.getFirst().getStatus());
             assertTrue(projectionService.getEligibleCarersForShift(openShiftId).isEmpty());
 
-            // Reactivate carer: cached CarerData is still present, so reactivation restores OPEN shifts and keeps BOOKED shift
-            CarerUpdated reactivateEvent = new CarerUpdated(
-                    carerId, Map.of("status", Map.of("old", "SUSPENDED", "new", "ACTIVE")), "Cleared");
+            CarerChanges reactivateChanges = new CarerChanges();
+            reactivateChanges.setStatus("ACTIVE");
+            CarerUpdated reactivateEvent = new CarerUpdated(carerId, reactivateChanges, "Cleared", 2L, "admin-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), reactivateEvent, serializer, deserializer));
 
             assertEquals("ACTIVE", projectionService.getCarerData(carerId).getStatus());
@@ -212,24 +222,22 @@ class SyntheticEventFlowIntegrationTest {
                     .anyMatch(s -> openShiftId.equals(s.getBookingId()) && "OPEN".equals(s.getStatus())));
             assertEquals(1, projectionService.getEligibleCarersForShift(openShiftId).size());
 
-            // Complete the booked shift: projection is removed and does NOT resurface on later carer updates
-            BookingCompleted completedEvent = new BookingCompleted(bookedShiftId, carerId);
+            BookingCompleted completedEvent = new BookingCompleted(bookedShiftId, carerId, 2L, "fm-sub-1");
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookedShiftId.toString(), completedEvent, serializer, deserializer));
 
             assertNull(projectionService.getBookingData(bookedShiftId));
             assertTrue(projectionService.getAvailableShiftsForCarer(carerId).stream()
                     .noneMatch(s -> bookedShiftId.equals(s.getBookingId())));
 
-            // Trigger another significant carer update and verify completed booking never resurfaces as OPEN
-            CarerUpdated travelUpdate = new CarerUpdated(
-                    carerId, Map.of("maxTravelDistance", Map.of("old", 50, "new", 60)), "Updated radius");
+            CarerChanges travelChanges = new CarerChanges();
+            travelChanges.setMaxTravelDistance(60);
+            CarerUpdated travelUpdate = new CarerUpdated(carerId, travelChanges, "Updated radius", 3L, "carer-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), travelUpdate, serializer, deserializer));
 
             assertTrue(projectionService.getAvailableShiftsForCarer(carerId).stream()
                     .noneMatch(s -> bookedShiftId.equals(s.getBookingId())));
 
-            // Cancel event preserves previouslyAssignedCarerId across Kafka Jackson 3 round-trip
-            BookingCancelled cancelledEvent = new BookingCancelled(cancelledShiftId, "Ward closed", "manager", carerId);
+            BookingCancelled cancelledEvent = new BookingCancelled(cancelledShiftId, "Ward closed", carerId, 1L, "manager");
             ConsumerRecord<String, Object> cancelledRecord = roundTrip(
                     "booking-events", cancelledShiftId.toString(), cancelledEvent, serializer, deserializer);
             BookingCancelled deserializedCancel = assertInstanceOf(BookingCancelled.class, cancelledRecord.value());

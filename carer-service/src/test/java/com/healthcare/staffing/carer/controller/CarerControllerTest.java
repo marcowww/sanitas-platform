@@ -50,6 +50,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -915,5 +916,35 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.detail").value("Carer caller can only access their own record"));
+    }
+
+    @Test
+    void deleteCarerAllowsOrgAdminOnlyAndReturnsNoContent() throws Exception {
+        UUID carerId = UUID.randomUUID();
+
+        mockMvc.perform(delete("/api/carers/{id}", carerId))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_UNAUTHORIZED));
+
+        mockMvc.perform(delete("/api/carers/{id}", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        mockMvc.perform(delete("/api/carers/{id}", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN));
+
+        verifyNoInteractions(carerService);
+
+        mockMvc.perform(delete("/api/carers/{id}", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN)))
+                .andExpect(status().isNoContent());
+
+        verify(carerService).deleteCarer(any(SanitasPrincipal.class), eq(carerId));
     }
 }

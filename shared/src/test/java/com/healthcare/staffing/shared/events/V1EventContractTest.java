@@ -1,0 +1,140 @@
+package com.healthcare.staffing.shared.events;
+
+import com.healthcare.staffing.shared.dto.EligibleCarerDto;
+import com.healthcare.staffing.shared.events.booking.*;
+import com.healthcare.staffing.shared.events.carer.*;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class V1EventContractTest {
+
+    private final JsonMapper mapper = JsonMapper.builder().build();
+
+    @Test
+    void bookingV1EventsPreserveSchemaVersionUtcInstantPrecisionAggregateVersionAndOmitRedundantEventType() {
+        UUID bookingId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
+        UUID facilityId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        BookingCreated created = new BookingCreated(
+                bookingId, orgId, facilityId, "DAY",
+                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                "RN", new BigDecimal("35.50"), "London", "ICU", List.of("BLS"), 0L, "admin-sub-1");
+        Instant preciseInstant = Instant.parse("2027-05-01T08:00:00.123456789Z");
+        created.setOccurredAt(preciseInstant);
+
+        String createdJson = mapper.writeValueAsString(created);
+        JsonNode createdTree = mapper.readTree(createdJson);
+        assertEquals(1, createdTree.get("schemaVersion").asInt());
+        assertEquals("2027-05-01T08:00:00.123456789Z", createdTree.get("occurredAt").asString());
+        assertEquals(0L, createdTree.get("aggregateVersion").asLong());
+        assertEquals("admin-sub-1", createdTree.get("actorId").asString());
+        assertNull(createdTree.get("eventType"), "Redundant eventType field must be absent in v1");
+        assertNull(createdTree.get("timestamp"), "Legacy LocalDateTime timestamp must be absent in v1");
+
+        BookingCreated roundTrippedCreated = mapper.readValue(createdJson, BookingCreated.class);
+        assertEquals(preciseInstant, roundTrippedCreated.getOccurredAt());
+        assertEquals(1, roundTrippedCreated.getSchemaVersion());
+        assertEquals(0L, roundTrippedCreated.getAggregateVersion());
+
+        BookingChanges changes = new BookingChanges();
+        changes.setHourlyRate(new BigDecimal("38.75"));
+        changes.setStartTime(LocalDateTime.of(2027, 5, 1, 9, 0));
+        BookingModified modified = new BookingModified(bookingId, changes, "Rate update", 1L, "admin-sub-1");
+        String modifiedJson = mapper.writeValueAsString(modified);
+        JsonNode modifiedTree = mapper.readTree(modifiedJson);
+        assertNull(modifiedTree.get("changes").get("grade"), "Unchanged fields omitted from typed BookingChanges");
+        BookingModified roundTrippedModified = mapper.readValue(modifiedJson, BookingModified.class);
+        assertEquals(new BigDecimal("38.75"), roundTrippedModified.getChanges().getHourlyRate());
+        assertEquals(LocalDateTime.of(2027, 5, 1, 9, 0), roundTrippedModified.getChanges().getStartTime());
+        assertEquals(1L, roundTrippedModified.getAggregateVersion());
+
+        BookingBooked booked = new BookingBooked(bookingId, carerId, 2L, "fm-sub-1");
+        assertEquals(2L, mapper.readValue(mapper.writeValueAsString(booked), BookingBooked.class).getAggregateVersion());
+
+        BookingPullout pullout = new BookingPullout(bookingId, carerId, "System rollback", 3L, "SYSTEM:reconciler");
+        assertEquals("SYSTEM:reconciler",
+                mapper.readValue(mapper.writeValueAsString(pullout), BookingPullout.class).getActorId());
+
+        BookingCancelled cancelled = new BookingCancelled(bookingId, "Ward closed", carerId, 4L, "admin-sub-1");
+        BookingCancelled rtCancelled = mapper.readValue(mapper.writeValueAsString(cancelled), BookingCancelled.class);
+        assertEquals(carerId, rtCancelled.getPreviouslyAssignedCarerId());
+        assertEquals(4L, rtCancelled.getAggregateVersion());
+
+        BookingCompleted completed = new BookingCompleted(bookingId, carerId, 5L, "fm-sub-1");
+        assertEquals(5L, mapper.readValue(mapper.writeValueAsString(completed), BookingCompleted.class).getAggregateVersion());
+    }
+
+    @Test
+    void carerV1EventsAndEligibleCarerDtoExcludeEmailPhoneAndRawVisaStatus() {
+        UUID carerId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
+
+        NewCarer created = new NewCarer(
+                carerId, orgId, "Synthetic", "Nurse", "London", "RN", List.of("BLS"),
+                WorkAuthorization.UNRESTRICTED, 40, "ACTIVE", 0L, "admin-sub-1");
+        String createdJson = mapper.writeValueAsString(created);
+        JsonNode createdTree = mapper.readTree(createdJson);
+        assertEquals(1, createdTree.get("schemaVersion").asInt());
+        assertEquals("UNRESTRICTED", createdTree.get("workAuthorization").asString());
+        assertNull(createdTree.get("email"));
+        assertNull(createdTree.get("phone"));
+        assertNull(createdTree.get("visaStatus"));
+        assertNull(createdTree.get("eventType"));
+
+        CarerChanges changes = new CarerChanges();
+        changes.setWorkAuthorization(WorkAuthorization.RESTRICTED);
+        changes.setMaxTravelDistance(60);
+        CarerUpdated updated = new CarerUpdated(carerId, changes, "Profile update", 1L, "admin-sub-1");
+        String updatedJson = mapper.writeValueAsString(updated);
+        JsonNode updatedTree = mapper.readTree(updatedJson);
+        assertNull(updatedTree.get("changes").get("email"));
+        assertNull(updatedTree.get("changes").get("phone"));
+        assertNull(updatedTree.get("changes").get("visaStatus"));
+        assertEquals(WorkAuthorization.RESTRICTED,
+                mapper.readValue(updatedJson, CarerUpdated.class).getChanges().getWorkAuthorization());
+
+        CarerDeleted deleted = new CarerDeleted(carerId, orgId, 2L, "admin-sub-1");
+        String deletedJson = mapper.writeValueAsString(deleted);
+        CarerDeleted rtDeleted = mapper.readValue(deletedJson, CarerDeleted.class);
+        assertEquals(carerId, rtDeleted.getCarerId());
+        assertEquals(orgId, rtDeleted.getOrganisationId());
+        assertEquals(2L, rtDeleted.getAggregateVersion());
+        assertEquals("admin-sub-1", rtDeleted.getActorId());
+
+        EligibleCarerDto dto = new EligibleCarerDto(
+                carerId, orgId, "Synthetic", "Nurse", "London", "RN", List.of("BLS"), 40, 5.0, true);
+        JsonNode dtoTree = mapper.readTree(mapper.writeValueAsString(dto));
+        assertNull(dtoTree.get("email"));
+        assertNull(dtoTree.get("phone"));
+        assertNull(dtoTree.get("visaStatus"));
+    }
+
+    @Test
+    void unversionedPayloadDeserializesWithSchemaVersionZeroAndWorkAuthorizationMapsFailClosed() {
+        BookingBooked unversioned = mapper.readValue(
+                "{\"bookingId\":\"" + UUID.randomUUID() + "\",\"carerId\":\"" + UUID.randomUUID() + "\"}",
+                BookingBooked.class);
+        assertEquals(0, unversioned.getSchemaVersion());
+
+        assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("CITIZEN"));
+        assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("BRITISH_CITIZEN"));
+        assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("PERMANENT_RESIDENT"));
+        assertEquals(WorkAuthorization.UNRESTRICTED, WorkAuthorization.fromVisaStatus("SETTLED"));
+        assertEquals(WorkAuthorization.RESTRICTED, WorkAuthorization.fromVisaStatus("WORK_VISA"));
+        assertEquals(WorkAuthorization.RESTRICTED, WorkAuthorization.fromVisaStatus("VISA_REQUIRED"));
+        assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus(null));
+        assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("  "));
+        assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("TOURIST"));
+    }
+}

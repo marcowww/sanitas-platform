@@ -7,31 +7,25 @@ import java.util.UUID;
 public class BookingPullout extends BookingEvent {
     @NotNull
     private UUID carerId;
-    
+
     @NotNull
     private String pulloutReason;
-    
-    @NotNull
-    private String pulloutBy;
 
     // Default constructor for Jackson
     public BookingPullout() {
         super();
     }
 
-    public BookingPullout(UUID bookingId, UUID carerId, String pulloutReason, String pulloutBy) {
-        super(bookingId, "BookingPullout", pulloutBy);
+    public BookingPullout(UUID bookingId, UUID carerId, String pulloutReason,
+                          long aggregateVersion, String actorId) {
+        super(bookingId, aggregateVersion, actorId);
         this.carerId = carerId;
         this.pulloutReason = pulloutReason;
-        this.pulloutBy = pulloutBy;
     }
 
     public UUID getCarerId() { return carerId; }
-    public String getPulloutReason() { return pulloutReason; }
-    public String getPulloutBy() { return pulloutBy; }
-    
-    // Setters for Jackson
     public void setCarerId(UUID carerId) { this.carerId = carerId; }
+
+    public String getPulloutReason() { return pulloutReason; }
     public void setPulloutReason(String pulloutReason) { this.pulloutReason = pulloutReason; }
-    public void setPulloutBy(String pulloutBy) { this.pulloutBy = pulloutBy; }
 }

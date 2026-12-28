@@ -2,6 +2,7 @@ package com.healthcare.staffing.shared.logging;
 
 import com.healthcare.staffing.shared.events.booking.BookingCreated;
 import com.healthcare.staffing.shared.events.carer.NewCarer;
+import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -70,18 +71,18 @@ class CorrelationIdsTest {
     }
 
     @Test
-    void eventToStringExposesOnlyTypeAndEventIdNeverPersonalFields() {
+    void eventToStringExposesOnlyTypeEventIdAndSchemaVersionNeverPersonalFields() {
         NewCarer carerEvent = new NewCarer(
-                UUID.randomUUID(), "Jane", "Doe", "jane.doe@example.test",
-                "+447700900123", "London", "RN", List.of("BLS"), "WORK_VISA", 25);
+                UUID.randomUUID(), UUID.randomUUID(), "Jane", "Doe",
+                "London", "RN", List.of("BLS"), WorkAuthorization.RESTRICTED, 25, "ACTIVE", 0L, "admin-sub");
         String carerRendered = carerEvent.toString();
-        assertEquals("NewCarer[eventId=" + carerEvent.getEventId() + "]", carerRendered);
+        assertEquals("NewCarer[eventId=" + carerEvent.getEventId() + ", v1]", carerRendered);
 
         BookingCreated bookingEvent = new BookingCreated(
-                UUID.randomUUID(), UUID.randomUUID(), "DAY",
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "DAY",
                 LocalDateTime.of(2027, 1, 1, 8, 0), LocalDateTime.of(2027, 1, 1, 16, 0),
-                "RN", new BigDecimal("35.00"), "Private Ward", "Sensitive notes", List.of("BLS"));
+                "RN", new BigDecimal("35.00"), "Private Ward", "Sensitive notes", List.of("BLS"), 0L, "admin-sub");
         String bookingRendered = bookingEvent.toString();
-        assertEquals("BookingCreated[eventId=" + bookingEvent.getEventId() + "]", bookingRendered);
+        assertEquals("BookingCreated[eventId=" + bookingEvent.getEventId() + ", v1]", bookingRendered);
     }
 }

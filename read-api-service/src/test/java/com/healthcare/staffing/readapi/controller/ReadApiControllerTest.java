@@ -81,8 +81,8 @@ class ReadApiControllerTest {
                 LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
         EligibleCarerDto carer = new EligibleCarerDto(
-                carerId, "Synthetic", "Nurse", "eligible@example.test", "+440000000001",
-                "London", "RN", List.of("BLS"), "CITIZEN", 50, 0.0, true);
+                carerId, ORG_ID, "Synthetic", "Nurse",
+                "London", "RN", List.of("BLS"), 50, 0.0, true);
 
         when(readProjectionService.getEligibleShiftsForCarer(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of(shift));
         when(readProjectionService.getEligibleCarersForShift(any(SanitasPrincipal.class), eq(bookingId))).thenReturn(List.of(carer));
@@ -97,7 +97,10 @@ class ReadApiControllerTest {
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].carerId").value(carerId.toString()))
-                .andExpect(jsonPath("$[0].grade").value("RN"));
+                .andExpect(jsonPath("$[0].grade").value("RN"))
+                .andExpect(jsonPath("$[0].email").doesNotExist())
+                .andExpect(jsonPath("$[0].phone").doesNotExist())
+                .andExpect(jsonPath("$[0].visaStatus").doesNotExist());
     }
 
     @Test

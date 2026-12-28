@@ -240,15 +240,16 @@ public class ViewProjectionService {
      */
     private void removeCarerFromAllShiftProjections(UUID carerId) {
         Set<String> shiftKeys = redisTemplate.keys(ELIGIBLE_CARERS_PREFIX + "*");
-        
+        if (shiftKeys == null) {
+            return;
+        }
+
         for (String key : shiftKeys) {
-            List<EligibleCarerDto> eligibleCarers = getEligibleCarersForShift(
-                UUID.fromString(key.substring(ELIGIBLE_CARERS_PREFIX.length())));
-            
-            eligibleCarers.removeIf(carer -> carer.getCarerId().equals(carerId));
-            
             UUID bookingId = UUID.fromString(key.substring(ELIGIBLE_CARERS_PREFIX.length()));
-            updateEligibleCarersForShift(bookingId, eligibleCarers);
+            List<EligibleCarerDto> eligibleCarers = new ArrayList<>(getEligibleCarersForShift(bookingId));
+            if (eligibleCarers.removeIf(carer -> carer.getCarerId().equals(carerId))) {
+                updateEligibleCarersForShift(bookingId, eligibleCarers);
+            }
         }
     }
 
@@ -257,15 +258,16 @@ public class ViewProjectionService {
      */
     private void removeBookingFromAllCarerProjections(UUID bookingId) {
         Set<String> carerKeys = redisTemplate.keys(AVAILABLE_SHIFTS_PREFIX + "*");
-        
+        if (carerKeys == null) {
+            return;
+        }
+
         for (String key : carerKeys) {
-            List<EligibleShiftDto> availableShifts = getAvailableShiftsForCarer(
-                UUID.fromString(key.substring(AVAILABLE_SHIFTS_PREFIX.length())));
-            
-            availableShifts.removeIf(shift -> shift.getBookingId().equals(bookingId));
-            
             UUID carerId = UUID.fromString(key.substring(AVAILABLE_SHIFTS_PREFIX.length()));
-            updateAvailableShiftsForCarer(carerId, availableShifts);
+            List<EligibleShiftDto> availableShifts = new ArrayList<>(getAvailableShiftsForCarer(carerId));
+            if (availableShifts.removeIf(shift -> shift.getBookingId().equals(bookingId))) {
+                updateAvailableShiftsForCarer(carerId, availableShifts);
+            }
         }
     }
 }

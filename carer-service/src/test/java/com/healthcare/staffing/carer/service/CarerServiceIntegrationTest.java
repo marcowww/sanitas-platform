@@ -11,12 +11,15 @@ import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
+import com.healthcare.staffing.shared.events.carer.CarerDeleted;
 import com.healthcare.staffing.shared.events.carer.CarerUpdated;
 import com.healthcare.staffing.shared.events.carer.NewCarer;
+import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -36,7 +39,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest
 @ImportAutoConfiguration(FlywayAutoConfiguration.class)
@@ -107,8 +112,17 @@ class CarerServiceIntegrationTest {
         ArgumentCaptor<Object> createEventCaptor = ArgumentCaptor.forClass(Object.class);
         verify(kafkaTemplate).send(eq("carer-events"), eq(carer.getId().toString()), createEventCaptor.capture());
         NewCarer createdEvent = assertInstanceOf(NewCarer.class, createEventCaptor.getValue());
+        assertEquals(1, createdEvent.getSchemaVersion());
+        assertNotNull(createdEvent.getOccurredAt());
+        assertEquals(0L, createdEvent.getAggregateVersion());
         assertEquals(ORG_A, createdEvent.getOrganisationId());
+        assertEquals(WorkAuthorization.UNRESTRICTED, createdEvent.getWorkAuthorization());
+        assertEquals("ACTIVE", createdEvent.getStatus());
         assertEquals("admin-sub-1", createdEvent.getActorId());
+        String createdJson = JsonMapper.builder().build().writeValueAsString(createdEvent);
+        assertFalse(createdJson.contains("synthetic.carer@example.test"));
+        assertFalse(createdJson.contains("+440000000000"));
+        assertFalse(createdJson.contains("CITIZEN"));
 
         UUID bookingId = UUID.randomUUID();
         LocalDateTime start = LocalDateTime.of(2027, 4, 1, 8, 0);
@@ -463,5 +477,86 @@ class CarerServiceIntegrationTest {
         DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
                 carerService.unblockAvailability(admin, carer.getId(), UUID.randomUUID(), unblockKey));
         assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
+    }
+
+    @Test
+    void piiOnlyUpdateDoesNotEmitKafkaEventAndDeleteCarerEnforcesOrgAdminAndEmitsCarerDeleted() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+
+        SanitasPrincipal orgAAdmin = orgAdmin("admin-a-delete", ORG_A);
+        SanitasPrincipal orgBAdmin = orgAdmin("admin-b-delete", ORG_B);
+        SanitasPrincipal fm = SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("fm-a")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_A.toString())
+                .claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(UUID.randomUUID().toString()))
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+
+        Carer carer = carerService.createCarer(
+                orgAAdmin, null,
+                "Erase", "Me", "erase.me@example.test", "+440000000055",
+                "London", "RN", List.of("BLS"), "CITIZEN", 30);
+        UUID carerId = carer.getId();
+        carerService.blockAvailability(orgAAdmin, carerId,
+                LocalDateTime.of(2027, 10, 1, 8, 0),
+                LocalDateTime.of(2027, 10, 1, 16, 0),
+                UUID.randomUUID());
+        entityManager.flush();
+        entityManager.clear();
+
+        // Direct contact PII update persists to carer_db without emitting any Kafka event
+        reset(kafkaTemplate);
+        CarerUpdates contactOnly = new CarerUpdates();
+        contactOnly.setEmail("updated.private@example.test");
+        contactOnly.setPhone("+440000000099");
+        carerService.updateCarer(orgAAdmin, carerId, contactOnly, "Contact update");
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals("updated.private@example.test", carerRepository.findById(carerId).orElseThrow().getEmail());
+        verifyNoInteractions(kafkaTemplate);
+
+        // Changing visaStatus across authorization tiers emits only derived WorkAuthorization (never raw visaStatus)
+        CarerUpdates visaTierChange = new CarerUpdates();
+        visaTierChange.setVisaStatus("WORK_VISA");
+        carerService.updateCarer(orgAAdmin, carerId, visaTierChange, "Visa update");
+        entityManager.flush();
+        entityManager.clear();
+        ArgumentCaptor<Object> updateCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("carer-events"), eq(carerId.toString()), updateCaptor.capture());
+        CarerUpdated updatedEvent = assertInstanceOf(CarerUpdated.class, updateCaptor.getValue());
+        assertEquals(WorkAuthorization.RESTRICTED, updatedEvent.getChanges().getWorkAuthorization());
+        String updateJson = JsonMapper.builder().build().writeValueAsString(updatedEvent);
+        assertFalse(updateJson.contains("WORK_VISA"));
+        assertFalse(updateJson.contains("updated.private@example.test"));
+
+        // Non-ORG_ADMIN and cross-org ORG_ADMIN are forbidden from deleting
+        reset(kafkaTemplate);
+        SanitasPrincipal selfCarer = carerPrincipal("self-del", ORG_A, carerId);
+        assertThrows(DomainForbiddenException.class, () -> carerService.deleteCarer(selfCarer, carerId));
+        assertThrows(DomainForbiddenException.class, () -> carerService.deleteCarer(fm, carerId));
+        assertThrows(DomainForbiddenException.class, () -> carerService.deleteCarer(orgBAdmin, carerId));
+        verifyNoInteractions(kafkaTemplate);
+
+        // Same-org ORG_ADMIN deletes carer + availability blocks and emits CarerDeleted
+        carerService.deleteCarer(orgAAdmin, carerId);
+        entityManager.flush();
+        entityManager.clear();
+
+        assertTrue(carerRepository.findById(carerId).isEmpty());
+        assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
+
+        ArgumentCaptor<Object> deleteCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq("carer-events"), eq(carerId.toString()), deleteCaptor.capture());
+        CarerDeleted deletedEvent = assertInstanceOf(CarerDeleted.class, deleteCaptor.getValue());
+        assertEquals(1, deletedEvent.getSchemaVersion());
+        assertEquals(carerId, deletedEvent.getCarerId());
+        assertEquals(ORG_A, deletedEvent.getOrganisationId());
+        assertEquals("admin-a-delete", deletedEvent.getActorId());
     }
 }

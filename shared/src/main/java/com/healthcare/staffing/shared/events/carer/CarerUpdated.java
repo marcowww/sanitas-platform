@@ -2,13 +2,12 @@ package com.healthcare.staffing.shared.events.carer;
 
 import jakarta.validation.constraints.NotNull;
 
-import java.util.Map;
 import java.util.UUID;
 
 public class CarerUpdated extends CarerEvent {
     @NotNull
-    private Map<String, Object> changedFields;
-    
+    private CarerChanges changes;
+
     @NotNull
     private String updateReason;
 
@@ -17,20 +16,16 @@ public class CarerUpdated extends CarerEvent {
         super();
     }
 
-    public CarerUpdated(UUID carerId, Map<String, Object> changedFields, String updateReason) {
-        this(carerId, changedFields, updateReason, null);
-    }
-
-    public CarerUpdated(UUID carerId, Map<String, Object> changedFields, String updateReason, String actorId) {
-        super(carerId, "CarerUpdated", actorId);
-        this.changedFields = changedFields;
+    public CarerUpdated(UUID carerId, CarerChanges changes, String updateReason,
+                        long aggregateVersion, String actorId) {
+        super(carerId, aggregateVersion, actorId);
+        this.changes = changes;
         this.updateReason = updateReason;
     }
 
-    public Map<String, Object> getChangedFields() { return changedFields; }
+    public CarerChanges getChanges() { return changes; }
+    public void setChanges(CarerChanges changes) { this.changes = changes; }
+
     public String getUpdateReason() { return updateReason; }
-    
-    // Setters for Jackson
-    public void setChangedFields(Map<String, Object> changedFields) { this.changedFields = changedFields; }
     public void setUpdateReason(String updateReason) { this.updateReason = updateReason; }
 }

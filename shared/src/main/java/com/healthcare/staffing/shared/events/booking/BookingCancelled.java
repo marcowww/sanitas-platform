@@ -7,9 +7,6 @@ import java.util.UUID;
 public class BookingCancelled extends BookingEvent {
     @NotNull
     private String cancellationReason;
-    
-    @NotNull
-    private String cancelledBy;
 
     private UUID previouslyAssignedCarerId;
 
@@ -18,19 +15,16 @@ public class BookingCancelled extends BookingEvent {
         super();
     }
 
-    public BookingCancelled(UUID bookingId, String cancellationReason, String cancelledBy) {
-        this(bookingId, cancellationReason, cancelledBy, null);
-    }
-
-    public BookingCancelled(UUID bookingId, String cancellationReason, String cancelledBy,
-                            UUID previouslyAssignedCarerId) {
-        super(bookingId, "BookingCancelled", cancelledBy);
+    public BookingCancelled(UUID bookingId, String cancellationReason, UUID previouslyAssignedCarerId,
+                            long aggregateVersion, String actorId) {
+        super(bookingId, aggregateVersion, actorId);
         this.cancellationReason = cancellationReason;
-        this.cancelledBy = cancelledBy;
         this.previouslyAssignedCarerId = previouslyAssignedCarerId;
     }
 
     public String getCancellationReason() { return cancellationReason; }
-    public String getCancelledBy() { return cancelledBy; }
+    public void setCancellationReason(String cancellationReason) { this.cancellationReason = cancellationReason; }
+
     public UUID getPreviouslyAssignedCarerId() { return previouslyAssignedCarerId; }
+    public void setPreviouslyAssignedCarerId(UUID previouslyAssignedCarerId) { this.previouslyAssignedCarerId = previouslyAssignedCarerId; }
 }
