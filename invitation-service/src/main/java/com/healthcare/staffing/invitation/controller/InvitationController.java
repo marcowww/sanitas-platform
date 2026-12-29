@@ -3,13 +3,18 @@ package com.healthcare.staffing.invitation.controller;
 import com.healthcare.staffing.invitation.domain.Invitation;
 import com.healthcare.staffing.invitation.domain.InvitationStatus;
 import com.healthcare.staffing.invitation.dto.CreateInvitationRequest;
+import com.healthcare.staffing.invitation.dto.InvitationDecision;
 import com.healthcare.staffing.invitation.dto.InvitationResponse;
+import com.healthcare.staffing.invitation.dto.RespondToInvitationRequest;
+import com.healthcare.staffing.invitation.dto.WithdrawInvitationRequest;
 import com.healthcare.staffing.invitation.service.InvitationService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -63,6 +68,55 @@ public class InvitationController {
                 request.getMessage(),
                 request.getExpiresAt(),
                 idempotencyKey);
+    }
+
+    @PostMapping("/{invitationId}/respond")
+    public ResponseEntity<InvitationResponse> respondToInvitation(
+            Authentication authentication,
+            @PathVariable UUID invitationId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody RespondToInvitationRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Invitation updated;
+        try {
+            updated = invitationService.respondToInvitation(
+                    principal,
+                    invitationId,
+                    request.getDecision(),
+                    request.getReason(),
+                    idempotencyKey);
+        } catch (DataIntegrityViolationException | OptimisticLockingFailureException | OptimisticLockException e) {
+            if (idempotencyKey == null || request.getDecision() != InvitationDecision.DECLINE) {
+                throw e;
+            }
+            updated = invitationService.respondToInvitation(
+                    principal,
+                    invitationId,
+                    request.getDecision(),
+                    request.getReason(),
+                    idempotencyKey);
+        }
+        return ResponseEntity.ok(InvitationResponse.from(updated, principal));
+    }
+
+    @PostMapping("/{invitationId}/withdraw")
+    public ResponseEntity<InvitationResponse> withdrawInvitation(
+            Authentication authentication,
+            @PathVariable UUID invitationId,
+            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody(required = false) WithdrawInvitationRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        String reason = request != null ? request.getReason() : null;
+        Invitation updated;
+        try {
+            updated = invitationService.withdrawInvitation(principal, invitationId, reason, idempotencyKey);
+        } catch (DataIntegrityViolationException | OptimisticLockingFailureException | OptimisticLockException e) {
+            if (idempotencyKey == null) {
+                throw e;
+            }
+            updated = invitationService.withdrawInvitation(principal, invitationId, reason, idempotencyKey);
+        }
+        return ResponseEntity.ok(InvitationResponse.from(updated, principal));
     }
 
     @GetMapping("/{invitationId}")

@@ -381,16 +381,20 @@ POST /api/invitations
 GET  /api/invitations/{invitationId}
 GET  /api/invitations/carer/{carerId}?status=&page=0&size=20
 GET  /api/invitations/shift/{bookingId}?status=&page=0&size=20
+POST /api/invitations/{invitationId}/respond
+POST /api/invitations/{invitationId}/withdraw
 ```
 
-`POST` takes `{ "bookingId", "carerId", "message?", "expiresAt?" }`, is restricted to `ORG_ADMIN`/`FACILITY_MANAGER`, accepts an `Idempotency-Key`, and returns `201`. Reading is open to `ORG_ADMIN`, the shift facility's `FACILITY_MANAGER`, and (except the per-shift list) the invited `CARER`, who does not see `invitedBy`.
+`POST /api/invitations` takes `{ "bookingId", "carerId", "message?", "expiresAt?" }`, is restricted to `ORG_ADMIN`/`FACILITY_MANAGER`, accepts an `Idempotency-Key`, and returns `201`. Reading is open to `ORG_ADMIN`, the shift facility's `FACILITY_MANAGER`, and (except the per-shift list) the invited `CARER`, who does not see `invitedBy`.
 
+- **Respond (`POST /api/invitations/{invitationId}/respond`, `CARER` self only, optional `Idempotency-Key`):** takes `{ "decision": "ACCEPT" | "DECLINE", "reason?" }` and returns `200`. On `ACCEPT`, `invitation-service` delegates assignment to `booking-orchestration-service` using Dual-JWT (`Authorization` carer JWT + `X-Service-Authorization` M2M JWT with `internal:invitation-assign`), transitions the invitation to `ACCEPTED`, supersedes competing `PENDING` invitations on that shift, and surfaces `500` (`outcome=UNKNOWN`) if orchestration or post-assignment commit is uncertain. On `DECLINE`, transitions to `DECLINED`, stores optional `reason` for facility visibility, and emits a PII-free `InvitationDeclined` event.
+- **Withdraw (`POST /api/invitations/{invitationId}/withdraw`, `ORG_ADMIN`/`FACILITY_MANAGER`, optional `Idempotency-Key`):** takes an optional body `{ "reason?" }`, transitions `PENDING → WITHDRAWN`, and emits `InvitationWithdrawn` (`FACILITY_WITHDRAWN`).
+- **Scheduled expiry & booking-event lifecycle:** a scheduled job (`sanitas.invitations.expiry-poll-interval-ms`, default 60s) expires overdue `PENDING` invitations (`EXPIRED` + `InvitationExpired`). Consuming `booking-events` supersedes competing `PENDING` invitations on `BookingBooked`, withdraws them on `BookingCancelled` (`BOOKING_CANCELLED`), and withdraws them on `BookingModified` (`SHIFT_TERMS_MODIFIED`) whenever material terms change (`startTime`, `endTime`, `location`, coordinates, `grade`, `requiredQualifications`, `shift`, or an `hourlyRate` lower than `offeredHourlyRate`); non-material notes or higher rates leave them `PENDING`.
 - **Expiry:** defaults to 24 hours, capped at shift start. A supplied `expiresAt` must be at least 15 minutes ahead and no later than shift start or 7 days (`400` otherwise).
 - **Eligibility:** hard eligibility and booked overlaps are enforced; soft preferences are allowed and recorded in `softExclusionReasons`.
-- **`409` reason codes:** `SHIFT_NOT_OPEN`, `SHIFT_ALREADY_STARTED` (under 15 minutes to start), `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `DUPLICATE_PENDING_INVITATION` (one pending per carer and shift), `SHIFT_INVITATION_LIMIT_REACHED` (20 pending per shift by default).
-- **Not implemented yet:** respond, withdraw, the expiry job and booking-event handling (`#40`, `#41`).
+- **`409` reason codes:** `SHIFT_NOT_OPEN`, `SHIFT_ALREADY_STARTED` (under 15 minutes to start), `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `DUPLICATE_PENDING_INVITATION` (one pending per carer and shift), `SHIFT_INVITATION_LIMIT_REACHED` (20 pending per shift by default), `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`.
 
-Responses include `offeredHourlyRate`, `shiftStartTime`, `shiftEndTime` and `shiftLocation` as they were when the invitation was sent. Until the expiry job (`#41`) exists, an overdue invitation reads as `PENDING` until the next invitation for that shift marks it `EXPIRED`.
+Responses include `offeredHourlyRate`, `shiftStartTime`, `shiftEndTime` and `shiftLocation` as they were when the invitation was sent.
 
 ---
 
@@ -658,7 +662,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 - `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
-- `InvitationCreated`, `InvitationExpired` - published by `invitation-service` to `invitation-events`; nothing consumes them yet, and the other invitation events have contracts only
+- `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded` - PII-free v1 invitation lifecycle events published by `invitation-service` to `invitation-events` (outbound contracts for future notification and projection consumers; direct publish until transactional outbox `#1`)
 
 > **Upgrade & versioning notes (v1):**
 > - Consumers reject events with `schemaVersion != 1`. When upgrading a pre-v1 local environment, reset local Kafka topics and Redis projections once before starting services.

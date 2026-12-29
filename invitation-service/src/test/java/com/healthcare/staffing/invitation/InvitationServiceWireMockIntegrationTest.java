@@ -1,9 +1,22 @@
 package com.healthcare.staffing.invitation;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.healthcare.staffing.invitation.domain.Invitation;
+import com.healthcare.staffing.invitation.domain.InvitationStatus;
+import com.healthcare.staffing.invitation.eventhandler.BookingEventConsumer;
 import com.healthcare.staffing.invitation.repository.InvitationIdempotencyRecordRepository;
 import com.healthcare.staffing.invitation.repository.InvitationRepository;
+import com.healthcare.staffing.invitation.service.InvitationService;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
+import com.healthcare.staffing.shared.events.booking.BookingBooked;
+import com.healthcare.staffing.shared.events.booking.BookingCancelled;
+import com.healthcare.staffing.shared.events.booking.BookingChanges;
+import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.events.invitation.InvitationAccepted;
+import com.healthcare.staffing.shared.events.invitation.InvitationDeclined;
+import com.healthcare.staffing.shared.events.invitation.InvitationExpired;
+import com.healthcare.staffing.shared.events.invitation.InvitationSuperseded;
+import com.healthcare.staffing.shared.events.invitation.InvitationWithdrawn;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.nimbusds.jose.jwk.JWKSet;
@@ -11,6 +24,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -24,6 +38,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -39,6 +54,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -55,6 +71,8 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -87,7 +105,10 @@ class InvitationServiceWireMockIntegrationTest {
         registry.add("services.booking-service.base-url", () -> wireMock.baseUrl());
         registry.add("services.carer-service.base-url", () -> wireMock.baseUrl());
         registry.add("services.orchestration-service.base-url", () -> wireMock.baseUrl());
+        registry.add("spring.security.oauth2.client.provider.sanitas-oidc.token-uri",
+                () -> wireMock.baseUrl() + "/oauth2/token");
         registry.add("spring.kafka.listener.auto-startup", () -> "false");
+        registry.add("sanitas.invitations.expiry-job.enabled", () -> "false");
     }
 
     @Autowired
@@ -103,6 +124,15 @@ class InvitationServiceWireMockIntegrationTest {
     private InvitationIdempotencyRecordRepository idempotencyRecordRepository;
 
     @Autowired
+    private InvitationService invitationService;
+
+    @Autowired
+    private BookingEventConsumer bookingEventConsumer;
+
+    @Autowired
+    private OAuth2AuthorizedClientService authorizedClientService;
+
+    @Autowired
     private TestJwtHelper jwtHelper;
 
     @MockitoBean
@@ -111,6 +141,8 @@ class InvitationServiceWireMockIntegrationTest {
     @BeforeEach
     void resetState() {
         wireMock.resetAll();
+        reset(kafkaTemplate);
+        authorizedClientService.removeAuthorizedClient("invitation-assign-m2m", "invitation-service");
         idempotencyRecordRepository.deleteAll();
         invitationRepository.deleteAll();
     }
@@ -228,6 +260,191 @@ class InvitationServiceWireMockIntegrationTest {
                 .andExpect(jsonPath("$.content[0].invitedBy").value("fm-sub-it"));
     }
 
+    @Test
+    void endToEndAcceptDelegatesDualJwtSupersedesCompetingAndSupportsDeclineWithdrawExpiryAndKafkaEvents() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carer1Id = UUID.randomUUID();
+        UUID carer2Id = UUID.randomUUID();
+        String fmJwt = jwtHelper.sign("fm-sub-it", ORG_A, List.of(FAC_1), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
+        String carer1Jwt = jwtHelper.sign("carer-1-sub", ORG_A, List.of(), carer1Id, SanitasJwtClaims.ROLE_CARER);
+        String m2mToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN);
+
+        Invitation inv1 = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, bookingId, carer1Id,
+                new BigDecimal("40.00"), "Msg", List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        Invitation inv2 = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, bookingId, carer2Id,
+                new BigDecimal("40.00"), "Msg", List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                .willReturn(okJson("""
+                        {
+                          "access_token": "%s",
+                          "token_type": "Bearer",
+                          "expires_in": 3600,
+                          "scope": "internal:invitation-assign"
+                        }
+                        """.formatted(m2mToken))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/booking-orchestration/assign-carer"))
+                .willReturn(okJson("""
+                        {
+                          "success": true,
+                          "bookingId": "%s",
+                          "carerId": "%s"
+                        }
+                        """.formatted(bookingId, carer1Id))));
+
+        // Carer 1 accepts with Idempotency-Key -> acquires M2M token, sends Dual-JWT, supersedes inv2
+        mockMvc.perform(post("/api/invitations/{id}/respond", inv1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .header("Idempotency-Key", "it-accept-1")
+                        .header(CorrelationIds.HEADER_NAME, "corr-it-accept-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.invitedBy").isEmpty());
+
+        String expectedOrchKey = InvitationService.deriveOrchestratorAcceptKey(inv1.getId(), "it-accept-1");
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + carer1Jwt))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo("Bearer " + m2mToken))
+                .withHeader("Idempotency-Key", equalTo(expectedOrchKey))
+                .withHeader(CorrelationIds.HEADER_NAME, equalTo("corr-it-accept-1"))
+                .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
+                .withRequestBody(matchingJsonPath("$.carerId", equalTo(carer1Id.toString()))));
+
+        assertEquals(InvitationStatus.SUPERSEDED, invitationRepository.findById(inv2.getId()).orElseThrow().getStatus());
+        verify(kafkaTemplate).send(eq("invitation-events"), eq(inv1.getId().toString()), any(InvitationAccepted.class));
+        verify(kafkaTemplate).send(eq("invitation-events"), eq(inv2.getId().toString()), any(InvitationSuperseded.class));
+
+        // Replaying same accept key does not re-call orchestration
+        mockMvc.perform(post("/api/invitations/{id}/respond", inv1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .header("Idempotency-Key", "it-accept-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer")));
+
+        // Orchestration 409 conflict & 500 outcome=UNKNOWN keep invitation PENDING
+        UUID conflictBookingId = UUID.randomUUID();
+        Invitation invConflict = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, conflictBookingId, carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/booking-orchestration/assign-carer"))
+                .willReturn(aResponse().withStatus(409)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Overlap\",\"reasonCode\":\"CARER_UNAVAILABLE_OVERLAP\"}")));
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", invConflict.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP));
+        assertEquals(InvitationStatus.PENDING, invitationRepository.findById(invConflict.getId()).orElseThrow().getStatus());
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/booking-orchestration/assign-carer"))
+                .willReturn(aResponse().withStatus(500)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":500,\"detail\":\"Rollback failed\",\"outcome\":\"UNKNOWN\"}")));
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", invConflict.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.outcome").value("UNKNOWN"));
+        assertEquals(InvitationStatus.PENDING, invitationRepository.findById(invConflict.getId()).orElseThrow().getStatus());
+
+        // Carer declines & facility withdraws another invitation
+        mockMvc.perform(post("/api/invitations/{id}/respond", invConflict.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .header("Idempotency-Key", "it-decline-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"DECLINE\",\"reason\":\"Unavailable\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DECLINED"))
+                .andExpect(jsonPath("$.responseReason").value("Unavailable"));
+        verify(kafkaTemplate).send(eq("invitation-events"), eq(invConflict.getId().toString()), any(InvitationDeclined.class));
+
+        Invitation invToWithdraw = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, UUID.randomUUID(), carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        mockMvc.perform(post("/api/invitations/{id}/withdraw", invToWithdraw.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-withdraw-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"No longer needed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("WITHDRAWN"));
+        verify(kafkaTemplate).send(eq("invitation-events"), eq(invToWithdraw.getId().toString()), any(InvitationWithdrawn.class));
+
+        // Overdue PENDING invitation expires via respond (persisted EXPIRED in DB + 409 INVITATION_EXPIRED)
+        Invitation invOverdueRespond = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, UUID.randomUUID(), carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.minusSeconds(30), "fm-sub-it", FIXED_NOW.minusSeconds(3600)));
+        mockMvc.perform(post("/api/invitations/{id}/respond", invOverdueRespond.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.INVITATION_EXPIRED));
+        assertEquals(InvitationStatus.EXPIRED, invitationRepository.findById(invOverdueRespond.getId()).orElseThrow().getStatus());
+
+        // Scheduled expiry batch transitions remaining overdue PENDING rows in DB
+        Invitation invOverdueBatch = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, UUID.randomUUID(), carer2Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.minusSeconds(1), "fm-sub-it", FIXED_NOW.minusSeconds(3600)));
+        assertEquals(1, invitationService.expireOverdueInvitationsBatch());
+        assertEquals(InvitationStatus.EXPIRED, invitationRepository.findById(invOverdueBatch.getId()).orElseThrow().getStatus());
+        verify(kafkaTemplate, atLeastOnce()).send(eq("invitation-events"), eq(invOverdueBatch.getId().toString()), any(InvitationExpired.class));
+
+        // Kafka BookingEventConsumer handles BookingBooked, BookingCancelled, and BookingModified against real H2
+        UUID kafkaBooking1 = UUID.randomUUID();
+        Invitation kafkaBookedOther = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, kafkaBooking1, carer2Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        bookingEventConsumer.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 0L, kafkaBooking1.toString(),
+                new BookingBooked(kafkaBooking1, carer1Id, 1L, "admin-sub")));
+        assertEquals(InvitationStatus.SUPERSEDED, invitationRepository.findById(kafkaBookedOther.getId()).orElseThrow().getStatus());
+
+        UUID kafkaBooking2 = UUID.randomUUID();
+        Invitation kafkaCancelInv = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, kafkaBooking2, carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        bookingEventConsumer.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 1L, kafkaBooking2.toString(),
+                new BookingCancelled(kafkaBooking2, "Closed", null, 1L, "fm-sub")));
+        assertEquals(InvitationStatus.WITHDRAWN, invitationRepository.findById(kafkaCancelInv.getId()).orElseThrow().getStatus());
+        assertEquals(InvitationService.REASON_BOOKING_CANCELLED,
+                invitationRepository.findById(kafkaCancelInv.getId()).orElseThrow().getResponseReason());
+
+        UUID kafkaBooking3 = UUID.randomUUID();
+        Invitation kafkaModInv = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, kafkaBooking3, carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        BookingChanges higherRate = new BookingChanges();
+        higherRate.setHourlyRate(new BigDecimal("45.00"));
+        bookingEventConsumer.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 2L, kafkaBooking3.toString(),
+                new BookingModified(kafkaBooking3, higherRate, "Bonus", 1L, "fm-sub")));
+        assertEquals(InvitationStatus.PENDING, invitationRepository.findById(kafkaModInv.getId()).orElseThrow().getStatus());
+
+        BookingChanges lowerRate = new BookingChanges();
+        lowerRate.setHourlyRate(new BigDecimal("35.00"));
+        bookingEventConsumer.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 3L, kafkaBooking3.toString(),
+                new BookingModified(kafkaBooking3, lowerRate, "Rate cut", 2L, "fm-sub")));
+        assertEquals(InvitationStatus.WITHDRAWN, invitationRepository.findById(kafkaModInv.getId()).orElseThrow().getStatus());
+        assertEquals(InvitationService.REASON_SHIFT_TERMS_MODIFIED,
+                invitationRepository.findById(kafkaModInv.getId()).orElseThrow().getResponseReason());
+    }
+
     @TestConfiguration
     static class TestConfig {
         @Bean
@@ -285,6 +502,19 @@ class InvitationServiceWireMockIntegrationTest {
                 builder.claim(SanitasJwtClaims.CLAIM_CARER_ID, carerId.toString());
             }
             return encoder.encode(JwtEncoderParameters.from(header, builder.build())).getTokenValue();
+        }
+
+        String signM2m(String clientId, String scope) {
+            JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId("inv-it-key").build();
+            JwtClaimsSet claims = JwtClaimsSet.builder()
+                    .issuer("http://127.0.0.1:8009")
+                    .subject(clientId)
+                    .issuedAt(Instant.now().minusSeconds(60))
+                    .expiresAt(Instant.now().plusSeconds(3600))
+                    .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, clientId)
+                    .claim(SanitasJwtClaims.CLAIM_SCOPE, scope)
+                    .build();
+            return encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
         }
     }
 }
