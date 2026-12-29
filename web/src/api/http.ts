@@ -100,6 +100,11 @@ export async function read<T>(response: Response, method: string): Promise<T> {
     return payload as T
   }
 
+  if (response.status === 504) {
+    // The services never send this themselves: something in between gave up while they may still be working.
+    throw new ApiError(504, { title: 'No answer in time' }, isWrite, false)
+  }
+
   const problem = (payload ?? { title: 'The service is not responding' }) as Problem
   const outcomeUnknown =
     isWrite && (problem.outcome === 'UNKNOWN' || response.status === 500 || (response.status > 500 && !isJson))

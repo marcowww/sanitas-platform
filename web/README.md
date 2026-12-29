@@ -64,4 +64,6 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 - Facilities have no names yet (PF-01), so the app numbers them.
 - Lists are in the order the service returns, newest added first. They can't be sorted by shift date yet.
 - "Add a shift" has no idempotency key. After an unknown outcome the page asks the manager to check the list first.
+- If the carer only adds a note while the manager is approving, the hours are approved and the manager may not have
+  seen the note. If the times or break changed too, unedited hours are refused.
 - No formal accessibility review has been done.

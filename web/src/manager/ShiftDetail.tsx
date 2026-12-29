@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError } from '../api/http'
 import type { Booking, WorkedHours } from '../api/types'
@@ -20,7 +21,8 @@ export function ShiftDetail() {
 function Shift({ id }: { id: string }) {
   const api = useApi()
   const shift = useLoad(id, () => api.booking(id))
-  const invitations = useLoad(id, () => api.shiftInvitations(id, 0))
+  const [invitationPage, setInvitationPage] = useState(0)
+  const invitations = useLoad(`${id}:${invitationPage}`, () => api.shiftInvitations(id, invitationPage))
   const action = useAction(() => {
     shift.reload()
     invitations.reload()
@@ -57,7 +59,7 @@ function Shift({ id }: { id: string }) {
             {booking.status === 'OPEN' && (isPast(booking.endTime)
               ? <p className="empty">This shift has ended without a carer, so nobody can be found for it any more.</p>
               : <Candidates booking={booking} action={action} />)}
-            <ShiftInvitations id={id} first={invitations} shiftClosed={booking.status !== 'OPEN'} />
+            <ShiftInvitations from={invitations} onPage={setInvitationPage} shiftClosed={booking.status !== 'OPEN'} />
           </>
         )}
       </Load>
@@ -82,8 +84,10 @@ function Assigned({ booking, carerId, action }: { booking: Booking; carerId: str
     try {
       await api.approveHours(booking.id, body)
     } catch (error) {
-      // Submitted hours sent back unchanged are only invalid when a newer submission has replaced them.
-      if (error instanceof ApiError && error.status === 400 && booking.timesheetStatus === 'SUBMITTED' && !body.adjustmentReason) {
+      // The service asks for a reason when the hours differ from the latest submission. None was changed here,
+      // so a newer submission has replaced the one on screen.
+      const differs = error instanceof ApiError && error.status === 400 && error.problem.detail?.includes('adjustmentReason')
+      if (differs && booking.timesheetStatus === 'SUBMITTED' && !body.adjustmentReason) {
         const { correlationId } = error.problem
         throw new ApiError(400, { title: 'Nothing was approved', detail: 'The carer has corrected these hours since you opened this page. Check the new hours below.', correlationId }, false, true)
       }

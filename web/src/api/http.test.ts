@@ -38,10 +38,16 @@ test.each([
   ['the service failed unexpectedly', () => Promise.resolve(answer(500, { title: 'Internal' })), true],
   ['the connection drops', () => Promise.reject(new TypeError('network')), false],
   ['a proxy answers instead', () => Promise.resolve(answer(502, 'Bad gateway', 'text/plain')), false],
+  ['a gateway gives up waiting', () => Promise.resolve(answer(504, { title: 'Gateway Timeout' })), false],
   ['a success cannot be read', () => Promise.resolve(answer(200, '{"half":', 'application/json')), false],
 ])('the outcome of a change is unknown when %s', async (_, respond, answered) => {
   fetchMock.mockImplementation(respond)
   expect(await failure('POST')).toMatchObject({ outcomeUnknown: true, answered })
+})
+
+test('a dependency reported as unavailable is a definite answer', async () => {
+  fetchMock.mockImplementation(async () => answer(502, { title: 'Upstream Service Error' }))
+  expect(await failure('POST')).toMatchObject({ outcomeUnknown: false, answered: true })
 })
 
 test('reading never has an unknown outcome', async () => {

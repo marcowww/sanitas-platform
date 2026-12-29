@@ -113,6 +113,32 @@ test('when the carer corrected the hours meanwhile, the manager sees the new one
   expect(await screen.findByDisplayValue('45')).toBeTruthy()
 })
 
+test('another refusal of the hours is shown as it is', async () => {
+  const api = submitted()
+  api.approveHours.mockRejectedValue(refused(400, { title: 'Validation Failed', detail: 'Something else is wrong' }))
+  show(detail, manager, api)
+  await userEvent.click(await screen.findByRole('button', { name: 'Approve hours' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Something else is wrong')
+  expect(alert.textContent).not.toContain('corrected these hours')
+})
+
+test('a later page of invitations is refreshed after a change', async () => {
+  const api = openShift()
+  api.shiftInvitations.mockImplementation(async (_, number) => ({
+    ...page(invitation()), page: number, totalPages: 2, first: number === 0, last: number === 1,
+  }))
+  api.assignCarer.mockResolvedValue(undefined)
+  show(detail, manager, api)
+  await userEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  await screen.findByText('Page 2 of 2')
+  api.shiftInvitations.mockClear()
+  await userEvent.click(screen.getByRole('button', { name: 'Book Ada Test' }))
+  await screen.findByText('Ada Test is booked.')
+  expect(api.shiftInvitations).toHaveBeenCalledWith(SHIFT_ID, 1)
+  expect(screen.getByText('Page 2 of 2')).toBeTruthy()
+})
+
 test('an unanswered invitation to a filled shift is no longer waiting', async () => {
   const api = submitted()
   api.shiftInvitations.mockResolvedValue(page(invitation()))
