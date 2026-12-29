@@ -23,7 +23,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -81,7 +81,7 @@ class ReadApiControllerTest {
 
         EligibleShiftDto shift = new EligibleShiftDto(
                 bookingId, ORG_ID, facilityId, null, "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 4.5);
         EligibleCarerDto carer = new EligibleCarerDto(
                 carerId, ORG_ID, "Synthetic", "Nurse",

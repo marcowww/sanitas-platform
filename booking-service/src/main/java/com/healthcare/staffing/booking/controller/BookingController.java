@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -158,10 +158,10 @@ public class BookingController {
         private String shift;
 
         @NotNull(message = "startTime is required")
-        private LocalDateTime startTime;
+        private Instant startTime;
 
         @NotNull(message = "endTime is required")
-        private LocalDateTime endTime;
+        private Instant endTime;
 
         @NotBlank(message = "grade is required")
         @Size(max = 64, message = "grade must be at most 64 characters")
@@ -214,11 +214,11 @@ public class BookingController {
         public String getShift() { return shift; }
         public void setShift(String shift) { this.shift = shift; }
 
-        public LocalDateTime getStartTime() { return startTime; }
-        public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+        public Instant getStartTime() { return startTime; }
+        public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-        public LocalDateTime getEndTime() { return endTime; }
-        public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+        public Instant getEndTime() { return endTime; }
+        public void setEndTime(Instant endTime) { this.endTime = endTime; }
 
         public String getGrade() { return grade; }
         public void setGrade(String grade) { this.grade = grade; }

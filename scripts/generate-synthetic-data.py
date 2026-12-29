@@ -171,10 +171,10 @@ def deterministic_uuid(rng: random.Random) -> str:
     return str(uuid.UUID(int=rng.getrandbits(128), version=4))
 
 
-def format_utc_local_datetime(dt: datetime) -> str:
-    """Formats a UTC datetime as ISO-8601 LocalDateTime string accepted by current Phase 1 APIs."""
+def format_utc_instant(dt: datetime) -> str:
+    """Formats a UTC datetime as ISO-8601 UTC Instant string (trailing Z) accepted by Phase 2+ APIs (#29)."""
     utc_dt = dt.astimezone(timezone.utc)
-    return utc_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def resolve_scenarios(requested: list[str] | None) -> list[str]:
@@ -437,8 +437,8 @@ def build_plan(
                 "organisationId": org_plans[org_idx]["organisationId"],
                 "facilityId": facility_id,
                 "shift": shift_window["label"],
-                "startTime": format_utc_local_datetime(start_dt),
-                "endTime": format_utc_local_datetime(end_dt),
+                "startTime": format_utc_instant(start_dt),
+                "endTime": format_utc_instant(end_dt),
                 "grade": grade,
                 "hourlyRate": HOURLY_RATES_BY_GRADE[grade],
                 "location": site["name"],

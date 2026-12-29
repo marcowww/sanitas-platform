@@ -34,15 +34,15 @@ class BookingFlywayMigrationTest {
 
         MigrateResult result = Flyway.configure()
                 .dataSource(ds)
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
                 .baselineOnMigrate(true)
                 .baselineVersion("1")
                 .load()
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(6, result.migrationsExecuted);
-        assertEquals("6", result.targetSchemaVersion);
+        assertEquals(7, result.migrationsExecuted);
+        assertEquals("7", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -234,15 +234,15 @@ class BookingFlywayMigrationTest {
         // 2. Run Flyway with baseline-on-migrate=true and baseline-version=1
         MigrateResult migrateResult = Flyway.configure()
                 .dataSource(ds)
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
                 .baselineOnMigrate(true)
                 .baselineVersion("1")
                 .load()
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(5, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V6 executed");
-        assertEquals("6", migrateResult.targetSchemaVersion);
+        assertEquals(6, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V7 executed");
+        assertEquals("7", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications (and V5 legacy backfill)
         try (Connection conn = ds.getConnection()) {

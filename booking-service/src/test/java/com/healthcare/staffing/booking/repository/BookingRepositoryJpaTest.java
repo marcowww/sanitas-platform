@@ -22,7 +22,6 @@ import org.springframework.test.context.TestPropertySource;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -71,8 +70,8 @@ class BookingRepositoryJpaTest {
     @Test
     void persistsAndReloadsBookingFromDatabaseUnderHibernate7AndSpringBoot4() {
         UUID facilityId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 3, 1, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 3, 1, 20, 0);
+        Instant start= Instant.parse("2027-03-01T08:00:00Z");
+        Instant end= Instant.parse("2027-03-01T20:00:00Z");
 
         Booking booking = new Booking(
                 facilityId, "DAY", start, end, "RN",
@@ -94,7 +93,7 @@ class BookingRepositoryJpaTest {
     void initializesVersionToZeroOnPersistAndIncrementsOnUpdate() {
         Booking booking = new Booking(
                 UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 3, 5, 8, 0), LocalDateTime.of(2027, 3, 5, 16, 0),
+                Instant.parse("2027-03-05T08:00:00Z"), Instant.parse("2027-03-05T16:00:00Z"),
                 "RN", new BigDecimal("42.50"), "London", null, List.of("BLS"));
         assertNull(booking.getVersion(), "Transient booking version must stay null so JPA persists instead of merging");
 
@@ -133,7 +132,7 @@ class BookingRepositoryJpaTest {
         SanitasPrincipal admin = adminPrincipal("admin-sub-1");
         Booking created = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 3, 2, 8, 0), LocalDateTime.of(2027, 3, 2, 16, 0),
+                Instant.parse("2027-03-02T08:00:00Z"), Instant.parse("2027-03-02T16:00:00Z"),
                 "RN", new BigDecimal("40.00"), "London", null, List.of("BLS", "ACLS"));
         entityManager.flush();
         entityManager.clear();
@@ -168,14 +167,14 @@ class BookingRepositoryJpaTest {
         // OPEN -> update times -> BOOKED -> pullout (OPEN) -> BOOKED -> COMPLETED
         Booking booking = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
+                Instant.parse("2027-04-01T08:00:00Z"), Instant.parse("2027-04-01T16:00:00Z"),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         entityManager.flush();
         entityManager.clear();
 
         BookingUpdates timeUpdate = new BookingUpdates();
-        timeUpdate.setStartTime(LocalDateTime.of(2027, 4, 1, 9, 0));
-        timeUpdate.setEndTime(LocalDateTime.of(2027, 4, 1, 17, 0));
+        timeUpdate.setStartTime(Instant.parse("2027-04-01T09:00:00Z"));
+        timeUpdate.setEndTime(Instant.parse("2027-04-01T17:00:00Z"));
         bookingService.updateBooking(admin, booking.getId(), timeUpdate, "Shifted by 1h");
         entityManager.flush();
         entityManager.clear();
@@ -209,7 +208,7 @@ class BookingRepositoryJpaTest {
         // Separate BOOKED -> CANCELLED releases assignedCarerId under V2 constraints
         Booking toCancel = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "NIGHT",
-                LocalDateTime.of(2027, 4, 2, 20, 0), LocalDateTime.of(2027, 4, 3, 8, 0),
+                Instant.parse("2027-04-02T20:00:00Z"), Instant.parse("2027-04-03T08:00:00Z"),
                 "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
         bookingService.bookCarer(admin, toCancel.getId(), carerId);
         bookingService.cancelBooking(admin, toCancel.getId(), "Hospital cancelled shift");
@@ -234,11 +233,11 @@ class BookingRepositoryJpaTest {
 
         Booking booking = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 4, 5, 8, 0), LocalDateTime.of(2027, 4, 5, 16, 0),
+                Instant.parse("2027-04-05T08:00:00Z"), Instant.parse("2027-04-05T16:00:00Z"),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         Booking otherBooking = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "NIGHT",
-                LocalDateTime.of(2027, 4, 6, 20, 0), LocalDateTime.of(2027, 4, 7, 8, 0),
+                Instant.parse("2027-04-06T20:00:00Z"), Instant.parse("2027-04-07T08:00:00Z"),
                 "RN", new BigDecimal("45.00"), "London", null, List.of("BLS"));
         entityManager.flush();
         entityManager.clear();
@@ -288,7 +287,7 @@ class BookingRepositoryJpaTest {
 
         Booking booking = bookingService.createBooking(
                 admin, null, UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 4, 8, 8, 0), LocalDateTime.of(2027, 4, 8, 16, 0),
+                Instant.parse("2027-04-08T08:00:00Z"), Instant.parse("2027-04-08T16:00:00Z"),
                 "RN", new BigDecimal("42.00"), "London", null, List.of("BLS"));
         entityManager.flush();
         entityManager.clear();

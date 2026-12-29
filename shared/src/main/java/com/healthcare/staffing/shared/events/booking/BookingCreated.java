@@ -3,7 +3,7 @@ package com.healthcare.staffing.shared.events.booking;
 import jakarta.validation.constraints.NotNull;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -18,10 +18,10 @@ public class BookingCreated extends BookingEvent {
     private String shift;
 
     @NotNull
-    private LocalDateTime startTime;
+    private Instant startTime;
 
     @NotNull
-    private LocalDateTime endTime;
+    private Instant endTime;
 
     @NotNull
     private String grade;
@@ -47,7 +47,7 @@ public class BookingCreated extends BookingEvent {
     }
 
     public BookingCreated(UUID bookingId, UUID organisationId, UUID facilityId, String shift,
-                         LocalDateTime startTime, LocalDateTime endTime,
+                         Instant startTime, Instant endTime,
                          String grade, BigDecimal hourlyRate, String location,
                          String specialRequirements, List<String> requiredQualifications,
                          long aggregateVersion, String actorId) {
@@ -56,7 +56,7 @@ public class BookingCreated extends BookingEvent {
     }
 
     public BookingCreated(UUID bookingId, UUID organisationId, UUID facilityId, String shift,
-                         LocalDateTime startTime, LocalDateTime endTime,
+                         Instant startTime, Instant endTime,
                          String grade, BigDecimal hourlyRate, String location,
                          Double latitude, Double longitude,
                          String specialRequirements, List<String> requiredQualifications,
@@ -85,11 +85,11 @@ public class BookingCreated extends BookingEvent {
     public String getShift() { return shift; }
     public void setShift(String shift) { this.shift = shift; }
 
-    public LocalDateTime getStartTime() { return startTime; }
-    public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+    public Instant getStartTime() { return startTime; }
+    public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-    public LocalDateTime getEndTime() { return endTime; }
-    public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+    public Instant getEndTime() { return endTime; }
+    public void setEndTime(Instant endTime) { this.endTime = endTime; }
 
     public String getGrade() { return grade; }
     public void setGrade(String grade) { this.grade = grade; }

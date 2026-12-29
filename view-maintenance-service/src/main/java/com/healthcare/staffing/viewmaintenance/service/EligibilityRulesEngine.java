@@ -7,7 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -250,7 +250,7 @@ public class EligibilityRulesEngine {
         }
     }
 
-    public record ScheduledInterval(UUID bookingId, LocalDateTime startTime, LocalDateTime endTime) {
+    public record ScheduledInterval(UUID bookingId, Instant startTime, Instant endTime) {
     }
 
     public record CarerScheduleSummary(List<ScheduledInterval> bookedIntervals) {
@@ -398,8 +398,8 @@ public class EligibilityRulesEngine {
         private Double latitude;
         private Double longitude;
         private String specialRequirements;
-        private LocalDateTime startTime;
-        private LocalDateTime endTime;
+        private Instant startTime;
+        private Instant endTime;
         private String status = "OPEN";
         private UUID assignedCarerId;
 
@@ -408,7 +408,7 @@ public class EligibilityRulesEngine {
         public BookingProjection(UUID bookingId, UUID organisationId, UUID facilityId, String shift, String grade,
                                java.math.BigDecimal hourlyRate, List<String> requiredQualifications,
                                String location, String specialRequirements,
-                               LocalDateTime startTime, LocalDateTime endTime) {
+                               Instant startTime, Instant endTime) {
             this(bookingId, organisationId, facilityId, shift, grade, hourlyRate, requiredQualifications,
                     location, null, null, specialRequirements, startTime, endTime);
         }
@@ -416,7 +416,7 @@ public class EligibilityRulesEngine {
         public BookingProjection(UUID bookingId, UUID organisationId, UUID facilityId, String shift, String grade,
                                java.math.BigDecimal hourlyRate, List<String> requiredQualifications,
                                String location, Double latitude, Double longitude, String specialRequirements,
-                               LocalDateTime startTime, LocalDateTime endTime) {
+                               Instant startTime, Instant endTime) {
             this.bookingId = bookingId;
             this.organisationId = organisationId;
             this.facilityId = facilityId;
@@ -477,10 +477,10 @@ public class EligibilityRulesEngine {
         public String getSpecialRequirements() { return specialRequirements; }
         public void setSpecialRequirements(String specialRequirements) { this.specialRequirements = specialRequirements; }
 
-        public LocalDateTime getStartTime() { return startTime; }
-        public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+        public Instant getStartTime() { return startTime; }
+        public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-        public LocalDateTime getEndTime() { return endTime; }
-        public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+        public Instant getEndTime() { return endTime; }
+        public void setEndTime(Instant endTime) { this.endTime = endTime; }
     }
 }

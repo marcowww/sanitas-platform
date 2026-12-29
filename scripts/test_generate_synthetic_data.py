@@ -132,8 +132,10 @@ class GenerateSyntheticDataTest(unittest.TestCase):
         saw_overnight = False
         for entry in plan["bookings"]:
             payload = entry["payload"]
-            start = datetime.fromisoformat(payload["startTime"])
-            end = datetime.fromisoformat(payload["endTime"])
+            self.assertTrue(payload["startTime"].endswith("Z"), f"startTime must be UTC Instant: {payload['startTime']}")
+            self.assertTrue(payload["endTime"].endswith("Z"), f"endTime must be UTC Instant: {payload['endTime']}")
+            start = datetime.fromisoformat(payload["startTime"].replace("Z", "+00:00"))
+            end = datetime.fromisoformat(payload["endTime"].replace("Z", "+00:00"))
             self.assertGreater(end, start, f"endTime must be after startTime for {entry['key']}")
             label = payload["shift"]
             if entry["key"] != "scen_edge_shift_b_backtoback":

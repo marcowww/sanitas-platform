@@ -4,7 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.UUID;
 
 public class AssignCarerRequest {
@@ -26,13 +26,13 @@ public class AssignCarerRequest {
      * Optional legacy field kept for backwards compatibility; ignored during orchestration
      * in favor of the authoritative shift start time loaded from booking-service.
      */
-    private LocalDateTime startTime;
+    private Instant startTime;
     
     /**
      * Optional legacy field kept for backwards compatibility; ignored during orchestration
      * in favor of the authoritative shift end time loaded from booking-service.
      */
-    private LocalDateTime endTime;
+    private Instant endTime;
     
     public AssignCarerRequest() {}
 
@@ -43,7 +43,7 @@ public class AssignCarerRequest {
     }
     
     public AssignCarerRequest(UUID bookingId, UUID carerId, String bookedBy, 
-                             LocalDateTime startTime, LocalDateTime endTime) {
+                             Instant startTime, Instant endTime) {
         this.bookingId = bookingId;
         this.carerId = carerId;
         this.bookedBy = bookedBy;
@@ -60,9 +60,9 @@ public class AssignCarerRequest {
     public String getBookedBy() { return bookedBy; }
     public void setBookedBy(String bookedBy) { this.bookedBy = bookedBy; }
 
-    public LocalDateTime getStartTime() { return startTime; }
-    public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+    public Instant getStartTime() { return startTime; }
+    public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-    public LocalDateTime getEndTime() { return endTime; }
-    public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+    public Instant getEndTime() { return endTime; }
+    public void setEndTime(Instant endTime) { this.endTime = endTime; }
 }

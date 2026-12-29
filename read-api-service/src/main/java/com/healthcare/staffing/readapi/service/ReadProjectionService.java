@@ -20,7 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -102,7 +102,7 @@ public class ReadProjectionService {
             throw new ResourceNotFoundException("Carer projection not found: " + carerId);
         }
 
-        LocalDateTime now = LocalDateTime.now(clock);
+        Instant now = Instant.now(clock);
         return filterShiftsForPrincipal(principal, rawShifts).stream()
                 .filter(shift -> !isExpiredOpenShift(shift.getStatus(), shift.getEndTime(), now))
                 .sorted(DEFAULT_SHIFT_ORDER)
@@ -162,7 +162,7 @@ public class ReadProjectionService {
             throw new ResourceNotFoundException("Shift projection not found: " + shiftId);
         }
 
-        if (isExpiredOpenShift(bookingScope.status(), bookingScope.endTime(), LocalDateTime.now(clock))) {
+        if (isExpiredOpenShift(bookingScope.status(), bookingScope.endTime(), Instant.now(clock))) {
             return List.of();
         }
 
@@ -408,14 +408,14 @@ public class ReadProjectionService {
             UUID orgId = parseUuidNode(root.get("organisationId"));
             UUID facilityId = parseUuidNode(root.get("facilityId"));
             String status = parseTextNode(root.get("status"));
-            LocalDateTime endTime = parseDateTimeNode(root.get("endTime"));
+            Instant endTime = parseInstantNode(root.get("endTime"));
             return new BookingScope(orgId, facilityId, status, endTime);
         } catch (JacksonException e) {
             throw new RuntimeException("Failed to deserialize shift ownership metadata: " + shiftId, e);
         }
     }
 
-    private static boolean isExpiredOpenShift(String status, LocalDateTime endTime, LocalDateTime now) {
+    private static boolean isExpiredOpenShift(String status, Instant endTime, Instant now) {
         return "OPEN".equals(status) && endTime != null && !endTime.isAfter(now);
     }
 
@@ -427,13 +427,13 @@ public class ReadProjectionService {
         return raw.isEmpty() ? null : raw;
     }
 
-    private static LocalDateTime parseDateTimeNode(JsonNode node) {
+    private static Instant parseInstantNode(JsonNode node) {
         String raw = parseTextNode(node);
         if (raw == null) {
             return null;
         }
         try {
-            return LocalDateTime.parse(raw);
+            return Instant.parse(raw);
         } catch (DateTimeParseException e) {
             return null;
         }
@@ -458,6 +458,6 @@ public class ReadProjectionService {
     private record CarerScope(UUID organisationId) {
     }
 
-    private record BookingScope(UUID organisationId, UUID facilityId, String status, LocalDateTime endTime) {
+    private record BookingScope(UUID organisationId, UUID facilityId, String status, Instant endTime) {
     }
 }

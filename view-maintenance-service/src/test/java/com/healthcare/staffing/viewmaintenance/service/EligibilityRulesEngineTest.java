@@ -8,7 +8,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -42,7 +42,7 @@ class EligibilityRulesEngineTest {
         var booking = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
 
         var result = eligibilityRulesEngine.evaluate(carer, EligibilityRulesEngine.CarerScheduleSummary.empty(), booking);
         assertTrue(result.hardEligible());
@@ -67,11 +67,11 @@ class EligibilityRulesEngineTest {
         var watfordShift = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                 List.of("BLS"), "Watford", WATFORD_LAT, WATFORD_LON, null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         var oxfordShift = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                 List.of("BLS"), "Oxford", OXFORD_LAT, OXFORD_LON, null,
-                LocalDateTime.of(2027, 5, 2, 8, 0), LocalDateTime.of(2027, 5, 2, 16, 0));
+                Instant.parse("2027-05-02T08:00:00Z"), Instant.parse("2027-05-02T16:00:00Z"));
 
         // Within 50-mile platform catchment, carer with no preference -> full match
         var withinCatchment = eligibilityRulesEngine.evaluate(
@@ -110,7 +110,7 @@ class EligibilityRulesEngineTest {
         var booking = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                 List.of("BLS"), "Manchester", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
 
         // Null location does not NPE
         var nullLocationCarer = new EligibilityRulesEngine.CarerProjection(
@@ -154,14 +154,14 @@ class EligibilityRulesEngineTest {
                 List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);
         var bookedInterval = new EligibilityRulesEngine.ScheduledInterval(
                 UUID.randomUUID(),
-                LocalDateTime.of(2027, 5, 1, 8, 0),
-                LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T16:00:00Z"));
         var schedule = new EligibilityRulesEngine.CarerScheduleSummary(List.of(bookedInterval));
 
         var overlappingShift = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "LATE", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 14, 0), LocalDateTime.of(2027, 5, 1, 22, 0));
+                Instant.parse("2027-05-01T14:00:00Z"), Instant.parse("2027-05-01T22:00:00Z"));
         var overlapResult = eligibilityRulesEngine.evaluate(carer, schedule, overlappingShift);
         assertTrue(overlapResult.hardEligible());
         assertFalse(overlapResult.hardAvailable());
@@ -174,7 +174,7 @@ class EligibilityRulesEngineTest {
         var backToBackShift = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "LATE", "RN", BigDecimal.TEN,
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 16, 0), LocalDateTime.of(2027, 5, 1, 22, 0));
+                Instant.parse("2027-05-01T16:00:00Z"), Instant.parse("2027-05-01T22:00:00Z"));
         var backToBackResult = eligibilityRulesEngine.evaluate(carer, schedule, backToBackShift);
         assertTrue(backToBackResult.isDefaultFeedMatch());
         assertTrue(backToBackResult.hardAvailabilityReasons().isEmpty());
@@ -190,7 +190,7 @@ class EligibilityRulesEngineTest {
             var booking = new EligibilityRulesEngine.BookingProjection(
                     UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                     List.of("BLS"), "London", null,
-                    LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                    Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
             assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking),
                     "RESTRICTED work authorization must not be randomly rejected by facilityId.hashCode()");
         }
@@ -204,7 +204,7 @@ class EligibilityRulesEngineTest {
         var booking = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
                 List.of("BLS", "ACLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         booking.setStatus("BOOKED");
 
         var result = eligibilityRulesEngine.evaluate(carer, EligibilityRulesEngine.CarerScheduleSummary.empty(), booking);
@@ -226,8 +226,8 @@ class EligibilityRulesEngineTest {
                 null, "London", WorkAuthorization.UNRESTRICTED, 50);
         var booking = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
-                List.of(), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
-                LocalDateTime.of(2027, 1, 1, 16, 0));
+                List.of(), "London", null, Instant.parse("2027-01-01T08:00:00Z"),
+                Instant.parse("2027-01-01T16:00:00Z"));
 
         assertTrue(eligibilityRulesEngine.isCarerEligibleForBooking(carer, booking));
     }
@@ -236,8 +236,8 @@ class EligibilityRulesEngineTest {
     void carerProjectionJsonExcludesPiiAndFailsClosedOnMissingWorkAuthorizationOrExplicitNullStatus() {
         var booking = new EligibilityRulesEngine.BookingProjection(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), "DAY", "RN", BigDecimal.TEN,
-                List.of("BLS"), "London", null, LocalDateTime.of(2027, 1, 1, 8, 0),
-                LocalDateTime.of(2027, 1, 1, 16, 0));
+                List.of("BLS"), "London", null, Instant.parse("2027-01-01T08:00:00Z"),
+                Instant.parse("2027-01-01T16:00:00Z"));
         JsonMapper mapper = JsonMapper.builder().build();
         UUID carerId = UUID.randomUUID();
 

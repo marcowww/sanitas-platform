@@ -30,7 +30,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -233,8 +232,8 @@ class BookingConcurrencyTest {
                     ORG_ID,
                     UUID.randomUUID(),
                     "DAY",
-                    LocalDateTime.of(2027, 6, 1, 8, 0),
-                    LocalDateTime.of(2027, 6, 1, 16, 0),
+                    Instant.parse("2027-06-01T08:00:00Z"),
+                    Instant.parse("2027-06-01T16:00:00Z"),
                     "RN",
                     hourlyRate,
                     "London",

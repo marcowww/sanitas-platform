@@ -31,15 +31,15 @@ class CarerFlywayMigrationTest {
 
         MigrateResult result = Flyway.configure()
                 .dataSource(ds)
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
                 .baselineOnMigrate(true)
                 .baselineVersion("1")
                 .load()
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(6, result.migrationsExecuted);
-        assertEquals("7", result.targetSchemaVersion);
+        assertEquals(7, result.migrationsExecuted);
+        assertEquals("8", result.targetSchemaVersion);
 
         UUID carerId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -255,15 +255,15 @@ class CarerFlywayMigrationTest {
         // 2. Migrate via Flyway baseline-on-migrate=true (baseline-version=1)
         MigrateResult migrateResult = Flyway.configure()
                 .dataSource(ds)
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration", "classpath:db/vendor/h2")
                 .baselineOnMigrate(true)
                 .baselineVersion("1")
                 .load()
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(5, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5+V6+V7 executed");
-        assertEquals("7", migrateResult.targetSchemaVersion);
+        assertEquals(6, migrateResult.migrationsExecuted, "Expected V1 baselined and V2+V3+V5+V6+V7+V8 executed");
+        assertEquals("8", migrateResult.targetSchemaVersion);
 
         // 3. Verify existing carer, qualification, and availability-block data survived intact
         try (Connection conn = ds.getConnection()) {

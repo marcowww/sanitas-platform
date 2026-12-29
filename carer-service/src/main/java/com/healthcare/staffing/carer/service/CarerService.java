@@ -28,7 +28,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -353,7 +353,7 @@ public class CarerService {
                 .orElseThrow(() -> new ResourceNotFoundException("Carer not found: " + carerId));
         principal.requireCanManageOrganisation(carer.getOrganisationId());
 
-        if (availabilityBlockRepository.existsByCarerIdAndEndTimeAfter(carerId, LocalDateTime.now())) {
+        if (availabilityBlockRepository.existsByCarerIdAndEndTimeAfter(carerId, Instant.now())) {
             throw new DomainConflictException(
                     "Carer has active or upcoming availability blocks and cannot be deleted until unassigned");
         }
@@ -424,8 +424,8 @@ public class CarerService {
     public void blockAvailability(
             SanitasPrincipal principal,
             UUID carerId,
-            LocalDateTime startTime,
-            LocalDateTime endTime,
+            Instant startTime,
+            Instant endTime,
             UUID bookingId) {
         blockAvailability(principal, carerId, startTime, endTime, bookingId, null);
     }
@@ -433,8 +433,8 @@ public class CarerService {
     public void blockAvailability(
             SanitasPrincipal principal,
             UUID carerId,
-            LocalDateTime startTime,
-            LocalDateTime endTime,
+            Instant startTime,
+            Instant endTime,
             UUID bookingId,
             String rawIdempotencyKey) {
         Objects.requireNonNull(principal, "principal must not be null");

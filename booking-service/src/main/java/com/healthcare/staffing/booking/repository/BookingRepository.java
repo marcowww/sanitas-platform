@@ -8,7 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -32,12 +32,12 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     List<Booking> findByFacilityIdAndStatus(UUID facilityId, Booking.BookingStatus status);
 
     @Query("SELECT b FROM Booking b WHERE b.startTime >= :startDate AND b.endTime <= :endDate")
-    List<Booking> findByDateRange(@Param("startDate") LocalDateTime startDate,
-                                 @Param("endDate") LocalDateTime endDate);
+    List<Booking> findByDateRange(@Param("startDate") Instant startDate,
+                                 @Param("endDate") Instant endDate);
 
     List<Booking> findByAssignedCarerId(UUID carerId);
 
     @Query("SELECT b FROM Booking b WHERE b.status = :status AND b.startTime >= :fromDate")
     List<Booking> findByStatusAndStartTimeAfter(@Param("status") Booking.BookingStatus status,
-                                              @Param("fromDate") LocalDateTime fromDate);
+                                              @Param("fromDate") Instant fromDate);
 }
