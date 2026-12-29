@@ -256,7 +256,10 @@ public class BookingOrchestrationService {
             logger.info("Tokenized cleanup pullout succeeded for bookingId={}", bookingId);
         } catch (BookingServiceClient.BookingClientException cleanupException) {
             int status = cleanupException.getStatusCode();
-            if (status == HttpStatus.CONFLICT.value() || status == HttpStatus.NOT_FOUND.value()) {
+            boolean blockedByTimesheet = ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED
+                    .equals(cleanupException.getReasonCode());
+            if ((status == HttpStatus.CONFLICT.value() && !blockedByTimesheet)
+                    || status == HttpStatus.NOT_FOUND.value()) {
                 logger.info("Tokenized cleanup pullout found no active assignment under token for bookingId={} (HTTP {})",
                         bookingId, status);
                 return;

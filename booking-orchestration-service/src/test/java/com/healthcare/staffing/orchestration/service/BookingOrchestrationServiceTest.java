@@ -329,4 +329,29 @@ class BookingOrchestrationServiceTest {
         assertEquals(500, unknownEx.getStatusCode());
         assertTrue(unknownEx.isUnknownOutcome());
     }
+
+    @Test
+    void assignCarer_Phase1UncertainAndCleanupBlockedByTimesheet_SurfacesUnknownOutcome() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String clientKey = "p1-uncertain-ts-lock";
+
+        when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(bookingServiceClient.getBooking(bookingId)).thenReturn(bookingSummary(bookingId, "OPEN", null));
+        doThrow(new BookingServiceClient.RetryableBookingServiceException("Timeout", 503, null))
+                .when(bookingServiceClient).bookCarer(bookingId, carerId, clientKey + ":book");
+        doThrow(new BookingServiceClient.BookingClientException(
+                "Worked hours already submitted", 409, ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED, null))
+                .when(bookingServiceClient)
+                .reconcilePulloutCarer(eq(bookingId), eq(carerId), anyString(),
+                        eq(clientKey + ":rollback-pullout"), eq(clientKey + ":book"));
+
+        BookingOrchestrationService.OrchestrationException ex = assertThrows(
+                BookingOrchestrationService.OrchestrationException.class,
+                () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, clientKey));
+
+        assertEquals(500, ex.getStatusCode());
+        assertTrue(ex.isUnknownOutcome());
+    }
 }
