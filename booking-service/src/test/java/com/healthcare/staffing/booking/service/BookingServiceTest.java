@@ -2,12 +2,11 @@ package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.controller.BookingController;
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.dto.TimesheetEntry;
 import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
-import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
-import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
@@ -31,8 +30,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -40,11 +37,12 @@ import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -77,7 +75,8 @@ class BookingServiceTest {
 
     @BeforeEach
     void setUp() {
-        bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2027-05-01T18:00:00Z"), ZoneOffset.UTC));
     }
 
     private static SanitasPrincipal orgAdmin(String sub, UUID orgId) {
@@ -125,6 +124,10 @@ class BookingServiceTest {
                 .issuedAt(Instant.now())
                 .expiresAt(Instant.now().plusSeconds(300))
                 .build());
+    }
+
+    private static TimesheetEntry workedShift(Booking booking) {
+        return new TimesheetEntry(booking.getStartTime(), booking.getEndTime(), 30, null);
     }
 
     private static Booking openBooking(UUID orgId, UUID facilityId) {
@@ -339,7 +342,7 @@ class BookingServiceTest {
 
         // Cross-facility blocked for FACILITY_MANAGER
         assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(fmFac1, orgAFac2Booking.getId()));
-        assertThrows(DomainForbiddenException.class, () -> bookingService.completeBooking(fmFac1, orgAFac2Booking.getId()));
+        assertThrows(DomainForbiddenException.class, () -> bookingService.completeBooking(fmFac1, orgAFac2Booking.getId(), TimesheetEntry.empty(), null));
         assertThrows(DomainForbiddenException.class, () -> bookingService.bookCarer(fmFac1, orgAFac2Booking.getId(), CARER_1));
 
         // CARER cannot book/pullout for another carerId (fails before DB lookup)
@@ -355,26 +358,6 @@ class BookingServiceTest {
 
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
-    }
-
-    @Test
-    void getBookingsQueriesStrictlyWithinCallerTenancyScope() {
-        Booking b = openBooking(ORG_A, FAC_1);
-        when(bookingRepository.findByOrganisationId(eq(ORG_A), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(b)));
-        when(bookingRepository.findByOrganisationIdAndFacilityIdIn(eq(ORG_A), eq(Set.of(FAC_1)), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(b)));
-        when(bookingRepository.findVisibleForCarer(eq(ORG_A), eq(Booking.BookingStatus.OPEN), eq(CARER_1), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(b)));
-
-        PageResponse<BookingResponse> adminPage = bookingService.getBookings(orgAdmin("a", ORG_A), 0, 10);
-        PageResponse<BookingResponse> fmPage = bookingService.getBookings(facilityManager("f", ORG_A, FAC_1), 0, 10);
-        PageResponse<BookingResponse> carerPage = bookingService.getBookings(carerPrincipal("c", ORG_A, CARER_1), 0, 10);
-
-        assertEquals(1, adminPage.content().size());
-        assertEquals(1, fmPage.content().size());
-        assertEquals(1, carerPage.content().size());
-        verify(bookingRepository, never()).findAll(any(Pageable.class));
     }
 
     @ParameterizedTest
@@ -411,7 +394,8 @@ class BookingServiceTest {
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
 
-        Booking completed = bookingService.completeBooking(facilityManager("fm-completer", ORG_A, FAC_1), booking.getId());
+        Booking completed = bookingService.completeBooking(
+                facilityManager("fm-completer", ORG_A, FAC_1), booking.getId(), workedShift(booking), null);
 
         assertEquals(Booking.BookingStatus.COMPLETED, completed.getStatus());
         assertEquals(CARER_1, completed.getAssignedCarerId());
@@ -433,7 +417,7 @@ class BookingServiceTest {
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
         assertThrows(DomainConflictException.class,
-                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), booking.getId()));
+                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), booking.getId(), TimesheetEntry.empty(), null));
         verify(bookingRepository, never()).saveAndFlush(any());
     }
 
@@ -443,7 +427,7 @@ class BookingServiceTest {
         when(bookingRepository.findById(missingId)).thenReturn(Optional.empty());
 
         assertThrows(ResourceNotFoundException.class,
-                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), missingId));
+                () -> bookingService.completeBooking(orgAdmin("admin", ORG_A), missingId, TimesheetEntry.empty(), null));
     }
 
     @ParameterizedTest

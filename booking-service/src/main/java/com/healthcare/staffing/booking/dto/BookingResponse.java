@@ -2,6 +2,7 @@ package com.healthcare.staffing.booking.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.domain.TimesheetStatus;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 
 import java.math.BigDecimal;
@@ -32,13 +33,44 @@ public record BookingResponse(
         @JsonInclude(JsonInclude.Include.NON_NULL) String updatedBy,
         @JsonInclude(JsonInclude.Include.NON_NULL) String bookedBy,
         @JsonInclude(JsonInclude.Include.NON_NULL) String cancelledBy,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String completedBy
+        @JsonInclude(JsonInclude.Include.NON_NULL) String completedBy,
+        TimesheetStatus timesheetStatus,
+        Instant actualStartTime,
+        Instant actualEndTime,
+        Integer breakMinutes,
+        BigDecimal workedHours,
+        String timesheetNotes,
+        String timesheetAdjustmentReason,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String timesheetSubmittedBy,
+        Instant timesheetSubmittedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String timesheetConfirmedBy,
+        Instant timesheetConfirmedAt
 ) {
     public BookingResponse {
         requiredQualifications = requiredQualifications == null ? List.of() : List.copyOf(requiredQualifications);
     }
 
     public static BookingResponse from(Booking booking) {
+        return build(booking, true, null);
+    }
+
+    /**
+     * Builds a caller-appropriate booking response. A non-administrative {@code CARER} does not receive
+     * other users' JWT subjects: internal actor identifiers ({@code createdBy}, {@code updatedBy},
+     * {@code bookedBy}, {@code cancelledBy}, {@code completedBy}) are omitted, and the timesheet actors
+     * are included only when they are the caller.
+     */
+    public static BookingResponse from(Booking booking, SanitasPrincipal principal) {
+        if (principal != null
+                && !principal.isSystemReconciler()
+                && !principal.isOrgAdmin()
+                && !principal.isFacilityManager()) {
+            return build(booking, false, principal.subject());
+        }
+        return from(booking);
+    }
+
+    private static BookingResponse build(Booking booking, boolean includeActors, String selfSubject) {
         return new BookingResponse(
                 booking.getId(),
                 booking.getOrganisationId(),
@@ -57,49 +89,26 @@ public record BookingResponse(
                 booking.getStatus(),
                 booking.getCreatedAt(),
                 booking.getUpdatedAt(),
-                booking.getCreatedBy(),
-                booking.getUpdatedBy(),
-                booking.getBookedBy(),
-                booking.getCancelledBy(),
-                booking.getCompletedBy()
+                includeActors ? booking.getCreatedBy() : null,
+                includeActors ? booking.getUpdatedBy() : null,
+                includeActors ? booking.getBookedBy() : null,
+                includeActors ? booking.getCancelledBy() : null,
+                includeActors ? booking.getCompletedBy() : null,
+                booking.getTimesheetStatus(),
+                booking.getActualStartTime(),
+                booking.getActualEndTime(),
+                booking.getBreakMinutes(),
+                booking.getWorkedHours(),
+                booking.getTimesheetNotes(),
+                booking.getTimesheetAdjustmentReason(),
+                visibleActor(booking.getTimesheetSubmittedBy(), includeActors, selfSubject),
+                booking.getTimesheetSubmittedAt(),
+                visibleActor(booking.getTimesheetConfirmedBy(), includeActors, selfSubject),
+                booking.getTimesheetConfirmedAt()
         );
     }
 
-    /**
-     * Builds a caller-appropriate booking response, omitting internal actor identifiers
-     * ({@code createdBy}, {@code updatedBy}, {@code bookedBy}, {@code cancelledBy}, {@code completedBy})
-     * when the caller is a non-administrative {@code CARER} so other users' JWT subjects are not exposed.
-     */
-    public static BookingResponse from(Booking booking, SanitasPrincipal principal) {
-        if (principal != null
-                && !principal.isSystemReconciler()
-                && !principal.isOrgAdmin()
-                && !principal.isFacilityManager()) {
-            return new BookingResponse(
-                    booking.getId(),
-                    booking.getOrganisationId(),
-                    booking.getFacilityId(),
-                    booking.getShift(),
-                    booking.getStartTime(),
-                    booking.getEndTime(),
-                    booking.getGrade(),
-                    booking.getHourlyRate(),
-                    booking.getLocation(),
-                    booking.getLatitude(),
-                    booking.getLongitude(),
-                    booking.getSpecialRequirements(),
-                    booking.getRequiredQualifications(),
-                    booking.getAssignedCarerId(),
-                    booking.getStatus(),
-                    booking.getCreatedAt(),
-                    booking.getUpdatedAt(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null
-            );
-        }
-        return from(booking);
+    private static String visibleActor(String actor, boolean includeActors, String selfSubject) {
+        return includeActors || (actor != null && actor.equals(selfSubject)) ? actor : null;
     }
 }

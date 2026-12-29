@@ -98,6 +98,41 @@ public class Booking {
     @Column(name = "completed_by", length = 255)
     private String completedBy;
 
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(name = "timesheet_status", nullable = false, length = 16)
+    private TimesheetStatus timesheetStatus = TimesheetStatus.NONE;
+
+    @Column(name = "actual_start_time")
+    private Instant actualStartTime;
+
+    @Column(name = "actual_end_time")
+    private Instant actualEndTime;
+
+    @Column(name = "break_minutes")
+    private Integer breakMinutes;
+
+    @Column(name = "worked_hours", precision = 6, scale = 2)
+    private BigDecimal workedHours;
+
+    @Column(name = "timesheet_notes", length = 500)
+    private String timesheetNotes;
+
+    @Column(name = "timesheet_adjustment_reason", length = 500)
+    private String timesheetAdjustmentReason;
+
+    @Column(name = "timesheet_submitted_by", length = 255)
+    private String timesheetSubmittedBy;
+
+    @Column(name = "timesheet_submitted_at")
+    private Instant timesheetSubmittedAt;
+
+    @Column(name = "timesheet_confirmed_by", length = 255)
+    private String timesheetConfirmedBy;
+
+    @Column(name = "timesheet_confirmed_at")
+    private Instant timesheetConfirmedAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -206,6 +241,53 @@ public class Booking {
 
     public String getCompletedBy() { return completedBy; }
     public void setCompletedBy(String completedBy) { this.completedBy = completedBy; }
+
+    public TimesheetStatus getTimesheetStatus() { return timesheetStatus; }
+    public Instant getActualStartTime() { return actualStartTime; }
+    public Instant getActualEndTime() { return actualEndTime; }
+    public Integer getBreakMinutes() { return breakMinutes; }
+    public BigDecimal getWorkedHours() { return workedHours; }
+    public String getTimesheetNotes() { return timesheetNotes; }
+    public String getTimesheetAdjustmentReason() { return timesheetAdjustmentReason; }
+    public String getTimesheetSubmittedBy() { return timesheetSubmittedBy; }
+    public Instant getTimesheetSubmittedAt() { return timesheetSubmittedAt; }
+    public String getTimesheetConfirmedBy() { return timesheetConfirmedBy; }
+    public Instant getTimesheetConfirmedAt() { return timesheetConfirmedAt; }
+
+    /** Records hours that still await facility confirmation. */
+    public void submitTimesheet(Instant start, Instant end, int breakMinutes, BigDecimal workedHours,
+                                String notes, String actor, Instant at) {
+        applyTimesheetValues(start, end, breakMinutes, workedHours, notes);
+        this.timesheetStatus = TimesheetStatus.SUBMITTED;
+        this.timesheetSubmittedBy = actor;
+        this.timesheetSubmittedAt = at;
+    }
+
+    /**
+     * Confirms the hours. When nothing was submitted beforehand, the confirming actor is also
+     * recorded as the submitter.
+     */
+    public void confirmTimesheet(Instant start, Instant end, int breakMinutes, BigDecimal workedHours,
+                                 String notes, String adjustmentReason, String actor, Instant at) {
+        applyTimesheetValues(start, end, breakMinutes, workedHours, notes);
+        if (this.timesheetStatus == TimesheetStatus.NONE) {
+            this.timesheetSubmittedBy = actor;
+            this.timesheetSubmittedAt = at;
+        }
+        this.timesheetStatus = TimesheetStatus.CONFIRMED;
+        this.timesheetAdjustmentReason = adjustmentReason;
+        this.timesheetConfirmedBy = actor;
+        this.timesheetConfirmedAt = at;
+    }
+
+    private void applyTimesheetValues(Instant start, Instant end, int breakMinutes,
+                                      BigDecimal workedHours, String notes) {
+        this.actualStartTime = start;
+        this.actualEndTime = end;
+        this.breakMinutes = breakMinutes;
+        this.workedHours = workedHours;
+        this.timesheetNotes = notes;
+    }
 
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }

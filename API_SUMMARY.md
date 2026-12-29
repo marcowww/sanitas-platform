@@ -116,7 +116,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content` (Permitted from `OPEN` or `BOOKED`; returns `409 Conflict` from `CANCELLED` or `COMPLETED`. Clears `assignedCarerId` on the booking record and preserves `previouslyAssignedCarerId` on the emitted `BookingCancelled` event for downstream reconciliation.)
+**Response**: `204 No Content` (Permitted from `OPEN` or `BOOKED`; returns `409 Conflict` from `CANCELLED` or `COMPLETED`, and `409` with `reasonCode: "TIMESHEET_ALREADY_SUBMITTED"` once worked hours are recorded. Clears `assignedCarerId` on the booking record and preserves `previouslyAssignedCarerId` on the emitted `BookingCancelled` event for downstream reconciliation.)
 
 ### Carer Pullout
 ```http
@@ -130,14 +130,48 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content` (Only permitted when booking status is `BOOKED` and `carerId` matches `assignedCarerId`; returns `409 Conflict` otherwise. Transitions the booking back to `OPEN` and clears `assignedCarerId` and `assignment_token`. Supports optional `Idempotency-Key` for safe retry replay and optional `X-Assignment-Token` to guard rollback compensation against undoing a newer assignment for the same carer.)
+**Response**: `204 No Content` (Only permitted when booking status is `BOOKED` and `carerId` matches `assignedCarerId`; returns `409 Conflict` otherwise, with `reasonCode: "TIMESHEET_ALREADY_SUBMITTED"` once worked hours are recorded. Transitions the booking back to `OPEN` and clears `assignedCarerId` and `assignment_token`. Supports optional `Idempotency-Key` for safe retry replay and optional `X-Assignment-Token` to guard rollback compensation against undoing a newer assignment for the same carer.)
+
+### Submit Worked Hours
+```http
+POST /api/bookings/{bookingId}/worked-hours
+Content-Type: application/json
+
+{
+  "actualStartTime": "2027-05-01T08:00:00Z",
+  "actualEndTime": "2027-05-01T16:15:00Z",
+  "breakMinutes": 30,
+  "notes": "Stayed for handover"
+}
+```
+
+**Response**: `200 OK` (`BookingResponse` with `timesheetStatus: "SUBMITTED"` and server-computed `workedHours`, two decimal places; the booking stays `BOOKED`)
+
+- Callers: the assigned `CARER`, or a `FACILITY_MANAGER` / `ORG_ADMIN` within scope. Times are UTC ISO-8601 strings; `notes` is optional (500 characters; avoid personal data).
+- `400`: `actualEndTime` not after `actualStartTime` or in the future, more than 24 hours, or a break that is negative or not shorter than the worked time.
+- `409`: booking not `BOOKED`, shift not started yet, or a manager replacing someone else's submission (adjust it at completion instead).
+- The carer can resubmit until the booking is completed. No Kafka event is emitted.
+- Once hours are recorded, pullout and cancel return `409` `TIMESHEET_ALREADY_SUBMITTED`. There is no API to withdraw a submission.
 
 ### Complete Booking
 ```http
 POST /api/bookings/{bookingId}/complete
+Content-Type: application/json
+
+{
+  "breakMinutes": 45,
+  "adjustmentReason": "Break was 45 minutes"
+}
 ```
 
-**Response**: `200 OK` (Returns updated `BookingResponse` with `status: "COMPLETED"` and preserved `assignedCarerId`; only permitted from `BOOKED`, returning `409 Conflict` otherwise. Emits `BookingCompleted` so read projections remove the completed shift. Worked-hours confirmation and completion-time rules are tracked in `PF-29`.)
+**Response**: `200 OK` (Returns updated `BookingResponse` with `status: "COMPLETED"` and preserved `assignedCarerId`; only permitted from `BOOKED`, returning `409 Conflict` otherwise. Emits `BookingCompleted` so read projections remove the completed shift.)
+
+Completion confirms the worked hours (`timesheetStatus: "CONFIRMED"`) and requires a `FACILITY_MANAGER` or `ORG_ADMIN`. It returns `409` before the shift's `startTime`.
+
+- After a submission the body is optional. Omitted values keep what was submitted; changing times, break or existing notes requires `adjustmentReason`. The original values are not kept.
+- A bodyless request confirms whatever is stored at that moment. A client that showed the manager specific values should send them, so a later resubmission is rejected (no `adjustmentReason`) instead of silently confirmed.
+- With no submission, `actualStartTime`, `actualEndTime` and `breakMinutes` are required.
+- Bookings completed before migration `V8` stay at `timesheetStatus: "NONE"`.
 
 ### Get Booking Details
 ```http
@@ -149,7 +183,12 @@ GET /api/bookings/{bookingId}
 ### Get All Bookings (Paginated)
 ```http
 GET /api/bookings?page=0&size=20
+GET /api/bookings?status=BOOKED&assignedToMe=true
 ```
+
+Optional filters narrow the caller's existing scope, never widen it: `status` (`OPEN`, `BOOKED`, `COMPLETED`, `CANCELLED`); `assignedToMe` (needs a `carer_id` claim, otherwise `400`); `assignedCarerId` (`FACILITY_MANAGER` / `ORG_ADMIN` only, otherwise `403`).
+
+Every booking response also carries `timesheetStatus` (`NONE`, `SUBMITTED`, `CONFIRMED`), `actualStartTime`, `actualEndTime`, `breakMinutes`, `workedHours`, `timesheetNotes`, `timesheetAdjustmentReason` and the submitted/confirmed actor and time. A `CARER` receives a timesheet actor only when it is themselves.
 
 **Response**: `200 OK` (Returns a paginated `PageResponse<BookingResponse>` envelope; `page >= 0`, `1 <= size <= 100`, sorted by `createdAt DESC, id ASC`)
 ```json
@@ -466,6 +505,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 ```json
 {
   "id": "uuid",
+  "organisationId": "uuid",
   "facilityId": "uuid",
   "shift": "string",
   "startTime": "iso-utc-instant (e.g. 2027-05-01T08:00:00Z)",
@@ -473,12 +513,25 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
   "grade": "string",
   "hourlyRate": "decimal",
   "location": "string",
-  "specialRequirements": "string",
+  "latitude": "double|null (optional WGS84, paired with longitude)",
+  "longitude": "double|null (optional WGS84, paired with latitude)",
+  "specialRequirements": "string|null",
   "requiredQualifications": ["string"],
-  "status": "OPEN|BOOKED|CANCELLED|COMPLETED",
   "assignedCarerId": "uuid|null",
+  "status": "OPEN|BOOKED|CANCELLED|COMPLETED",
   "createdAt": "iso-datetime",
-  "updatedAt": "iso-datetime"
+  "updatedAt": "iso-datetime|null",
+  "timesheetStatus": "NONE|SUBMITTED|CONFIRMED",
+  "actualStartTime": "iso-utc-instant|null",
+  "actualEndTime": "iso-utc-instant|null",
+  "breakMinutes": "integer|null",
+  "workedHours": "decimal|null (scale 2, server-computed)",
+  "timesheetNotes": "string|null",
+  "timesheetAdjustmentReason": "string|null",
+  "timesheetSubmittedBy": "string|null (omitted for CARER unless self)",
+  "timesheetSubmittedAt": "iso-utc-instant|null",
+  "timesheetConfirmedBy": "string|null (omitted for CARER unless self)",
+  "timesheetConfirmedAt": "iso-utc-instant|null"
 }
 ```
 
@@ -706,8 +759,6 @@ See individual API sections above for detailed cURL examples.
 
 ---
 
-**Last Updated**: August 19, 2025  
-**API Version**: 1.0.0  
-**Documentation Version**: 1.0.0
+**API Version**: 1.0.0 (Phase 2 in progress — see [ROADMAP.md](ROADMAP.md))
 
 For technical support or integration assistance, please refer to the main repository documentation or contact the development team.
