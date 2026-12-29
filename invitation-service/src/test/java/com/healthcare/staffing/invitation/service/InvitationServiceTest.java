@@ -616,13 +616,16 @@ class InvitationServiceTest {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
-        // Case 1 (Finding 5): shift already BOOKED for this carer -> reconciles directly without calling orchestration
+        // Case 1 (Finding 5 + Finding 7): shift already BOOKED for this carer WITH committed block -> reconciles directly
         Invitation directBooked = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
         BookingSummary alreadyMine = new BookingSummary(
                 bookingId, ORG_A, FAC_1, SHIFT_START, SHIFT_END,
                 "RN", new BigDecimal("35.00"), "London", 51.5074, -0.1278, List.of("BLS"), "BOOKED", carerId);
         when(invitationRepository.findById(directBooked.getId())).thenReturn(Optional.of(directBooked));
         when(bookingLookupClient.getBooking(bookingId)).thenReturn(alreadyMine);
+        when(carerLookupClient.getAvailabilityBlocks(carerId))
+                .thenReturn(List.of(new AvailabilityBlockSummary(
+                        UUID.randomUUID(), carerId, bookingId, SHIFT_START, SHIFT_END)));
         when(invitationRepository.saveAndFlush(directBooked)).thenReturn(directBooked);
         when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(List.of());
 
@@ -630,6 +633,59 @@ class InvitationServiceTest {
                 carerPrincipal(ORG_A, carerId), directBooked.getId(), InvitationDecision.ACCEPT, null, null);
         assertEquals(InvitationStatus.ACCEPTED, reconciled.getStatus());
         verifyNoInteractions(orchestrationClient);
+
+        // Case 1b (Finding 7 pre-orchestration): BOOKED for this carer WITHOUT availability block -> continues to orchestration
+        UUID halfBookedId = UUID.randomUUID();
+        Invitation halfBookedInv = pendingExpiringAt(halfBookedId, carerId, NOW.plus(Duration.ofHours(6)));
+        BookingSummary halfBooked = new BookingSummary(
+                halfBookedId, ORG_A, FAC_1, SHIFT_START, SHIFT_END,
+                "RN", new BigDecimal("35.00"), "London", 51.5074, -0.1278, List.of("BLS"), "BOOKED", carerId);
+        when(invitationRepository.findById(halfBookedInv.getId())).thenReturn(Optional.of(halfBookedInv));
+        when(bookingLookupClient.getBooking(halfBookedId)).thenReturn(halfBooked);
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.saveAndFlush(halfBookedInv)).thenReturn(halfBookedInv);
+        when(invitationRepository.findByBookingIdAndStatus(halfBookedId, InvitationStatus.PENDING)).thenReturn(List.of());
+
+        Invitation completedViaOrch = invitationService.respondToInvitation(
+                carerPrincipal(ORG_A, carerId), halfBookedInv.getId(), InvitationDecision.ACCEPT, null, "retry-half-1");
+        assertEquals(InvitationStatus.ACCEPTED, completedViaOrch.getStatus());
+        verify(orchestrationClient).assignCarer(
+                halfBookedId, carerId, InvitationService.deriveOrchestratorAcceptKey(halfBookedInv.getId(), "retry-half-1"));
+
+        // Case 1c (Finding 7 post-orchestration): orchestrator returns 409 SHIFT_NOT_OPEN, booking is BOOKED for this
+        // carer WITHOUT an availability block -> surfaces 500 outcome=UNKNOWN and keeps invitation PENDING
+        UUID unsettledId = UUID.randomUUID();
+        Invitation unsettledInv = pendingExpiringAt(unsettledId, carerId, NOW.plus(Duration.ofHours(6)));
+        BookingSummary unsettledBooked = new BookingSummary(
+                unsettledId, ORG_A, FAC_1, SHIFT_START, SHIFT_END,
+                "RN", new BigDecimal("35.00"), "London", 51.5074, -0.1278, List.of("BLS"), "BOOKED", carerId);
+        when(invitationRepository.findById(unsettledInv.getId())).thenReturn(Optional.of(unsettledInv));
+        when(bookingLookupClient.getBooking(unsettledId))
+                .thenReturn(openBooking(unsettledId, SHIFT_START, SHIFT_END), unsettledBooked);
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        doThrow(new DownstreamServiceException("Not open", 409, false, ConflictReasonCodes.SHIFT_NOT_OPEN, null))
+                .when(orchestrationClient).assignCarer(eq(unsettledId), eq(carerId), any());
+
+        DownstreamServiceException unknownUnsettled = assertThrows(DownstreamServiceException.class, () ->
+                invitationService.respondToInvitation(
+                        carerPrincipal(ORG_A, carerId), unsettledInv.getId(), InvitationDecision.ACCEPT, null, null));
+        assertEquals(500, unknownUnsettled.getStatusCode());
+        assertTrue(unknownUnsettled.isUnknownOutcome());
+        assertEquals(InvitationStatus.PENDING, unsettledInv.getStatus());
+
+        // Case 1d (Finding 8): DB failure during post-accept superseding does not fail the committed accept
+        UUID supersedeFailBookingId = UUID.randomUUID();
+        Invitation supersedeFailInv = pendingExpiringAt(supersedeFailBookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        when(invitationRepository.findById(supersedeFailInv.getId())).thenReturn(Optional.of(supersedeFailInv));
+        when(bookingLookupClient.getBooking(supersedeFailBookingId))
+                .thenReturn(openBooking(supersedeFailBookingId, SHIFT_START, SHIFT_END));
+        when(invitationRepository.saveAndFlush(supersedeFailInv)).thenReturn(supersedeFailInv);
+        when(invitationRepository.findByBookingIdAndStatus(supersedeFailBookingId, InvitationStatus.PENDING))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("lock timeout"));
+
+        Invitation stillAccepted = invitationService.respondToInvitation(
+                carerPrincipal(ORG_A, carerId), supersedeFailInv.getId(), InvitationDecision.ACCEPT, null, null);
+        assertEquals(InvitationStatus.ACCEPTED, stillAccepted.getStatus());
 
         // Case 2 (Finding 4): concurrent withdraw mutated status while orchestration succeeded -> still commits ACCEPTED
         UUID bookingId2 = UUID.randomUUID();

@@ -676,7 +676,8 @@ class InvitationServiceWireMockIntegrationTest {
         onAssignCarerRequest = null;
         assertEquals(InvitationStatus.ACCEPTED, invitationRepository.findById(withdrawRaceInvId).orElseThrow().getStatus());
 
-        // Finding 5 (real H2): Direct booking of invited carer reconciles PENDING invitation to ACCEPTED
+        // Finding 5 + Finding 7 (real H2): Direct booking of invited carer WITH committed availability block
+        // reconciles PENDING invitation to ACCEPTED without calling orchestration
         UUID directBookingId = UUID.randomUUID();
         Invitation directInv = invitationRepository.saveAndFlush(new Invitation(
                 UUID.randomUUID(), ORG_A, FAC_1, directBookingId, carer1Id,
@@ -698,6 +699,18 @@ class InvitationServiceWireMockIntegrationTest {
                           "assignedCarerId": "%s"
                         }
                         """.formatted(directBookingId, ORG_A, FAC_1, carer1Id))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carer1Id + "/availability/blocks"))
+                .willReturn(okJson("""
+                        [
+                          {
+                            "id": "%s",
+                            "carerId": "%s",
+                            "bookingId": "%s",
+                            "startTime": "2027-05-03T08:00:00Z",
+                            "endTime": "2027-05-03T16:00:00Z"
+                          }
+                        ]
+                        """.formatted(UUID.randomUUID(), carer1Id, directBookingId))));
 
         mockMvc.perform(post("/api/invitations/{id}/respond", directInv.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
@@ -708,6 +721,41 @@ class InvitationServiceWireMockIntegrationTest {
         assertEquals(InvitationStatus.ACCEPTED, invitationRepository.findById(directInv.getId()).orElseThrow().getStatus());
         wireMock.verify(0, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer"))
                 .withRequestBody(containing(directBookingId.toString())));
+
+        // Finding 7 (real H2): BOOKED for this carer WITHOUT availability block still routes through orchestration
+        UUID missingBlockBookingId = UUID.randomUUID();
+        Invitation missingBlockInv = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, missingBlockBookingId, carer1Id,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + missingBlockBookingId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-05-04T08:00:00Z",
+                          "endTime": "2027-05-04T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 40.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "BOOKED",
+                          "assignedCarerId": "%s"
+                        }
+                        """.formatted(missingBlockBookingId, ORG_A, FAC_1, carer1Id))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carer1Id + "/availability/blocks"))
+                .willReturn(okJson("[]")));
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", missingBlockInv.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carer1Jwt)
+                        .header("Idempotency-Key", "it-missing-block-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer"))
+                .withRequestBody(containing(missingBlockBookingId.toString())));
     }
 
     @TestConfiguration

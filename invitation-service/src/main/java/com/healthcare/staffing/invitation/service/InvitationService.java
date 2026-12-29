@@ -478,10 +478,27 @@ public class InvitationService {
                 orchestrationClient.assignCarer(ready.getBookingId(), ready.getCarerId(), orchestratorKey);
             } catch (DownstreamServiceException assignEx) {
                 if (assignEx.getStatusCode() == HttpStatus.CONFLICT.value()
-                        && ConflictReasonCodes.SHIFT_NOT_OPEN.equals(assignEx.getReasonCode())
-                        && isBookedForCarer(ready.getBookingId(), ready.getCarerId())) {
-                    logger.info("Booking {} is already BOOKED for invited carer; reconciling invitationId={} to ACCEPTED",
-                            ready.getBookingId(), invitationId);
+                        && ConflictReasonCodes.SHIFT_NOT_OPEN.equals(assignEx.getReasonCode())) {
+                    BookingSummary current = loadBookingOrNull(ready.getBookingId());
+                    if (current != null
+                            && "BOOKED".equals(current.status())
+                            && ready.getCarerId().equals(current.assignedCarerId())) {
+                        if (hasCommittedAvailabilityBlockSafely(ready.getCarerId(), ready.getBookingId())) {
+                            logger.info("Booking {} is already settled (BOOKED with availability block) for invited carer; reconciling invitationId={} to ACCEPTED",
+                                    ready.getBookingId(), invitationId);
+                        } else {
+                            logger.error("Booking {} is BOOKED for invited carer without a confirmed availability block; surfacing UNKNOWN outcome for invitationId={}",
+                                    ready.getBookingId(), invitationId);
+                            throw new DownstreamServiceException(
+                                    "Shift assignment is unfinished or being rolled back. Please verify shift status before retrying.",
+                                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                                    true,
+                                    null,
+                                    assignEx);
+                        }
+                    } else {
+                        throw assignEx;
+                    }
                 } else {
                     throw assignEx;
                 }
@@ -502,11 +519,18 @@ public class InvitationService {
 
         // Supersede competing PENDING invitations AFTER committing ACCEPTED, one row at a time via
         // transitionPendingIfEligible so concurrent BookingBooked consumer updates never roll back
-        // the carer's accepted invitation (Finding 1).
-        int supersededCount = supersedePendingInvitationsForBookedShift(
-                acceptResult.accepted().getBookingId(),
-                acceptResult.accepted().getCarerId(),
-                null);
+        // the carer's accepted invitation (Finding 1). Any unexpected error here is logged without
+        // failing the already-committed accept because BookingEventConsumer supersedes them too (Finding 8).
+        int supersededCount = 0;
+        try {
+            supersededCount = supersedePendingInvitationsForBookedShift(
+                    acceptResult.accepted().getBookingId(),
+                    acceptResult.accepted().getCarerId(),
+                    null);
+        } catch (RuntimeException e) {
+            logger.warn("Post-accept competing invitation superseding failed for bookingId={} (BookingBooked consumer will reconcile); exception type: {}",
+                    acceptResult.accepted().getBookingId(), e.getClass().getSimpleName());
+        }
         logger.info("Carer accepted invitationId={} for bookingId={} (superseded {} competing)",
                 acceptResult.accepted().getId(),
                 acceptResult.accepted().getBookingId(),
@@ -517,8 +541,9 @@ public class InvitationService {
     /**
      * Checks live booking terms against the invitation's offered snapshot before calling orchestration.
      *
-     * @return {@code true} if the shift is already {@code BOOKED} for this invited carer (skip orchestration),
-     *         {@code false} if the shift is ready to send to orchestration
+     * @return {@code true} if the shift is already settled ({@code BOOKED} for this invited carer
+     *         with a committed availability block in {@code carer-service}, so orchestration can be skipped),
+     *         {@code false} if the request should continue to orchestration
      */
     private boolean verifyShiftBeforeAccept(Invitation invitation, Instant now) {
         BookingSummary currentBooking;
@@ -535,7 +560,9 @@ public class InvitationService {
 
         if ("BOOKED".equals(currentBooking.status())
                 && invitation.getCarerId().equals(currentBooking.assignedCarerId())) {
-            return true;
+            // Only treat as already settled if the carer's availability block is committed too (Finding 7).
+            // Without a block, continue to orchestration with the usual key so a retry completes or rolls back safely.
+            return hasCommittedAvailabilityBlock(invitation.getCarerId(), invitation.getBookingId());
         }
         if (!"OPEN".equals(currentBooking.status())) {
             throw DomainConflictException.withReasonCode(
@@ -563,10 +590,22 @@ public class InvitationService {
         return false;
     }
 
-    private boolean isBookedForCarer(UUID bookingId, UUID carerId) {
+    private BookingSummary loadBookingOrNull(UUID bookingId) {
         try {
-            BookingSummary booking = bookingLookupClient.getBooking(bookingId);
-            return "BOOKED".equals(booking.status()) && carerId.equals(booking.assignedCarerId());
+            return bookingLookupClient.getBooking(bookingId);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private boolean hasCommittedAvailabilityBlock(UUID carerId, UUID bookingId) {
+        List<AvailabilityBlockSummary> blocks = carerLookupClient.getAvailabilityBlocks(carerId);
+        return blocks != null && blocks.stream().anyMatch(block -> bookingId.equals(block.bookingId()));
+    }
+
+    private boolean hasCommittedAvailabilityBlockSafely(UUID carerId, UUID bookingId) {
+        try {
+            return hasCommittedAvailabilityBlock(carerId, bookingId);
         } catch (RuntimeException e) {
             return false;
         }
