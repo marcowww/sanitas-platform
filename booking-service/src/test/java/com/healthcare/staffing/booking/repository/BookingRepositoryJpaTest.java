@@ -9,6 +9,14 @@ import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import com.healthcare.staffing.booking.domain.TimesheetStatus;
+import com.healthcare.staffing.booking.dto.BookingResponse;
+import com.healthcare.staffing.booking.dto.TimesheetEntry;
+import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -21,7 +29,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -127,7 +137,8 @@ class BookingRepositoryJpaTest {
     void updatesElementCollectionQualificationsRepeatedlyWithoutUnsupportedOperation() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
 
         SanitasPrincipal admin = adminPrincipal("admin-sub-1");
         Booking created = bookingService.createBooking(
@@ -160,7 +171,8 @@ class BookingRepositoryJpaTest {
     void persistsFullBookingStateMachineLifecycleUnderFlywayConstraints() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
         SanitasPrincipal admin = adminPrincipal("admin-sub-lifecycle");
         UUID carerId = UUID.randomUUID();
 
@@ -196,7 +208,9 @@ class BookingRepositoryJpaTest {
         entityManager.flush();
         entityManager.clear();
 
-        bookingService.completeBooking(admin, booking.getId());
+        bookingService.completeBooking(admin, booking.getId(),
+                new com.healthcare.staffing.booking.dto.TimesheetEntry(
+                        booking.getStartTime(), booking.getEndTime(), 30, null), null);
         entityManager.flush();
         entityManager.clear();
 
@@ -226,7 +240,8 @@ class BookingRepositoryJpaTest {
     void bookCarerIdempotencyReplaysWithoutVersionBumpOrDuplicateEventAndRejectsParameterMismatch() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
         SanitasPrincipal admin = adminPrincipal("admin-sub-idem");
         UUID carerId = UUID.randomUUID();
         UUID otherCarerId = UUID.randomUUID();
@@ -281,7 +296,8 @@ class BookingRepositoryJpaTest {
     void pulloutCarerSupportsIdempotentReplayAndRejectsStaleTokenEvenForSameCarer() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
         SanitasPrincipal admin = adminPrincipal("admin-sub-pullout");
         UUID carerId = UUID.randomUUID();
 
@@ -361,5 +377,98 @@ class BookingRepositoryJpaTest {
         assertEquals(Booking.BookingStatus.CANCELLED, cancelled.getStatus());
         assertNull(cancelled.getAssignedCarerId());
         assertNull(cancelled.getAssignmentToken());
+    }
+
+    @Test
+    void listFiltersNarrowResultsWithoutWideningTheCallersScope() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID facilityA = UUID.randomUUID();
+        UUID facilityB = UUID.randomUUID();
+        UUID me = UUID.randomUUID();
+        UUID colleague = UUID.randomUUID();
+
+        UUID open = persistBooking(ORG_ID, facilityA, null);
+        UUID mine = persistBooking(ORG_ID, facilityA, me);
+        UUID theirs = persistBooking(ORG_ID, facilityB, colleague);
+        UUID otherOrg = persistBooking(UUID.randomUUID(), facilityA, me);
+
+        SanitasPrincipal admin = adminPrincipal("admin");
+        SanitasPrincipal managerA = principal("fm", SanitasJwtClaims.ROLE_FACILITY_MANAGER,
+                SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(facilityA.toString()));
+        SanitasPrincipal carer = principal("carer", SanitasJwtClaims.ROLE_CARER,
+                SanitasJwtClaims.CLAIM_CARER_ID, me.toString());
+
+        assertEquals(Set.of(open, mine, theirs), ids(bookingService.getBookings(admin, null, false, null, 0, 20)));
+        assertEquals(Set.of(open, mine), ids(bookingService.getBookings(managerA, null, false, null, 0, 20)));
+        assertEquals(Set.of(open, mine), ids(bookingService.getBookings(carer, null, false, null, 0, 20)));
+        assertEquals(Set.of(mine), ids(bookingService.getBookings(carer, null, true, null, 0, 20)));
+        assertEquals(Set.of(open),
+                ids(bookingService.getBookings(carer, Booking.BookingStatus.OPEN, false, null, 0, 20)));
+        assertEquals(Set.of(theirs), ids(bookingService.getBookings(admin, null, false, colleague, 0, 20)));
+        assertEquals(Set.of(), ids(bookingService.getBookings(managerA, null, false, colleague, 0, 20)));
+        assertEquals(Set.of(mine),
+                ids(bookingService.getBookings(admin, Booking.BookingStatus.BOOKED, false, me, 0, 20)));
+        assertFalse(ids(bookingService.getBookings(admin, null, false, me, 0, 20)).contains(otherOrg));
+
+        assertThrows(DomainForbiddenException.class,
+                () -> bookingService.getBookings(carer, null, false, colleague, 0, 20));
+        assertThrows(DomainValidationException.class,
+                () -> bookingService.getBookings(admin, null, true, null, 0, 20));
+    }
+
+    @Test
+    void workedHoursSurviveAReloadAndUnchangedCompletionNeedsNoReason() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        UUID id = persistBooking(ORG_ID, UUID.randomUUID(), UUID.randomUUID());
+        SanitasPrincipal admin = adminPrincipal("admin");
+        // Sub-microsecond input must not look like a change once it has been through the database
+        TimesheetEntry worked = new TimesheetEntry(Instant.parse("2027-04-01T08:00:00.123456789Z"),
+                Instant.parse("2027-04-01T16:00:00.987654321Z"), 30, "Synthetic note");
+
+        bookingService.submitWorkedHours(admin, id, worked);
+        entityManager.clear();
+        bookingService.completeBooking(admin, id, worked, null);
+        entityManager.clear();
+
+        Booking reloaded = bookingRepository.findById(id).orElseThrow();
+        assertEquals(TimesheetStatus.CONFIRMED, reloaded.getTimesheetStatus());
+        assertEquals(new BigDecimal("7.50"), reloaded.getWorkedHours());
+        assertEquals("Synthetic note", reloaded.getTimesheetNotes());
+        assertNull(reloaded.getTimesheetAdjustmentReason());
+    }
+
+    private UUID persistBooking(UUID organisationId, UUID facilityId, UUID carerId) {
+        Booking booking = new Booking(organisationId, facilityId, "DAY",
+                Instant.parse("2027-04-01T08:00:00Z"), Instant.parse("2027-04-01T16:00:00Z"),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "creator");
+        if (carerId != null) {
+            booking.setAssignedCarerId(carerId);
+            booking.setStatus(Booking.BookingStatus.BOOKED);
+        }
+        UUID id = bookingRepository.saveAndFlush(booking).getId();
+        entityManager.clear();
+        return id;
+    }
+
+    private static Set<UUID> ids(PageResponse<BookingResponse> page) {
+        return page.content().stream().map(BookingResponse::id).collect(Collectors.toSet());
+    }
+
+    private static SanitasPrincipal principal(String sub, String role, String claim, Object value) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject(sub)
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(role))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, ORG_ID.toString())
+                .claim(claim, value)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
     }
 }

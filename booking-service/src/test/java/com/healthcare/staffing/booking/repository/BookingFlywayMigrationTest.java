@@ -41,8 +41,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(7, result.migrationsExecuted);
-        assertEquals("7", result.targetSchemaVersion);
+        assertEquals(8, result.migrationsExecuted);
+        assertEquals("8", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -73,6 +73,27 @@ class BookingFlywayMigrationTest {
                     assertEquals(0L, rs.getLong("version"));
                     assertNull(rs.getString("assignment_token"));
                 }
+            }
+
+            // V8: existing and new rows start without a timesheet, and a recorded one must be complete
+            try (PreparedStatement ps = conn.prepareStatement("SELECT timesheet_status FROM bookings WHERE id = ?")) {
+                ps.setObject(1, bookingId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("NONE", rs.getString("timesheet_status"));
+                }
+            }
+            for (String invalid : new String[] {
+                    "timesheet_status = 'SUBMITTED'",
+                    "timesheet_status = 'PAID'",
+                    "timesheet_status = 'SUBMITTED', actual_start_time = end_time, actual_end_time = start_time, "
+                            + "break_minutes = 0, worked_hours = 0"}) {
+                assertThrows(java.sql.SQLException.class, () -> {
+                    try (PreparedStatement ps = conn.prepareStatement("UPDATE bookings SET " + invalid + " WHERE id = ?")) {
+                        ps.setObject(1, bookingId);
+                        ps.executeUpdate();
+                    }
+                }, invalid);
             }
 
             // V4 idempotency table exists and enforces primary key uniqueness
@@ -241,8 +262,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(6, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V7 executed");
-        assertEquals("7", migrateResult.targetSchemaVersion);
+        assertEquals(7, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V8 executed");
+        assertEquals("8", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications (and V5 legacy backfill)
         try (Connection conn = ds.getConnection()) {

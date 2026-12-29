@@ -3,17 +3,20 @@ package com.healthcare.staffing.booking.controller;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
+import com.healthcare.staffing.booking.dto.TimesheetEntry;
 import com.healthcare.staffing.booking.service.BookingService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
 import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
+import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -116,12 +119,27 @@ public class BookingController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{bookingId}/worked-hours")
+    public ResponseEntity<BookingResponse> submitWorkedHours(
+            Authentication authentication,
+            @PathVariable UUID bookingId,
+            @Valid @RequestBody WorkedHoursRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        Booking booking = bookingService.submitWorkedHours(principal, bookingId, request.toEntry());
+        return ResponseEntity.ok(BookingResponse.from(booking, principal));
+    }
+
     @PostMapping("/{bookingId}/complete")
     public ResponseEntity<BookingResponse> completeBooking(
             Authentication authentication,
-            @PathVariable UUID bookingId) {
+            @PathVariable UUID bookingId,
+            @Valid @RequestBody(required = false) CompleteBookingRequest request) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
-        Booking booking = bookingService.completeBooking(principal, bookingId);
+        Booking booking = bookingService.completeBooking(
+                principal,
+                bookingId,
+                request == null ? TimesheetEntry.empty() : request.toEntry(),
+                request == null ? null : request.getAdjustmentReason());
         return ResponseEntity.ok(BookingResponse.from(booking));
     }
 
@@ -137,10 +155,14 @@ public class BookingController {
     @GetMapping
     public ResponseEntity<PageResponse<BookingResponse>> getAllBookings(
             Authentication authentication,
+            @RequestParam(required = false) Booking.BookingStatus status,
+            @RequestParam(defaultValue = "false") boolean assignedToMe,
+            @RequestParam(required = false) UUID assignedCarerId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
-        PageResponse<BookingResponse> bookings = bookingService.getBookings(principal, page, size);
+        PageResponse<BookingResponse> bookings = bookingService.getBookings(
+                principal, status, assignedToMe, assignedCarerId, page, size);
         return ResponseEntity.ok(bookings);
     }
 
@@ -320,5 +342,76 @@ public class BookingController {
 
         public String getPulloutBy() { return pulloutBy; }
         public void setPulloutBy(String pulloutBy) { this.pulloutBy = pulloutBy; }
+    }
+
+    public static class WorkedHoursRequest {
+        @NotNull(message = "actualStartTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant actualStartTime;
+
+        @NotNull(message = "actualEndTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant actualEndTime;
+
+        @NotNull(message = "breakMinutes is required")
+        @Min(value = 0, message = "breakMinutes must not be negative")
+        @JsonDeserialize(using = StrictIntegerDeserializer.class)
+        private Integer breakMinutes;
+
+        @Size(max = 500, message = "notes must be at most 500 characters")
+        private String notes;
+
+        TimesheetEntry toEntry() {
+            return new TimesheetEntry(actualStartTime, actualEndTime, breakMinutes, notes);
+        }
+
+        public Instant getActualStartTime() { return actualStartTime; }
+        public void setActualStartTime(Instant actualStartTime) { this.actualStartTime = actualStartTime; }
+
+        public Instant getActualEndTime() { return actualEndTime; }
+        public void setActualEndTime(Instant actualEndTime) { this.actualEndTime = actualEndTime; }
+
+        public Integer getBreakMinutes() { return breakMinutes; }
+        public void setBreakMinutes(Integer breakMinutes) { this.breakMinutes = breakMinutes; }
+
+        public String getNotes() { return notes; }
+        public void setNotes(String notes) { this.notes = notes; }
+    }
+
+    public static class CompleteBookingRequest {
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant actualStartTime;
+
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant actualEndTime;
+
+        @Min(value = 0, message = "breakMinutes must not be negative")
+        @JsonDeserialize(using = StrictIntegerDeserializer.class)
+        private Integer breakMinutes;
+
+        @Size(max = 500, message = "notes must be at most 500 characters")
+        private String notes;
+
+        @Size(max = 500, message = "adjustmentReason must be at most 500 characters")
+        private String adjustmentReason;
+
+        TimesheetEntry toEntry() {
+            return new TimesheetEntry(actualStartTime, actualEndTime, breakMinutes, notes);
+        }
+
+        public Instant getActualStartTime() { return actualStartTime; }
+        public void setActualStartTime(Instant actualStartTime) { this.actualStartTime = actualStartTime; }
+
+        public Instant getActualEndTime() { return actualEndTime; }
+        public void setActualEndTime(Instant actualEndTime) { this.actualEndTime = actualEndTime; }
+
+        public Integer getBreakMinutes() { return breakMinutes; }
+        public void setBreakMinutes(Integer breakMinutes) { this.breakMinutes = breakMinutes; }
+
+        public String getNotes() { return notes; }
+        public void setNotes(String notes) { this.notes = notes; }
+
+        public String getAdjustmentReason() { return adjustmentReason; }
+        public void setAdjustmentReason(String adjustmentReason) { this.adjustmentReason = adjustmentReason; }
     }
 }

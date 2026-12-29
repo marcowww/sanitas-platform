@@ -29,7 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -45,6 +47,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -105,7 +108,8 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -141,7 +145,8 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -190,7 +195,8 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -198,7 +204,10 @@ class BookingConcurrencyTest {
                 "cancelBooking",
                 () -> bookingService.cancelBooking(adminPrincipal("hospital"), bookingId, "Ward closed"),
                 "completeBooking",
-                () -> bookingService.completeBooking(adminPrincipal("hospital"), bookingId)
+                () -> bookingService.completeBooking(adminPrincipal("hospital"), bookingId,
+                        new com.healthcare.staffing.booking.dto.TimesheetEntry(
+                                Instant.parse("2029-01-01T08:00:00Z"), Instant.parse("2029-01-01T16:00:00Z"), 30, null),
+                        null)
         );
 
         assertEquals(1, outcome.winners().size(), "Exactly one terminal transition must succeed");
@@ -223,6 +232,50 @@ class BookingConcurrencyTest {
             BookingCompleted event = assertInstanceOf(BookingCompleted.class, eventCaptor.getValue());
             assertEquals(bookingId, event.getBookingId());
             assertEquals(carerId, event.getAssignedCarerId());
+        }
+    }
+
+    @Test
+    void competingWorkedHoursAndPulloutNeverLeavesHoursOnAReleasedBooking() throws Exception {
+        UUID bookingId = createOpenBooking(new BigDecimal("40.00"));
+        UUID carerId = UUID.randomUUID();
+        transactionTemplate.executeWithoutResult(status -> {
+            Booking booking = bookingRepository.findById(bookingId).orElseThrow();
+            booking.setAssignedCarerId(carerId);
+            booking.setStatus(Booking.BookingStatus.BOOKED);
+            bookingRepository.saveAndFlush(booking);
+        });
+
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
+                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+
+        RaceOutcome outcome = runConcurrentRace(
+                bookingId,
+                1L,
+                "submitWorkedHours",
+                () -> bookingService.submitWorkedHours(adminPrincipal("hospital"), bookingId,
+                        new com.healthcare.staffing.booking.dto.TimesheetEntry(
+                                Instant.parse("2029-01-01T08:00:00Z"), Instant.parse("2029-01-01T16:00:00Z"), 30, null)),
+                "pulloutCarer",
+                () -> bookingService.pulloutCarer(adminPrincipal("hospital"), bookingId, carerId, "Unwell")
+        );
+
+        assertEquals(1, outcome.winners().size(), "Exactly one concurrent mutation must succeed");
+        assertEquals(1, outcome.failures().size(), "Exactly one concurrent mutation must fail");
+        assertOptimisticLockFailure(outcome.failures().get(0));
+
+        Booking reloaded = bookingRepository.findById(bookingId).orElseThrow();
+        if ("submitWorkedHours".equals(outcome.winners().get(0))) {
+            assertEquals(Booking.BookingStatus.BOOKED, reloaded.getStatus());
+            assertEquals(carerId, reloaded.getAssignedCarerId());
+            assertEquals(com.healthcare.staffing.booking.domain.TimesheetStatus.SUBMITTED, reloaded.getTimesheetStatus());
+            verifyNoInteractions(kafkaTemplate);
+        } else {
+            assertEquals(Booking.BookingStatus.OPEN, reloaded.getStatus());
+            assertNull(reloaded.getAssignedCarerId());
+            assertEquals(com.healthcare.staffing.booking.domain.TimesheetStatus.NONE, reloaded.getTimesheetStatus());
         }
     }
 

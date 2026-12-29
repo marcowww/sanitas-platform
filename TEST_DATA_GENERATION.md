@@ -23,7 +23,7 @@ Sanitas uses **synthetic data only** in local development, demos, and automated 
 ```bash
 ./start.sh
 ```
-`start.sh` launches `dev-auth-server` on `http://127.0.0.1:8009` with `--spring.profiles.active=local` before starting the 5 platform services (`8001`–`8005`).
+`start.sh` launches `dev-auth-server` on `http://127.0.0.1:8009` with `--spring.profiles.active=local` before starting the 6 platform services (`8001`–`8006`, including `invitation-service`).
 
 ### 2. Preview the deterministic plan (`--dry-run`)
 ```bash
@@ -49,7 +49,7 @@ python3 scripts/generate-synthetic-data.py \
 # Baseline carers and open shifts only
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario baseline --verify --yes
 
-# Baseline + orchestrated assignments + lifecycle (pullout, cancel OPEN/BOOKED, complete)
+# Baseline + orchestrated assignments + lifecycle (pullout, cancel OPEN/BOOKED, worked hours + complete on a past shift)
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario assignments --scenario lifecycle --yes
 
 # Include edge-cases (back-to-back shifts, overlap 409, suspended carer 409)

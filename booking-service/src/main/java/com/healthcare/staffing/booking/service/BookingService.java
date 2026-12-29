@@ -2,8 +2,10 @@ package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
+import com.healthcare.staffing.booking.domain.TimesheetStatus;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
+import com.healthcare.staffing.booking.dto.TimesheetEntry;
 import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
@@ -21,13 +23,19 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import jakarta.persistence.criteria.Predicate;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -44,7 +52,10 @@ public class BookingService {
     private final BookingRepository bookingRepository;
     private final BookingIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final Clock clock;
 
+    /** Upper bound on one shift's recorded duration, to reject mistyped dates. */
+    private static final Duration MAX_WORKED_DURATION = Duration.ofHours(24);
     private static final String BOOKING_EVENTS_TOPIC = "booking-events";
     private static final String OPERATION_BOOK = "BOOK";
     private static final String OPERATION_PULLOUT = "PULLOUT";
@@ -52,10 +63,12 @@ public class BookingService {
     @Autowired
     public BookingService(BookingRepository bookingRepository,
                           BookingIdempotencyRecordRepository idempotencyRecordRepository,
-                          KafkaTemplate<String, Object> kafkaTemplate) {
+                          KafkaTemplate<String, Object> kafkaTemplate,
+                          Clock clock) {
         this.bookingRepository = bookingRepository;
         this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.clock = clock;
     }
 
     public Booking createBooking(
@@ -267,6 +280,8 @@ public class BookingService {
                     "Booking cannot be cancelled from status " + booking.getStatus());
         }
 
+        rejectIfTimesheetRecorded(booking);
+
         UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
         booking.setAssignmentToken(null);
@@ -376,6 +391,8 @@ public class BookingService {
                     "Carer can only be pulled out from a BOOKED booking (current status: " + booking.getStatus() + ")");
         }
 
+        rejectIfTimesheetRecorded(booking);
+
         if (!carerId.equals(booking.getAssignedCarerId())) {
             throw new DomainConflictException("Carer is not assigned to this booking");
         }
@@ -401,8 +418,43 @@ public class BookingService {
         kafkaTemplate.send(BOOKING_EVENTS_TOPIC, event.getBookingId().toString(), event);
     }
 
-    public Booking completeBooking(SanitasPrincipal principal, UUID bookingId) {
+    public Booking submitWorkedHours(SanitasPrincipal principal, UUID bookingId, TimesheetEntry entry) {
         Objects.requireNonNull(principal, "principal must not be null");
+        Objects.requireNonNull(entry, "entry must not be null");
+        Booking booking = bookingRepository.findById(bookingId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        boolean manager = principal.isOrgAdmin() || principal.isFacilityManager();
+        authorizeWorkedHours(principal, booking);
+        String actor = principal.auditActor();
+
+        if (booking.getStatus() != Booking.BookingStatus.BOOKED) {
+            throw new DomainConflictException(
+                    "Worked hours can only be submitted for a BOOKED booking (current status: "
+                            + booking.getStatus() + ")");
+        }
+        // A manager must not silently replace someone else's figures: that goes through completion,
+        // which requires an adjustment reason.
+        if (manager && booking.getTimesheetStatus() == TimesheetStatus.SUBMITTED
+                && !actor.equals(booking.getTimesheetSubmittedBy())) {
+            throw new DomainConflictException(
+                    "Worked hours were already submitted; adjust them when completing the booking");
+        }
+        Instant now = clock.instant();
+        requireShiftStarted(booking, now);
+
+        ValidatedTimesheet timesheet = validateTimesheet(entry, now);
+        booking.submitTimesheet(timesheet.start(), timesheet.end(), timesheet.breakMinutes(),
+                timesheet.workedHours(), blankToNull(entry.notes()), actor, now.truncatedTo(ChronoUnit.MICROS));
+        booking.setUpdatedBy(actor);
+        // No event: nothing downstream depends on unconfirmed hours.
+        return bookingRepository.saveAndFlush(booking);
+    }
+
+    public Booking completeBooking(
+            SanitasPrincipal principal, UUID bookingId, TimesheetEntry entry, String adjustmentReason) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        Objects.requireNonNull(entry, "entry must not be null");
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
 
@@ -413,7 +465,27 @@ public class BookingService {
             throw new DomainConflictException(
                     "Only BOOKED bookings can be marked COMPLETED (current status: " + booking.getStatus() + ")");
         }
+        Instant now = clock.instant();
+        requireShiftStarted(booking, now);
 
+        boolean submitted = booking.getTimesheetStatus() == TimesheetStatus.SUBMITTED;
+        String notes = blankToNull(entry.notes());
+        TimesheetEntry effective = submitted
+                ? new TimesheetEntry(
+                        entry.actualStartTime() != null ? entry.actualStartTime() : booking.getActualStartTime(),
+                        entry.actualEndTime() != null ? entry.actualEndTime() : booking.getActualEndTime(),
+                        entry.breakMinutes() != null ? entry.breakMinutes() : booking.getBreakMinutes(),
+                        notes != null ? notes : booking.getTimesheetNotes())
+                : new TimesheetEntry(entry.actualStartTime(), entry.actualEndTime(), entry.breakMinutes(), notes);
+        ValidatedTimesheet timesheet = validateTimesheet(effective, now);
+
+        String reason = blankToNull(adjustmentReason);
+        if (submitted && reason == null && changesSubmission(booking, timesheet, effective.notes())) {
+            throw new DomainValidationException("adjustmentReason is required when changing submitted worked hours");
+        }
+
+        booking.confirmTimesheet(timesheet.start(), timesheet.end(), timesheet.breakMinutes(),
+                timesheet.workedHours(), effective.notes(), reason, actor, now.truncatedTo(ChronoUnit.MICROS));
         booking.setStatus(Booking.BookingStatus.COMPLETED);
         booking.setCompletedBy(actor);
         booking.setUpdatedBy(actor);
@@ -427,6 +499,73 @@ public class BookingService {
         return savedBooking;
     }
 
+    private static void authorizeWorkedHours(SanitasPrincipal principal, Booking booking) {
+        if (principal.isOrgAdmin() || principal.isFacilityManager()) {
+            principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
+            return;
+        }
+        if (principal.isCarer()
+                && principal.requireOrgId().equals(booking.getOrganisationId())
+                && principal.requireCarerId().equals(booking.getAssignedCarerId())) {
+            return;
+        }
+        throw new DomainForbiddenException("Caller is not authorised to submit worked hours for this booking");
+    }
+
+    private static void requireShiftStarted(Booking booking, Instant now) {
+        if (now.isBefore(booking.getStartTime())) {
+            throw new DomainConflictException("Worked hours cannot be recorded before the shift has started");
+        }
+    }
+
+    private static void rejectIfTimesheetRecorded(Booking booking) {
+        if (booking.getTimesheetStatus() != TimesheetStatus.NONE) {
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED,
+                    "Worked hours have already been submitted for this booking");
+        }
+    }
+
+    private static ValidatedTimesheet validateTimesheet(TimesheetEntry entry, Instant now) {
+        if (entry.actualStartTime() == null || entry.actualEndTime() == null || entry.breakMinutes() == null) {
+            throw new DomainValidationException("actualStartTime, actualEndTime and breakMinutes are required");
+        }
+        // Match database precision so a later comparison with the stored values is exact
+        Instant start = entry.actualStartTime().truncatedTo(ChronoUnit.MICROS);
+        Instant end = entry.actualEndTime().truncatedTo(ChronoUnit.MICROS);
+        if (!end.isAfter(start)) {
+            throw new DomainValidationException("actualEndTime must be after actualStartTime");
+        }
+        if (end.isAfter(now)) {
+            throw new DomainValidationException("actualEndTime must not be in the future");
+        }
+        Duration duration = Duration.between(start, end);
+        if (duration.compareTo(MAX_WORKED_DURATION) > 0) {
+            throw new DomainValidationException("Worked time must not exceed 24 hours");
+        }
+        Duration breakDuration = Duration.ofMinutes(entry.breakMinutes());
+        if (breakDuration.isNegative() || breakDuration.compareTo(duration) >= 0) {
+            throw new DomainValidationException("breakMinutes must be at least 0 and shorter than the worked time");
+        }
+        BigDecimal workedHours = BigDecimal.valueOf(duration.minus(breakDuration).toSeconds())
+                .divide(BigDecimal.valueOf(3600), 2, RoundingMode.HALF_UP);
+        return new ValidatedTimesheet(start, end, entry.breakMinutes(), workedHours);
+    }
+
+    private static boolean changesSubmission(Booking booking, ValidatedTimesheet timesheet, String notes) {
+        return !timesheet.start().equals(booking.getActualStartTime())
+                || !timesheet.end().equals(booking.getActualEndTime())
+                || timesheet.breakMinutes() != booking.getBreakMinutes()
+                || (booking.getTimesheetNotes() != null && !booking.getTimesheetNotes().equals(notes));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private record ValidatedTimesheet(Instant start, Instant end, int breakMinutes, BigDecimal workedHours) {
+    }
+
     @Transactional(readOnly = true)
     public Booking getBooking(SanitasPrincipal principal, UUID bookingId) {
         Objects.requireNonNull(principal, "principal must not be null");
@@ -437,27 +576,32 @@ public class BookingService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<BookingResponse> getBookings(SanitasPrincipal principal, int page, int size) {
+    public PageResponse<BookingResponse> getBookings(
+            SanitasPrincipal principal,
+            Booking.BookingStatus status,
+            boolean assignedToMe,
+            UUID assignedCarerId,
+            int page,
+            int size) {
         Objects.requireNonNull(principal, "principal must not be null");
         PageResponse.validatePagination(page, size);
         Pageable pageable = PageRequest.of(
                 page, size, Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "id")));
 
-        Page<Booking> result;
-        if (principal.isOrgAdmin()) {
-            UUID orgId = principal.requireOrgId();
-            result = bookingRepository.findByOrganisationId(orgId, pageable);
-        } else if (principal.isFacilityManager()) {
-            UUID orgId = principal.requireOrgId();
-            Set<UUID> facilityIds = principal.requireFacilityIds();
-            result = bookingRepository.findByOrganisationIdAndFacilityIdIn(orgId, facilityIds, pageable);
-        } else if (principal.isCarer()) {
-            UUID orgId = principal.requireOrgId();
-            UUID carerId = principal.requireCarerId();
-            result = bookingRepository.findVisibleForCarer(orgId, Booking.BookingStatus.OPEN, carerId, pageable);
-        } else {
-            throw new DomainForbiddenException("Insufficient permissions to list bookings");
+        Specification<Booking> visible = visibleTo(principal);
+        UUID ownCarerId = null;
+        if (assignedToMe) {
+            ownCarerId = principal.carerId();
+            if (ownCarerId == null) {
+                throw new DomainValidationException("assignedToMe requires a caller with a carer_id claim");
+            }
         }
+        if (assignedCarerId != null && !principal.isOrgAdmin() && !principal.isFacilityManager()) {
+            throw new DomainForbiddenException("Only administrators and facility managers can filter by assignedCarerId");
+        }
+
+        Page<Booking> result = bookingRepository.findAll(
+                visible.and(matching(status, ownCarerId, assignedCarerId)), pageable);
 
         List<BookingResponse> items = result.getContent().stream()
                 .map(booking -> BookingResponse.from(booking, principal))
@@ -470,6 +614,48 @@ public class BookingService {
                 result.getTotalPages(),
                 result.isFirst(),
                 result.isLast());
+    }
+
+    /** The bookings a caller may list, before any optional filter narrows them. */
+    private static Specification<Booking> visibleTo(SanitasPrincipal principal) {
+        if (principal.isOrgAdmin()) {
+            UUID orgId = principal.requireOrgId();
+            return (root, query, cb) -> cb.equal(root.get("organisationId"), orgId);
+        }
+        if (principal.isFacilityManager()) {
+            UUID orgId = principal.requireOrgId();
+            Set<UUID> facilityIds = principal.requireFacilityIds();
+            return (root, query, cb) -> cb.and(
+                    cb.equal(root.get("organisationId"), orgId),
+                    root.get("facilityId").in(facilityIds));
+        }
+        if (principal.isCarer()) {
+            UUID orgId = principal.requireOrgId();
+            UUID carerId = principal.requireCarerId();
+            return (root, query, cb) -> cb.and(
+                    cb.equal(root.get("organisationId"), orgId),
+                    cb.or(
+                            cb.equal(root.get("status"), Booking.BookingStatus.OPEN),
+                            cb.equal(root.get("assignedCarerId"), carerId)));
+        }
+        throw new DomainForbiddenException("Insufficient permissions to list bookings");
+    }
+
+    private static Specification<Booking> matching(
+            Booking.BookingStatus status, UUID ownCarerId, UUID assignedCarerId) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (ownCarerId != null) {
+                predicates.add(cb.equal(root.get("assignedCarerId"), ownCarerId));
+            }
+            if (assignedCarerId != null) {
+                predicates.add(cb.equal(root.get("assignedCarerId"), assignedCarerId));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     private static void authorizeBookingRead(SanitasPrincipal principal, Booking booking) {
