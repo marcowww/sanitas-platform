@@ -278,5 +278,44 @@ class ReadProjectionServiceTest {
                 .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
         assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), pastOpenId).isEmpty(),
                 "Past OPEN shift must return 0 eligible carers");
+
+        // Legacy pre-#29 zone-less Redis payloads parse cleanly as UTC instead of returning 500
+        UUID legacyCarerId = UUID.randomUUID();
+        UUID legacyShiftId = UUID.randomUUID();
+        String legacyShiftJson = """
+                {
+                  "bookingId": "%s",
+                  "organisationId": "%s",
+                  "facilityId": "%s",
+                  "shift": "DAY",
+                  "startTime": "2027-06-06T08:00:00",
+                  "endTime": "2027-06-06T16:00:00",
+                  "grade": "RN",
+                  "hourlyRate": 35.00,
+                  "location": "London",
+                  "status": "OPEN",
+                  "distanceMiles": 1.0
+                }
+                """.formatted(legacyShiftId, ORG_A, FAC_1);
+        when(valueOps.get(ProjectionRedisKeys.carerData(legacyCarerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(legacyCarerId)))
+                .thenReturn(Map.of(legacyShiftId.toString(), legacyShiftJson));
+        List<EligibleShiftDto> legacyResult = service.getEligibleShiftsForCarer(orgAdmin(ORG_A), legacyCarerId);
+        assertEquals(1, legacyResult.size());
+        assertEquals(Instant.parse("2027-06-06T08:00:00Z"), legacyResult.getFirst().getStartTime());
+        assertEquals(Instant.parse("2027-06-06T16:00:00Z"), legacyResult.getFirst().getEndTime());
+
+        // Legacy zone-less past BookingData.endTime is also filtered as expired UTC
+        UUID legacyPastBookingId = UUID.randomUUID();
+        when(valueOps.get(ProjectionRedisKeys.bookingData(legacyPastBookingId)))
+                .thenReturn(mapper.writeValueAsString(Map.of(
+                        "organisationId", ORG_A,
+                        "facilityId", FAC_1,
+                        "status", "OPEN",
+                        "endTime", "2027-06-04T16:00:00")));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(legacyPastBookingId)))
+                .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
+        assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), legacyPastBookingId).isEmpty());
     }
 }

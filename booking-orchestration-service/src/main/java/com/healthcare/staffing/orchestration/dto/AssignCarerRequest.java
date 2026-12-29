@@ -1,8 +1,10 @@
 package com.healthcare.staffing.orchestration.dto;
 
+import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -26,12 +28,14 @@ public class AssignCarerRequest {
      * Optional legacy field kept for backwards compatibility; ignored during orchestration
      * in favor of the authoritative shift start time loaded from booking-service.
      */
+    @JsonDeserialize(using = StrictInstantDeserializer.class)
     private Instant startTime;
     
     /**
      * Optional legacy field kept for backwards compatibility; ignored during orchestration
      * in favor of the authoritative shift end time loaded from booking-service.
      */
+    @JsonDeserialize(using = StrictInstantDeserializer.class)
     private Instant endTime;
     
     public AssignCarerRequest() {}

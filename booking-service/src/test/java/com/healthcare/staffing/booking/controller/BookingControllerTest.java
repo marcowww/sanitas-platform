@@ -1076,6 +1076,33 @@ class BookingControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
 
+        // Numeric epoch values (e.g. Date.getTime() millis or integers 1/2) must also fail closed with 400
+        mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": 1777622400000,
+                                  "endTime": 1777651200000,
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London",
+                                  "requiredQualifications": ["BLS"]
+                                }
+                                """.formatted(facilityId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("startTime must be an ISO-8601 UTC or offset timestamp string (e.g. 2027-05-01T08:00:00Z)"));
+
+        mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"startTime\":1,\"endTime\":2},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
         verifyNoInteractions(bookingService);
 
         // Offset-aware BST (+01:00) timestamp normalizes cleanly to UTC Instant

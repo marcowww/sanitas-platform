@@ -1,6 +1,8 @@
 package com.healthcare.staffing.shared.events.booking;
 
+import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
 import jakarta.validation.constraints.NotNull;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -18,9 +20,11 @@ public class BookingCreated extends BookingEvent {
     private String shift;
 
     @NotNull
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant startTime;
 
     @NotNull
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant endTime;
 
     @NotNull

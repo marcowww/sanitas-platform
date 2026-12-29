@@ -37,8 +37,8 @@ Content-Type: application/json
 {
   "facilityId": "uuid",
   "shift": "Day Shift",
-  "startTime": "2025-08-20T09:00:00",
-  "endTime": "2025-08-20T17:00:00",
+  "startTime": "2027-08-20T09:00:00Z",
+  "endTime": "2027-08-20T17:00:00Z",
   "grade": "RN",
   "hourlyRate": 35.00,
   "location": "London",
@@ -53,8 +53,8 @@ Content-Type: application/json
   "id": "uuid",
   "facilityId": "uuid",
   "shift": "Day Shift",
-  "startTime": "2025-08-20T09:00:00",
-  "endTime": "2025-08-20T17:00:00",
+  "startTime": "2027-08-20T09:00:00Z",
+  "endTime": "2027-08-20T17:00:00Z",
   "grade": "RN",
   "hourlyRate": 35.00,
   "location": "London",
@@ -73,8 +73,8 @@ Content-Type: application/json
 {
   "updates": {
     "shift": "Day Shift",
-    "startTime": "2025-08-20T09:00:00",
-    "endTime": "2025-08-20T17:00:00",
+    "startTime": "2027-08-20T09:00:00Z",
+    "endTime": "2027-08-20T17:00:00Z",
     "location": "Manchester",
     "grade": "HCA",
     "hourlyRate": 32.00,
@@ -650,7 +650,7 @@ Recommended limits for production:
 
 ### Caching Strategy
 - Read projections stored in Redis as per-entry Hashes (`AvailableShiftsPerCarer:{carerId}`, `EligibleCarersPerShift:{bookingId}`) indexed by Redis Sets (`Index:Carers`, `Index:Bookings`), with source metadata (`CarerData:*`, `BookingData:*`) persisted without a silent 24h TTL until explicitly removed by `BookingCancelled`, `BookingCompleted`, or `CarerDeleted`. Cross-topic listener mutations are serialized per `view-maintenance-service` instance via `ProjectionMutationLock`, and `ReadProjectionService` filters out past `OPEN` shifts (`endTime <= now`).
-- **Upgrade note (v1 / Hash / Miles coordinates):** Because Redis projections no longer expire automatically and older cached entries lack `distanceMiles` or use pre-Hash string blobs, reset local Redis, Kafka topics, and local databases together when upgrading a local development environment to this release.
+- **Upgrade note (v1 / Hash / Miles coordinates / UTC Instant):** HTTP shift and availability endpoints (`startTime`, `endTime`, including optional legacy `AssignCarerRequest` fields if supplied) now strictly require ISO-8601 UTC/offset strings (e.g. `2027-05-01T08:00:00Z`) and reject zone-less strings or numeric epoch values with HTTP `400`. Retained Kafka/Redis entries with legacy zone-less timestamps are parsed as UTC for upgrade resilience, and for disposable local dev stacks a full reset (`./stop.sh && docker compose down -v`) is recommended so local PostgreSQL, Kafka, and Redis start cleanly together.
 
 ### Monitoring Endpoints
 - Health checks: `/actuator/health` on each service

@@ -660,4 +660,41 @@ class CarerServiceIntegrationTest {
         assertEquals(53.48, updatedEvent.getChanges().getLatitude());
         assertEquals(-2.24, updatedEvent.getChanges().getLongitude());
     }
+
+    @Test
+    void blockAvailabilityReplaysLegacyPreUtcIdempotencyFingerprintAcrossUpgrade() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = orgAdmin("admin-legacy-idem", ORG_A);
+
+        Carer carer = carerService.createCarer(
+                admin, null,
+                "Legacy", "Replay", "legacy.replay@example.test", "+44 7700 900202",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        UUID bookingId = UUID.randomUUID();
+        String key = "saga-upgrade:block";
+        // Simulate pre-#29 fingerprint written using LocalDateTime.toString() (without :00Z)
+        String legacyFingerprint = "BLOCK:" + carer.getId() + ":" + bookingId + ":2027-05-01T08:00:2027-05-01T16:00";
+        idempotencyRecordRepository.saveAndFlush(
+                new com.healthcare.staffing.carer.domain.CarerIdempotencyRecord(
+                        key, "BLOCK", carer.getId(), bookingId, legacyFingerprint));
+        entityManager.flush();
+        entityManager.clear();
+
+        // Replaying with the matching UTC Instant must succeed idempotently (no 409)
+        assertDoesNotThrow(() -> carerService.blockAvailability(
+                admin, carer.getId(),
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T16:00:00Z"),
+                bookingId, key));
+
+        // Replaying with a different UTC Instant must still fail with 409 Conflict
+        assertThrows(DomainConflictException.class, () -> carerService.blockAvailability(
+                admin, carer.getId(),
+                Instant.parse("2027-05-01T09:00:00Z"),
+                Instant.parse("2027-05-01T17:00:00Z"),
+                bookingId, key));
+    }
 }

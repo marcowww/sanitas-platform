@@ -225,8 +225,8 @@ Example assignment, using the authoritative booking's time window:
   "bookingId": "00000000-0000-0000-0000-000000000001",
   "carerId": "00000000-0000-0000-0000-000000000002",
   "bookedBy": "Eligibility explorer demo",
-  "startTime": "2027-01-15T09:00:00",
-  "endTime": "2027-01-15T17:00:00"
+  "startTime": "2027-01-15T09:00:00Z",
+  "endTime": "2027-01-15T17:00:00Z"
 }
 ```
 

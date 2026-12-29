@@ -1,5 +1,8 @@
 package com.healthcare.staffing.shared.dto;
 
+import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
@@ -11,7 +14,9 @@ public class EligibleShiftDto {
     private UUID facilityId;
     private String facilityName;
     private String shift;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant startTime;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant endTime;
     private String grade;
     private BigDecimal hourlyRate;

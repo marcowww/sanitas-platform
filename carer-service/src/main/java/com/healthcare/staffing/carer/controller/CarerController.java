@@ -8,6 +8,7 @@ import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
+import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
@@ -275,9 +276,11 @@ public class CarerController {
         private UUID bookingId;
 
         @NotNull(message = "startTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
         private Instant startTime;
 
         @NotNull(message = "endTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
         private Instant endTime;
 
         /**

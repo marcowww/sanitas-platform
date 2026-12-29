@@ -8,6 +8,7 @@ import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
+import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
@@ -158,9 +159,11 @@ public class BookingController {
         private String shift;
 
         @NotNull(message = "startTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
         private Instant startTime;
 
         @NotNull(message = "endTime is required")
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
         private Instant endTime;
 
         @NotBlank(message = "grade is required")

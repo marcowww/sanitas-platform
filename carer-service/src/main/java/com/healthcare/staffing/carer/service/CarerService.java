@@ -29,6 +29,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -454,10 +456,16 @@ public class CarerService {
         principal.requireCanAccessCarerRecord(carerId, carer.getOrganisationId());
 
         String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime;
+        // Also match the pre-#29 LocalDateTime text form (e.g. 2027-05-01T08:00) so replaying an in-flight
+        // assignment key across the UTC Instant upgrade stays idempotent instead of returning 409
+        String legacyUtcFingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":"
+                + LocalDateTime.ofInstant(startTime, ZoneOffset.UTC) + ":"
+                + LocalDateTime.ofInstant(endTime, ZoneOffset.UTC);
         if (idempotencyKey != null) {
             Optional<CarerIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
             if (existing.isPresent()) {
-                if (existing.get().matches(OPERATION_BLOCK, carerId, bookingId, fingerprint)) {
+                if (existing.get().matches(OPERATION_BLOCK, carerId, bookingId, fingerprint)
+                        || existing.get().matches(OPERATION_BLOCK, carerId, bookingId, legacyUtcFingerprint)) {
                     return;
                 }
                 throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);

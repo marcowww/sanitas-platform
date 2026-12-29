@@ -3,9 +3,11 @@ package com.healthcare.staffing.viewmaintenance.service;
 import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.GeoCoordinates;
+import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -398,7 +400,9 @@ public class EligibilityRulesEngine {
         private Double latitude;
         private Double longitude;
         private String specialRequirements;
+        @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
         private Instant startTime;
+        @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
         private Instant endTime;
         private String status = "OPEN";
         private UUID assignedCarerId;

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.util.StrictBigDecimalDeserializer;
+import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
 import com.healthcare.staffing.shared.validation.NotBlankIfPresent;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
@@ -27,8 +28,10 @@ public class BookingUpdates {
     @Size(max = 64, message = "shift must be at most 64 characters")
     private String shift;
 
+    @JsonDeserialize(using = StrictInstantDeserializer.class)
     private Instant startTime;
 
+    @JsonDeserialize(using = StrictInstantDeserializer.class)
     private Instant endTime;
 
     @DecimalMin(value = "0.01", message = "hourlyRate must be positive")

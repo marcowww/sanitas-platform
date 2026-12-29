@@ -1,6 +1,8 @@
 package com.healthcare.staffing.shared.events.booking;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -13,7 +15,9 @@ import java.util.List;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class BookingChanges {
     private String shift;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant startTime;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
     private Instant endTime;
     private BigDecimal hourlyRate;
     private String specialRequirements;
