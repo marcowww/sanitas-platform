@@ -95,12 +95,12 @@ flowchart TB
   Kafka --> Notify
 ```
 
-### Current Implementation Status (Phase 1 — Pre-Pilot)
+### Current Implementation Status (Phase 2 In Progress — Pre-Pilot)
 
-Sanitas is actively progressing through **Phase 1 (pilot readiness and safety gate)** and is **not yet ready for real-user pilot or production staffing decisions**:
+Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is actively implementing **Phase 2 (usable provider and professional flow)**; it is **not yet ready for real-user pilot or production staffing decisions**:
 
-- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V5` in `booking-service`, `V1`–`V6` in `carer-service`) with `ddl-auto: validate`, immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (including `401`/`403`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on all domain events (`#26`), **v1 versioned Kafka event envelope** (`schemaVersion=1`, UTC `Instant occurredAt`, `aggregateVersion`, typed `BookingChanges`/`CarerChanges`, reliable `acks=all`/idempotent producers, explicit `NewTopic` beans with `auto-offset-reset: earliest`; `#29`), **PII-minimised events/projections + `CarerDeleted` erasure** (`email`, `phone`, and raw `visaStatus` stripped from Kafka/Redis; `ORG_ADMIN`-only `DELETE /api/carers/{id}`; `#61`/`#53`), and **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), backed by a `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
-- **Still prototype-grade / pre-pilot:** Replacing placeholder distance/visa rules in `EligibilityRulesEngine` with D-17 structured rules (`#54`), Read API pagination/staleness (`#36`), and the auth-aware synthetic data generator (`#114`) remain open in Phase 1 Track E; Keycloak cutover + TLS (`#64`), atomic transactional outbox (`#1`), durable saga state (`#9`), Kafka DLQ (`#14`), event dedup (`#4`), automated Redis rebuild (`#6`), and production infrastructure/retention hardening live in the Pre-Pilot Hardening Gate (Milestone `#22`). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
+- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V7` in `booking-service`, `V1`–`V8` in `carer-service`, plus `V1`–`V2` baseline scaffold in `invitation-service`) with `ddl-auto: validate`, UTC `Instant` (`TIMESTAMPTZ` / `tstzrange`) shift and availability times (`#29`), immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (with `401`/`403` and optional machine-readable `reasonCode` including `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, and `CARER_UNAVAILABLE_OVERLAP`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on booking/carer domain events (`#26`), **v1 versioned Kafka event envelopes** (published for booking and carer events; v1 invitation event contract classes defined in `shared` for Phase 2 Track A), **PII-minimised events/projections + `CarerDeleted` erasure** (`#61`/`#53`), **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), pure deterministic **D-17** `HardEligibilityEvaluator` in `shared` with UK-first statute-mile distance & `50`-mile platform catchment (`#54`), Read API bounded pagination / `404` vs `200` empty state / real Redis health check (`#36`), and the auth-aware synthetic data generator (`scripts/generate-synthetic-data.py`, `#114`), backed by the `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
+- **In progress / pre-pilot gate:** Phase 2 invitation endpoints, Kafka publishing, and direct-`CARER` `assign-carer` blocking (`#37`–`#43`), worked-hours confirmation and `TIMESHEET_ALREADY_SUBMITTED` lock (`#57`), and local React/Vite Web UI (`#76`) are being delivered in Milestone `#14`; Keycloak cutover + TLS (`#64`), atomic transactional outbox (`#1`), durable saga state (`#9`), Kafka DLQ (`#14`), event dedup (`#4`), automated Redis rebuild (`#6`), and production infrastructure/retention hardening live in the Pre-Pilot Hardening Gate (Milestone `#22`). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
 
 ## 📦 Modules
 
@@ -108,6 +108,8 @@ Sanitas is actively progressing through **Phase 1 (pilot readiness and safety ga
 - Common DTOs (`PageResponse<T>`, `EligibleShiftDto`, `EligibleCarerDto`), RFC 9457 `ProblemDetail` error handling, `X-Correlation-Id` logging/propagation, and strict numeric utilities
 - Booking events (v1): `BookingCreated`, `BookingModified` (typed `BookingChanges`), `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`
 - Carer events (v1, PII-minimised): `NewCarer`, `CarerUpdated` (typed `CarerChanges`), `CarerDeleted` (erasure)
+- Invitation events (v1): `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded`
+- Pure deterministic D-17 evaluator (`HardEligibilityEvaluator`) and shared `ConflictReasonCodes`
 
 ### 2. **booking-service** (Write Side)
 - **Port:** 8001
@@ -170,7 +172,12 @@ Sanitas is actively progressing through **Phase 1 (pilot readiness and safety ga
   - End-to-end booking coordination
   - Dual-JWT forwarding (caller `Authorization` JWT + cached OAuth2 `client_credentials` `X-Service-Authorization` M2M JWT)
 
-### 7. **dev-auth-server** (`local` Profile Only — Synthetic Dev IdP)
+### 7. **invitation-service** (Write Side — Phase 2)
+- **Port:** 127.0.0.1:8006
+- **Database:** PostgreSQL (`invitation_db`, port `127.0.0.1:5434`)
+- **Purpose:** Manage shift invitation lifecycle (`PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`), targeted preferred-carer outreach (`PF-53`), idempotent command handling, and Dual-JWT (`internal:invitation-assign`) assignment delegation to `booking-orchestration-service`
+
+### 8. **dev-auth-server** (`local` Profile Only — Synthetic Dev IdP)
 - **Port:** 127.0.0.1:8009
 - **Purpose:** Lightweight Spring Security 7 OAuth2 Authorization Server issuing ephemeral RS256 JWKS, `client_credentials` M2M tokens (`POST /oauth2/token`), and synthetic user JWTs (`POST /dev/tokens`) for local Phase 1 development without Docker IdP overhead
 - **Safety guard:** Refuses startup (`IllegalStateException`) unless the `local` profile is active, no non-local/non-test profile is active, and `server.address` is strictly loopback (`127.0.0.1`, `localhost`, or `::1`). Never used in pilot or production (replaced by Keycloak or an external OIDC provider via `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI`; see [API_SUMMARY.md](API_SUMMARY.md)).
@@ -338,6 +345,7 @@ curl -X POST http://localhost:8005/api/booking-orchestration/remove-carer \
 # Database URLs
 BOOKING_DB_URL=jdbc:postgresql://localhost:5432/booking_db
 CARER_DB_URL=jdbc:postgresql://localhost:5433/carer_db
+INVITATION_DB_URL=jdbc:postgresql://localhost:5434/invitation_db
 
 # Kafka
 KAFKA_BOOTSTRAP_SERVERS=localhost:9092
@@ -354,6 +362,8 @@ ORCHESTRATOR_OAUTH2_CLIENT_ID=booking-orchestration-service
 ORCHESTRATOR_OAUTH2_CLIENT_SECRET=local-dev-orchestrator-secret
 RECONCILER_OAUTH2_CLIENT_ID=booking-orchestration-reconciler
 RECONCILER_OAUTH2_CLIENT_SECRET=local-dev-reconciler-secret
+INVITATION_OAUTH2_CLIENT_ID=invitation-service
+INVITATION_OAUTH2_CLIENT_SECRET=local-dev-invitation-secret
 
 # Platform Catchment & Carer Travel Radius (UK-first statute miles)
 PLATFORM_CATCHMENT_RADIUS_MILES=50
@@ -370,12 +380,14 @@ CARER_MAX_TRAVEL_DISTANCE_LIMIT=50
 | view-maintenance-service | 127.0.0.1:8003 | Event processing |
 | read-api-service | 127.0.0.1:8004 | Read operations |
 | booking-orchestration-service | 127.0.0.1:8005 | Booking coordination |
+| invitation-service | 127.0.0.1:8006 | Shift invitation lifecycle (Phase 2) |
 | Kafka | 127.0.0.1:9092 | Event streaming |
 | Kafka UI (Kafbat) | 127.0.0.1:9080 | Development UI |
 | Redis | 127.0.0.1:6379 | Read projections |
 | Redis Insight | 127.0.0.1:9081 | Development UI |
 | PostgreSQL (Booking) | 127.0.0.1:5432 | Booking data |
 | PostgreSQL (Carer) | 127.0.0.1:5433 | Carer data |
+| PostgreSQL (Invitation) | 127.0.0.1:5434 | Invitation data (Phase 2) |
 
 ### Database Schema Migrations (Flyway)
 

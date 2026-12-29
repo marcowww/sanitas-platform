@@ -78,7 +78,9 @@ public class DevAuthorizationServerConfig {
             @Value("${sanitas.dev-auth.orchestrator-client-id}") String orchestratorClientId,
             @Value("${sanitas.dev-auth.orchestrator-client-secret}") String orchestratorClientSecret,
             @Value("${sanitas.dev-auth.reconciler-client-id}") String reconcilerClientId,
-            @Value("${sanitas.dev-auth.reconciler-client-secret}") String reconcilerClientSecret) {
+            @Value("${sanitas.dev-auth.reconciler-client-secret}") String reconcilerClientSecret,
+            @Value("${sanitas.dev-auth.invitation-client-id}") String invitationClientId,
+            @Value("${sanitas.dev-auth.invitation-client-secret}") String invitationClientSecret) {
         TokenSettings tokenSettings = TokenSettings.builder()
                 .accessTokenTimeToLive(Duration.ofMinutes(15))
                 .build();
@@ -103,7 +105,17 @@ public class DevAuthorizationServerConfig {
                 .tokenSettings(tokenSettings)
                 .build();
 
-        return new InMemoryRegisteredClientRepository(orchestratorClient, reconcilerClient);
+        RegisteredClient invitationClient = RegisteredClient.withId("sanitas-invitation")
+                .clientId(invitationClientId)
+                .clientSecret(ensureEncodedSecret(invitationClientSecret))
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
+                .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
+                .scope(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                .tokenSettings(tokenSettings)
+                .build();
+
+        return new InMemoryRegisteredClientRepository(orchestratorClient, reconcilerClient, invitationClient);
     }
 
     @Bean

@@ -12,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Shared RFC 9457 {@link ProblemDetail} builders and safe downstream error extraction.
@@ -31,6 +32,7 @@ public final class ApiProblemDetails {
     public static final String TYPE_INTERNAL = "urn:sanitas:error:internal";
 
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
+    private static final Pattern SAFE_REASON_CODE_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]{1,63}$");
 
     private ApiProblemDetails() {
     }
@@ -109,6 +111,40 @@ public final class ApiProblemDetails {
             }
         }
         return CorrelationIds.sanitizeErrorDetail(rawBody, statusCode);
+    }
+
+    /**
+     * Extracts a validated, machine-readable {@code reasonCode} (uppercase ASCII identifier)
+     * from a downstream RFC 9457 JSON response body, returning {@code null} if absent or unsafe.
+     */
+    public static String extractDownstreamReasonCode(String rawBody) {
+        if (rawBody == null) {
+            return null;
+        }
+        String trimmed = rawBody.trim();
+        if (!trimmed.startsWith("{")) {
+            return null;
+        }
+        try {
+            JsonNode root = JSON_MAPPER.readTree(trimmed);
+            if (root != null && root.isObject()) {
+                JsonNode candidate = root.get("reasonCode");
+                if (candidate != null && candidate.isString()) {
+                    return sanitizeReasonCode(candidate.asString());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    public static String sanitizeReasonCode(String rawReasonCode) {
+        if (rawReasonCode == null) {
+            return null;
+        }
+        String trimmed = rawReasonCode.trim();
+        return SAFE_REASON_CODE_PATTERN.matcher(trimmed).matches() ? trimmed : null;
     }
 
     public static String sanitizeDetail(String rawDetail, String fallbackDetail, int statusCode) {

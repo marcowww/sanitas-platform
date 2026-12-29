@@ -70,4 +70,49 @@ class ApiProblemDetailsTest {
         assertEquals("corr-problem-42", problem.getProperties().get("correlationId"));
         assertNotNull(problem.getProperties().get("timestamp"));
     }
+
+    @Test
+    void extractDownstreamReasonCodeAcceptsSafeCodesAndRejectsUnsafeValues() {
+        assertEquals(
+                ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED,
+                ApiProblemDetails.extractDownstreamReasonCode(
+                        "{\"status\":409,\"reasonCode\":\"TIMESHEET_ALREADY_SUBMITTED\",\"detail\":\"Locked\"}"));
+        assertEquals(
+                ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                ApiProblemDetails.extractDownstreamReasonCode(
+                        "{\"status\":409,\"reasonCode\":\"CARER_UNAVAILABLE_OVERLAP\"}"));
+        assertNull(ApiProblemDetails.extractDownstreamReasonCode("{\"status\":409,\"reasonCode\":\"invalid lower\"}"));
+        assertNull(ApiProblemDetails.extractDownstreamReasonCode("{\"status\":409,\"reasonCode\":\"nurse@example.test\"}"));
+        assertNull(ApiProblemDetails.extractDownstreamReasonCode("plain text body"));
+    }
+
+    @Test
+    void baseApiExceptionHandlerIncludesReasonCodeOnConflictAndDownstreamExceptions() {
+        BaseApiExceptionHandler handler = new BaseApiExceptionHandler() {
+        };
+        var req = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/invitations");
+
+        var conflictWithReason = handler.handleConflict(
+                DomainConflictException.withReasonCode(ConflictReasonCodes.SHIFT_NOT_OPEN, "Shift is not OPEN"),
+                req);
+        assertEquals(409, conflictWithReason.getStatusCode().value());
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN,
+                conflictWithReason.getBody().getProperties().get("reasonCode"));
+
+        var conflictWithoutReason = handler.handleConflict(new DomainConflictException("Generic conflict"), req);
+        assertEquals(409, conflictWithoutReason.getStatusCode().value());
+        assertNull(conflictWithoutReason.getBody().getProperties().get("reasonCode"));
+
+        var downstreamConflict = handler.handleDownstreamServiceException(
+                new DownstreamServiceException(
+                        "Carer has overlapping shift",
+                        409,
+                        false,
+                        ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                        null),
+                req);
+        assertEquals(409, downstreamConflict.getStatusCode().value());
+        assertEquals(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                downstreamConflict.getBody().getProperties().get("reasonCode"));
+    }
 }

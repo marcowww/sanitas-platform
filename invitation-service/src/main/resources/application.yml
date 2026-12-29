@@ -1,0 +1,119 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8006}
+
+spring:
+  application:
+    name: invitation-service
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://127.0.0.1:8009}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/jwks}
+      client:
+        registration:
+          invitation-assign-m2m:
+            provider: sanitas-oidc
+            client-id: ${INVITATION_OAUTH2_CLIENT_ID:invitation-service}
+            client-secret: ${INVITATION_OAUTH2_CLIENT_SECRET:local-dev-invitation-secret}
+            authorization-grant-type: client_credentials
+            scope: internal:invitation-assign
+        provider:
+          sanitas-oidc:
+            token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/token}
+
+  datasource:
+    url: ${INVITATION_DB_URL:jdbc:postgresql://localhost:5434/invitation_db?options=-c%20lock_timeout=3000%20-c%20statement_timeout=4000}
+    username: ${INVITATION_DB_USERNAME:invitation_user}
+    password: ${INVITATION_DB_PASSWORD:invitation_pass}
+    driver-class-name: org.postgresql.Driver
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration,classpath:db/vendor/{vendor}
+    baseline-on-migrate: true
+    baseline-version: 1
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      retries: 10
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 10000
+        interceptor.classes: com.healthcare.staffing.shared.logging.CorrelationIdKafkaProducerInterceptor
+        spring.json.type.mapping: |
+          InvitationCreated:com.healthcare.staffing.shared.events.invitation.InvitationCreated,
+          InvitationAccepted:com.healthcare.staffing.shared.events.invitation.InvitationAccepted,
+          InvitationDeclined:com.healthcare.staffing.shared.events.invitation.InvitationDeclined,
+          InvitationExpired:com.healthcare.staffing.shared.events.invitation.InvitationExpired,
+          InvitationWithdrawn:com.healthcare.staffing.shared.events.invitation.InvitationWithdrawn,
+          InvitationSuperseded:com.healthcare.staffing.shared.events.invitation.InvitationSuperseded
+    consumer:
+      group-id: invitation-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.healthcare.staffing.shared.events.*"
+        spring.json.type.mapping: |
+          BookingCreated:com.healthcare.staffing.shared.events.booking.BookingCreated,
+          BookingModified:com.healthcare.staffing.shared.events.booking.BookingModified,
+          BookingCancelled:com.healthcare.staffing.shared.events.booking.BookingCancelled,
+          BookingBooked:com.healthcare.staffing.shared.events.booking.BookingBooked,
+          BookingPullout:com.healthcare.staffing.shared.events.booking.BookingPullout,
+          BookingCompleted:com.healthcare.staffing.shared.events.booking.BookingCompleted
+
+services:
+  booking-service:
+    base-url: ${BOOKING_SERVICE_URL:http://localhost:8001}
+    timeout: 5000
+  carer-service:
+    base-url: ${CARER_SERVICE_URL:http://localhost:8002}
+    timeout: 5000
+  orchestration-service:
+    base-url: ${ORCHESTRATION_SERVICE_URL:http://localhost:8005}
+    timeout: 10000
+
+sanitas:
+  matching:
+    platform-catchment-radius-miles: ${PLATFORM_CATCHMENT_RADIUS_MILES:50}
+  invitations:
+    max-pending-per-shift: ${INVITATION_MAX_PENDING_PER_SHIFT:20}
+    default-expiry-hours: ${INVITATION_DEFAULT_EXPIRY_HOURS:24}
+  kafka:
+    topics:
+      invitation-events:
+        partitions: ${INVITATION_EVENTS_PARTITIONS:3}
+        replicas: ${INVITATION_EVENTS_REPLICAS:1}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.healthcare.staffing: INFO
+    org.springframework.kafka: INFO
+  pattern:
+    level: "%5p [corr=%X{correlationId:-}]"

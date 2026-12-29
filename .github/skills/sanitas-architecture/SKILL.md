@@ -10,15 +10,20 @@ Read [AGENTS.md](../../../AGENTS.md),
 [ADR 0001: Service Boundaries & Auth](../../../docs/adr/0001-service-boundaries-and-auth.md).
 Inspect the relevant implementation before deciding where a change belongs.
 
-## Current structure (Phase 1)
+## Current structure (Phase 2 in progress)
 
 - `booking-service` (`booking_db`) owns booking writes; `carer-service`
   (`carer_db`) owns organisation-private carer and availability writes.
+- `invitation-service` (`invitation_db`, `127.0.0.1:8006`) is scaffolded for
+  Phase 2 single-shift invitations (`#37`–`#43`; runtime endpoints and Kafka
+  publishing land in Phase 2 Track A).
 - `booking-orchestration-service` coordinates assignment/pullout with HTTP calls
   to those services (adding `orchestration_db` in `#9` for durable saga recovery;
   existing in-memory compensation is not yet a durable transaction).
-- `shared` contains shared DTOs, event contracts, and vendor-neutral security/JWT
-  helpers (never persistence or service-specific state).
+- `shared` contains shared DTOs, versioned v1 event contracts, pure stateless
+  D-17 eligibility evaluation (`HardEligibilityEvaluator`), RFC 9457 error/reason
+  code helpers, and vendor-neutral security/JWT helpers (never persistence or
+  service-specific state).
 - `view-maintenance-service` consumes Kafka events and maintains advisory Redis
   projections; `read-api-service` serves read-only projection queries.
 
@@ -28,10 +33,13 @@ Inspect the relevant implementation before deciding where a change belongs.
   owns an isolated PostgreSQL database and Flyway history (`#15`). Create new
   Gradle modules **only when their roadmap phase starts**, with explicit owner
   confirmation before editing `settings.gradle.kts`:
-  - **Phase 2:** `invitation-service` (`invitation_db`) — owns `Invitation` &
-    `InvitationItem`; delegates assignment on `ACCEPT` to
-    `booking-orchestration-service`; consumes `BookingBooked`/`ShiftBooked` to
-    mark competing items `SUPERSEDED`.
+  - **Phase 2:** `invitation-service` (`invitation_db`) — owns single-shift
+    `Invitation` in Phase 2 (`PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`,
+    `WITHDRAWN`, `SUPERSEDED`; evolving to grouped `Invitation` + per-shift
+    `InvitationItem` in Phase 4 `PF-16`); delegates assignment on `ACCEPT` to
+    `booking-orchestration-service` via Dual-JWT (`internal:invitation-assign`);
+    consumes `BookingBooked`, `BookingCancelled`, and `BookingModified` from
+    Kafka to supersede or withdraw pending invitations.
   - **Phase 3:** `organisation-service` (`organisation_db`) — owns
     `Organisation` + `Facility`. *(In Phases 1–2, `organisationId`/`facilityId`
     UUIDs and JWT tenancy claims enforce `#25` ownership scoping.)*
@@ -46,11 +54,13 @@ Inspect the relevant implementation before deciding where a change belongs.
   are vendor-neutral OIDC JWT Resource Servers (`OIDC_ISSUER_URI` + flat claims
   `sub`, `roles`, `org_id`, `facility_ids`, `carer_id`, `scope`). Orchestrated
   user commands use **Dual-JWT** (`Authorization: Bearer <user-jwt>` +
-  `X-Service-Authorization: Bearer <m2m-jwt>` with `internal:orchestrate`) so
-  owning services block direct-service bypass, verify user tenancy independently,
-  and record unspoofable actors. PR CI stays container-free; a `local`-only
-  Spring Authorization Server supports Phase 1 local dev before switching
-  `OIDC_ISSUER_URI` to **Keycloak** at the Phase 1 Pilot Gate / Phase 2.
+  `X-Service-Authorization: Bearer <m2m-jwt>` with `internal:orchestrate` or
+  `internal:invitation-assign`) so owning services block direct-service bypass,
+  verify user tenancy independently, and record unspoofable actors. PR CI stays
+  container-free; the `local`-only `dev-auth-server` (`127.0.0.1:8009`) supports
+  local Phase 1 and Phase 2 development (including the local Web UI `#76`)
+  before switching `OIDC_ISSUER_URI` to **Keycloak** at the **Pre-Pilot
+  Hardening Gate (`#64`)**.
 
 These boundaries express the target design, not proof that Phase 1 safeguards
 are already implemented. Inspect the specific code and tests.

@@ -9,6 +9,7 @@ import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository
 import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
@@ -473,7 +474,8 @@ public class CarerService {
         }
 
         if (!carer.isActive()) {
-            throw new DomainConflictException(
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.CARER_NOT_ELIGIBLE,
                     "Carer is not active and cannot be assigned (current status: " + carer.getStatus() + ")");
         }
 
@@ -482,7 +484,9 @@ public class CarerService {
                 .findOverlappingBlocks(carerId, startTime, endTime);
 
         if (!overlapping.isEmpty()) {
-            throw new DomainConflictException("Carer has overlapping availability blocks during this time");
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                    "Carer has overlapping availability blocks during this time");
         }
 
         // Create new block with unspoofable authenticated actor

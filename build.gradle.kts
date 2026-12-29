@@ -67,6 +67,7 @@ configure(subprojects.filter {
         "view-maintenance-service",
         "read-api-service",
         "booking-orchestration-service",
+        "invitation-service",
         "dev-auth-server"
     )
 }) {
@@ -87,7 +88,8 @@ configure(subprojects.filter {
         "booking-service",
         "carer-service",
         "read-api-service",
-        "booking-orchestration-service"
+        "booking-orchestration-service",
+        "invitation-service"
     )
 }) {
     dependencies {
@@ -99,7 +101,7 @@ configure(subprojects.filter {
 
 // Configure Kafka only on services that produce or consume domain events
 configure(subprojects.filter {
-    it.name in listOf("booking-service", "carer-service", "view-maintenance-service")
+    it.name in listOf("booking-service", "carer-service", "view-maintenance-service", "invitation-service")
 }) {
     dependencies {
         implementation("org.springframework.boot:spring-boot-starter-kafka")

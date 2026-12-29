@@ -2,17 +2,19 @@
 set -euo pipefail
 
 # Cleanup script for local development
-# - Resets the two postgres databases used by the project by recreating the `public` schema
+# - Resets the three postgres databases used by the project by recreating the `public` schema
 # - Flushes all keys from the Redis container
 #
 # Targets are the container names defined in docker-compose.yml:
-#   postgres-booking (DB: booking_db, USER: booking_user, PASS: booking_pass)
-#   postgres-carer   (DB: carer_db,   USER: carer_user,   PASS: carer_pass)
-#   redis            (no auth, FLUSHALL)
+#   postgres-booking    (DB: booking_db,    USER: booking_user,    PASS: booking_pass)
+#   postgres-carer      (DB: carer_db,      USER: carer_user,      PASS: carer_pass)
+#   postgres-invitation (DB: invitation_db, USER: invitation_user, PASS: invitation_pass)
+#   redis               (no auth, FLUSHALL)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 POSTGRES_BOOKING_CONTAINER="postgres-booking"
 POSTGRES_CARER_CONTAINER="postgres-carer"
+POSTGRES_INVITATION_CONTAINER="postgres-invitation"
 REDIS_CONTAINER="redis"
 
 BOOKING_DB="booking_db"
@@ -23,7 +25,11 @@ CARER_DB="carer_db"
 CARER_USER="carer_user"
 CARER_PASS="carer_pass"
 
-echo "This will permanently remove all data from the two Postgres databases and flush all Redis keys."
+INVITATION_DB="invitation_db"
+INVITATION_USER="invitation_user"
+INVITATION_PASS="invitation_pass"
+
+echo "This will permanently remove all data from the three Postgres databases and flush all Redis keys."
 read -p "Are you sure you want to continue? (type YES to proceed): " confirm
 if [[ "$confirm" != "YES" ]]; then
   echo "Aborted. No changes made."
@@ -70,6 +76,9 @@ reset_postgres_db "${POSTGRES_BOOKING_CONTAINER}" "${BOOKING_DB}" "${BOOKING_USE
 
 echo "\n-- Resetting carer DB --"
 reset_postgres_db "${POSTGRES_CARER_CONTAINER}" "${CARER_DB}" "${CARER_USER}" "${CARER_PASS}"
+
+echo "\n-- Resetting invitation DB --"
+reset_postgres_db "${POSTGRES_INVITATION_CONTAINER}" "${INVITATION_DB}" "${INVITATION_USER}" "${INVITATION_PASS}"
 
 echo "\n-- Flushing Redis --"
 flush_redis "${REDIS_CONTAINER}"

@@ -8,6 +8,7 @@ import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
@@ -253,8 +254,9 @@ class BookingServiceTest {
         booking.setStatus(status);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
 
-        assertThrows(DomainConflictException.class,
+        DomainConflictException ex = assertThrows(DomainConflictException.class,
                 () -> bookingService.bookCarer(orgAdmin("admin", ORG_A), booking.getId(), CARER_1));
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN, ex.getReasonCode());
         verify(bookingRepository, never()).saveAndFlush(any());
         verifyNoInteractions(kafkaTemplate);
     }

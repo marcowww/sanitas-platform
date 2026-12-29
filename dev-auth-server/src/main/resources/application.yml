@@ -13,6 +13,8 @@ sanitas:
     orchestrator-client-secret: ${ORCHESTRATOR_OAUTH2_CLIENT_SECRET:local-dev-orchestrator-secret}
     reconciler-client-id: ${RECONCILER_OAUTH2_CLIENT_ID:booking-orchestration-reconciler}
     reconciler-client-secret: ${RECONCILER_OAUTH2_CLIENT_SECRET:local-dev-reconciler-secret}
+    invitation-client-id: ${INVITATION_OAUTH2_CLIENT_ID:invitation-service}
+    invitation-client-secret: ${INVITATION_OAUTH2_CLIENT_SECRET:local-dev-invitation-secret}
 
 management:
   endpoints:

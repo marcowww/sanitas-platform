@@ -3,6 +3,7 @@ package com.healthcare.staffing.shared.events;
 import com.healthcare.staffing.shared.dto.EligibleCarerDto;
 import com.healthcare.staffing.shared.events.booking.*;
 import com.healthcare.staffing.shared.events.carer.*;
+import com.healthcare.staffing.shared.events.invitation.*;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -136,5 +137,73 @@ class V1EventContractTest {
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus(null));
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("  "));
         assertEquals(WorkAuthorization.NONE, WorkAuthorization.fromVisaStatus("TOURIST"));
+    }
+
+    @Test
+    void invitationV1EventsPreserveSchemaVersionUtcInstantsRedactedToStringAndFailClosedWhenUnversioned() {
+        UUID invitationId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
+        UUID facilityId = UUID.randomUUID();
+        Instant expiresAt = Instant.parse("2027-05-01T08:00:00Z");
+        Instant actionAt = Instant.parse("2027-04-30T10:15:30.123456Z");
+
+        InvitationCreated created = new InvitationCreated(
+                invitationId, bookingId, carerId, orgId, facilityId,
+                expiresAt, List.of("EXCEEDS_CARER_TRAVEL_RADIUS"), 0L, "fm-sub-1");
+        String createdJson = mapper.writeValueAsString(created);
+        JsonNode createdTree = mapper.readTree(createdJson);
+        assertEquals(1, createdTree.get("schemaVersion").asInt());
+        assertEquals(expiresAt.toString(), createdTree.get("expiresAt").asString());
+        assertEquals("EXCEEDS_CARER_TRAVEL_RADIUS", createdTree.get("softExclusionReasons").get(0).asString());
+        assertNull(createdTree.get("message"), "Free-text message must not be replicated in InvitationCreated");
+        InvitationCreated rtCreated = mapper.readValue(createdJson, InvitationCreated.class);
+        assertEquals(invitationId, rtCreated.getInvitationId());
+        assertEquals(expiresAt, rtCreated.getExpiresAt());
+        assertEquals(List.of("EXCEEDS_CARER_TRAVEL_RADIUS"), rtCreated.getSoftExclusionReasons());
+
+        InvitationAccepted accepted = new InvitationAccepted(
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt, 1L, "carer-sub-1");
+        assertEquals(actionAt, mapper.readValue(mapper.writeValueAsString(accepted), InvitationAccepted.class).getRespondedAt());
+
+        InvitationDeclined declined = new InvitationDeclined(
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt, 1L, "carer-sub-1");
+        String declinedJson = mapper.writeValueAsString(declined);
+        JsonNode declinedTree = mapper.readTree(declinedJson);
+        assertNull(declinedTree.get("declineReason"), "Free-text declineReason must not be replicated in InvitationDeclined");
+        assertEquals(actionAt, mapper.readValue(declinedJson, InvitationDeclined.class).getRespondedAt());
+
+        InvitationExpired expired = new InvitationExpired(
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt, 1L, "SYSTEM:invitation-service");
+        assertEquals("SYSTEM:invitation-service",
+                mapper.readValue(mapper.writeValueAsString(expired), InvitationExpired.class).getActorId());
+
+        InvitationWithdrawn withdrawn = new InvitationWithdrawn(
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt,
+                InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED, 1L, "fm-sub-1");
+        String withdrawnJson = mapper.writeValueAsString(withdrawn);
+        JsonNode withdrawnTree = mapper.readTree(withdrawnJson);
+        assertNull(withdrawnTree.get("reason"), "Free-text reason must not appear on InvitationWithdrawn");
+        assertEquals("SHIFT_TERMS_MODIFIED", withdrawnTree.get("reasonCode").asString());
+        assertEquals(InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED,
+                mapper.readValue(withdrawnJson, InvitationWithdrawn.class).getReasonCode());
+
+        InvitationSuperseded superseded = new InvitationSuperseded(
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt,
+                InvitationSupersedeReason.SHIFT_BOOKED, 1L, "SYSTEM:invitation-service");
+        String supersededJson = mapper.writeValueAsString(superseded);
+        JsonNode supersededTree = mapper.readTree(supersededJson);
+        assertNull(supersededTree.get("winningCarerId"));
+        assertNull(supersededTree.get("reason"));
+        assertEquals("SHIFT_BOOKED", supersededTree.get("reasonCode").asString());
+        InvitationSuperseded rtSuperseded = mapper.readValue(supersededJson, InvitationSuperseded.class);
+        assertEquals(actionAt, rtSuperseded.getSupersededAt());
+        assertEquals(InvitationSupersedeReason.SHIFT_BOOKED, rtSuperseded.getReasonCode());
+
+        InvitationAccepted unversioned = mapper.readValue(
+                "{\"invitationId\":\"" + invitationId + "\",\"bookingId\":\"" + bookingId + "\"}",
+                InvitationAccepted.class);
+        assertEquals(0, unversioned.getSchemaVersion());
     }
 }

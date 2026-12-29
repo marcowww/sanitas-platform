@@ -1,8 +1,7 @@
 package com.healthcare.staffing.viewmaintenance.service;
 
+import com.healthcare.staffing.shared.eligibility.HardEligibilityEvaluator;
 import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
-import com.healthcare.staffing.shared.security.SanitasPrincipal;
-import com.healthcare.staffing.shared.util.GeoCoordinates;
 import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,9 +9,7 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -39,9 +36,10 @@ import java.util.UUID;
 public class EligibilityRulesEngine {
 
     /** UK-first default platform catchment radius in statute miles (configurable via env var). */
-    public static final int DEFAULT_PLATFORM_CATCHMENT_RADIUS_MILES = 50;
+    public static final int DEFAULT_PLATFORM_CATCHMENT_RADIUS_MILES =
+            HardEligibilityEvaluator.DEFAULT_PLATFORM_CATCHMENT_RADIUS_MILES;
 
-    private final int platformCatchmentRadiusMiles;
+    private final HardEligibilityEvaluator delegate;
 
     public EligibilityRulesEngine() {
         this(DEFAULT_PLATFORM_CATCHMENT_RADIUS_MILES);
@@ -54,11 +52,11 @@ public class EligibilityRulesEngine {
         if (platformCatchmentRadiusMiles <= 0) {
             throw new IllegalArgumentException("sanitas.matching.platform-catchment-radius-miles must be positive");
         }
-        this.platformCatchmentRadiusMiles = platformCatchmentRadiusMiles;
+        this.delegate = new HardEligibilityEvaluator(platformCatchmentRadiusMiles);
     }
 
     public int getPlatformCatchmentRadiusMiles() {
-        return platformCatchmentRadiusMiles;
+        return delegate.getPlatformCatchmentRadiusMiles();
     }
 
     /**
@@ -70,155 +68,87 @@ public class EligibilityRulesEngine {
 
     /**
      * Evaluates a carer and their committed schedule against a candidate booking under D-17.
-     * Collects all exclusion reasons rather than short-circuiting so callers and future targeted
-     * invitation lookups ({@code PF-53}/{@code PF-54}) receive complete structured diagnostics.
+     * Delegates directly to {@link HardEligibilityEvaluator} so advisory projections and
+     * authoritative write-side checks run identical deterministic rules.
      */
     public EligibilityEvaluation evaluate(
             CarerProjection carer,
             CarerScheduleSummary schedule,
             BookingProjection booking) {
-        List<ExclusionReason> hardEligibilityReasons = new ArrayList<>();
-        List<ExclusionReason> hardAvailabilityReasons = new ArrayList<>();
-        List<ExclusionReason> softExclusionReasons = new ArrayList<>();
-
-        if (carer == null || booking == null) {
-            hardEligibilityReasons.add(ExclusionReason.MISSING_OR_MISMATCHED_ORGANISATION);
-            return new EligibilityEvaluation(
-                    false, true, true, true, null,
-                    hardEligibilityReasons, hardAvailabilityReasons, softExclusionReasons);
-        }
-
-        // 1. Organisation isolation (PF-33 / #25) — fail closed on missing, nil, or mismatched org
-        if (carer.getOrganisationId() == null
-                || booking.getOrganisationId() == null
-                || SanitasPrincipal.LEGACY_UNSCOPED_TENANT_ID.equals(carer.getOrganisationId())
-                || !carer.getOrganisationId().equals(booking.getOrganisationId())) {
-            hardEligibilityReasons.add(ExclusionReason.MISSING_OR_MISMATCHED_ORGANISATION);
-        }
-
-        // 2. Shift must be OPEN
-        if (!booking.isOpen()) {
-            hardEligibilityReasons.add(ExclusionReason.SHIFT_NOT_OPEN);
-        }
-
-        // 3. Only ACTIVE carers are eligible
-        if (!"ACTIVE".equals(carer.getStatus())) {
-            hardEligibilityReasons.add(ExclusionReason.CARER_NOT_ACTIVE);
-        }
-
-        // 4. Clinical grade matching
-        if (carer.getGrade() == null
-                || carer.getGrade().isBlank()
-                || booking.getGrade() == null
-                || booking.getGrade().isBlank()
-                || !carer.getGrade().equals(booking.getGrade())) {
-            hardEligibilityReasons.add(ExclusionReason.GRADE_MISMATCH);
-        }
-
-        // 5. Mandatory qualifications — carer must hold all required qualifications
-        if (booking.getRequiredQualifications() != null && !booking.getRequiredQualifications().isEmpty()) {
-            if (carer.getQualifications() == null
-                    || !carer.getQualifications().containsAll(booking.getRequiredQualifications())) {
-                hardEligibilityReasons.add(ExclusionReason.MISSING_REQUIRED_QUALIFICATIONS);
-            }
-        }
-
-        // 6. Derived work authorization tier (fail closed on null/NONE; no hash-based facility mocks)
-        // Facility-specific sponsorship rules and UK Student visa weekly hour caps land in Phase 3/5 (PF-01, PF-22, PF-51).
-        if (!isWorkAuthorizationValid(carer.getWorkAuthorization())) {
-            hardEligibilityReasons.add(ExclusionReason.INSUFFICIENT_WORK_AUTHORIZATION);
-        }
-
-        // 7. Bird's-flight distance in miles against hard platform catchment and soft carer preference
-        Double distanceMiles = calculateDistanceMiles(carer, booking);
-        if (distanceMiles != null) {
-            if (distanceMiles > platformCatchmentRadiusMiles) {
-                hardEligibilityReasons.add(ExclusionReason.OUTSIDE_PLATFORM_CATCHMENT);
-            } else if (carer.getMaxTravelDistance() != null && distanceMiles > carer.getMaxTravelDistance()) {
-                softExclusionReasons.add(ExclusionReason.EXCEEDS_CARER_TRAVEL_RADIUS);
-            }
-        } else {
-            softExclusionReasons.add(ExclusionReason.DISTANCE_UNAVAILABLE);
-        }
-
-        // 8. Hard availability — non-overlapping half-open [startTime, endTime) booked shift intervals
-        if (hasBookedOverlap(schedule, booking)) {
-            hardAvailabilityReasons.add(ExclusionReason.BOOKED_SHIFT_OVERLAP);
-        }
-
-        boolean hardEligible = hardEligibilityReasons.isEmpty();
-        boolean hardAvailable = hardAvailabilityReasons.isEmpty();
-        boolean softEligible = softExclusionReasons.isEmpty();
-        boolean softAvailable = true;
-
+        HardEligibilityEvaluator.EligibilityEvaluation result = delegate.evaluate(
+                toCandidateCarer(carer),
+                toSharedSchedule(schedule),
+                toCandidateShift(booking));
         return new EligibilityEvaluation(
-                hardEligible,
-                hardAvailable,
-                softEligible,
-                softAvailable,
-                distanceMiles,
-                hardEligibilityReasons,
-                hardAvailabilityReasons,
-                softExclusionReasons);
+                result.hardEligible(),
+                result.hardAvailable(),
+                result.softEligible(),
+                result.softAvailable(),
+                result.distanceMiles(),
+                mapReasons(result.hardEligibilityReasons()),
+                mapReasons(result.hardAvailabilityReasons()),
+                mapReasons(result.softExclusionReasons()));
     }
 
     /**
      * Computes deterministic bird's-flight distance in statute miles using WGS84 Haversine when both
      * sides supply valid coordinates, {@code 0.0} when location labels match (case-insensitive trimmed),
-     * or {@code null} when locations differ and coordinates are absent. Never throws NPE or invents
-     * hash-based/random distances.
+     * or {@code null} when locations differ and coordinates are absent.
      */
     public Double calculateDistanceMiles(CarerProjection carer, BookingProjection booking) {
-        if (carer == null || booking == null) {
+        return delegate.calculateDistanceMiles(toCandidateCarer(carer), toCandidateShift(booking));
+    }
+
+    private static HardEligibilityEvaluator.CandidateCarer toCandidateCarer(CarerProjection carer) {
+        if (carer == null) {
             return null;
         }
-        if (GeoCoordinates.isValidPair(carer.getLatitude(), carer.getLongitude())
-                && GeoCoordinates.isValidPair(booking.getLatitude(), booking.getLongitude())) {
-            return GeoCoordinates.haversineMiles(
-                    carer.getLatitude(), carer.getLongitude(),
-                    booking.getLatitude(), booking.getLongitude());
-        }
-        String carerLoc = carer.getLocation();
-        String bookingLoc = booking.getLocation();
-        if (carerLoc != null && !carerLoc.isBlank()
-                && bookingLoc != null && !bookingLoc.isBlank()
-                && carerLoc.trim().equalsIgnoreCase(bookingLoc.trim())) {
-            return 0.0;
-        }
-        return null;
+        return new HardEligibilityEvaluator.CandidateCarer(
+                carer.getCarerId(),
+                carer.getOrganisationId(),
+                carer.getGrade(),
+                carer.getQualifications(),
+                carer.getLocation(),
+                carer.getLatitude(),
+                carer.getLongitude(),
+                carer.getWorkAuthorization(),
+                carer.getMaxTravelDistance(),
+                carer.getStatus());
     }
 
-    private static boolean isWorkAuthorizationValid(WorkAuthorization workAuthorization) {
-        if (workAuthorization == null) {
-            return false;
+    private static HardEligibilityEvaluator.CandidateShift toCandidateShift(BookingProjection booking) {
+        if (booking == null) {
+            return null;
         }
-        return switch (workAuthorization) {
-            case UNRESTRICTED, RESTRICTED -> true;
-            case NONE -> false;
-        };
+        return new HardEligibilityEvaluator.CandidateShift(
+                booking.getBookingId(),
+                booking.getOrganisationId(),
+                booking.getFacilityId(),
+                booking.getGrade(),
+                booking.getRequiredQualifications(),
+                booking.getLocation(),
+                booking.getLatitude(),
+                booking.getLongitude(),
+                booking.getStartTime(),
+                booking.getEndTime(),
+                booking.getStatus());
     }
 
-    private static boolean hasBookedOverlap(CarerScheduleSummary schedule, BookingProjection booking) {
-        if (schedule == null
-                || schedule.bookedIntervals().isEmpty()
-                || booking.getStartTime() == null
-                || booking.getEndTime() == null) {
-            return false;
+    private static HardEligibilityEvaluator.CarerScheduleSummary toSharedSchedule(CarerScheduleSummary schedule) {
+        if (schedule == null || schedule.bookedIntervals().isEmpty()) {
+            return HardEligibilityEvaluator.CarerScheduleSummary.empty();
         }
-        for (ScheduledInterval interval : schedule.bookedIntervals()) {
-            if (interval == null || interval.startTime() == null || interval.endTime() == null) {
-                continue;
-            }
-            if (booking.getBookingId() != null && Objects.equals(booking.getBookingId(), interval.bookingId())) {
-                continue;
-            }
-            // Half-open [start, end): back-to-back shifts (end1 == start2) do not overlap
-            if (booking.getStartTime().isBefore(interval.endTime())
-                    && interval.startTime().isBefore(booking.getEndTime())) {
-                return true;
-            }
-        }
-        return false;
+        List<HardEligibilityEvaluator.ScheduledInterval> intervals = schedule.bookedIntervals().stream()
+                .map(i -> i == null ? null
+                        : new HardEligibilityEvaluator.ScheduledInterval(i.bookingId(), i.startTime(), i.endTime()))
+                .toList();
+        return new HardEligibilityEvaluator.CarerScheduleSummary(intervals);
+    }
+
+    private static List<ExclusionReason> mapReasons(List<HardEligibilityEvaluator.ExclusionReason> sharedReasons) {
+        return sharedReasons.stream()
+                .map(reason -> ExclusionReason.valueOf(reason.name()))
+                .toList();
     }
 
     public enum ExclusionTier {

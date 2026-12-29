@@ -119,6 +119,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
             view-maintenance-service) echo 8003 ;;
             read-api-service) echo 8004 ;;
             booking-orchestration-service) echo 8005 ;;
+            invitation-service) echo 8006 ;;
             *) echo "" ;;
         esac
     }
@@ -181,6 +182,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         wait_for_tcp_service "localhost" "6379" "Redis"
         wait_for_tcp_service "localhost" "5432" "PostgreSQL (Booking)"
         wait_for_tcp_service "localhost" "5433" "PostgreSQL (Carer)"
+        wait_for_tcp_service "localhost" "5434" "PostgreSQL (Invitation)"
 
         echo -e "${YELLOW}Checking development tools (optional)...${NC}"
         if curl -s "http://localhost:9080" >/dev/null 2>&1; then
@@ -216,6 +218,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         start_service "view-maintenance-service" "$(port_for_service view-maintenance-service)"
         start_service "read-api-service" "$(port_for_service read-api-service)"
         start_service "booking-orchestration-service" "$(port_for_service booking-orchestration-service)"
+        start_service "invitation-service" "$(port_for_service invitation-service)"
 
         # Step 6: Wait for services health endpoints
         echo -e "\n${BLUE}Step 6: Waiting for services to be ready...${NC}"
@@ -225,6 +228,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         wait_for_service "http://127.0.0.1:8003/actuator/health" "View Maintenance Service"
         wait_for_service "http://127.0.0.1:8004/actuator/health" "Read API Service"
         wait_for_service "http://127.0.0.1:8005/actuator/health" "Booking Orchestration Service"
+        wait_for_service "http://127.0.0.1:8006/actuator/health" "Invitation Service"
 
         # Final status message
         echo -e "\n${GREEN}🎉 Healthcare Staffing CQRS Platform is running!${NC}"
@@ -235,6 +239,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         echo -e "  ⚙️  View Maintenance:       http://127.0.0.1:8003"
         echo -e "  📖 Read API:               http://127.0.0.1:8004"
         echo -e "  🔀 Booking Orchestration:  http://127.0.0.1:8005"
+        echo -e "  ✉️  Invitation Service:     http://127.0.0.1:8006"
         echo -e "\n${BLUE}Development Tools:${NC}"
         echo -e "  📊 Kafka UI:               http://localhost:9080"
         echo -e "  🔴 Redis Insight:          http://localhost:9081"
@@ -244,6 +249,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         echo -e "  curl http://localhost:8003/actuator/health"
         echo -e "  curl http://localhost:8004/actuator/health"
         echo -e "  curl http://localhost:8005/actuator/health"
+        echo -e "  curl http://localhost:8006/actuator/health"
 
         echo -e "\n${YELLOW}📋 To stop all services, run: ./stop.sh${NC}"
         echo -e "${YELLOW}📋 To view logs: tail -f logs/{service-name}.log${NC}"
@@ -257,7 +263,7 @@ echo -e "${GREEN}✓ All prerequisites are met${NC}"
         port=$(port_for_service "$SERVICE")
         if [ -z "$port" ]; then
             echo -e "${RED}✗ Unknown service: $SERVICE${NC}"
-            echo -e "${YELLOW}Valid services: dev-auth-server booking-service carer-service view-maintenance-service read-api-service booking-orchestration-service${NC}"
+            echo -e "${YELLOW}Valid services: dev-auth-server booking-service carer-service view-maintenance-service read-api-service booking-orchestration-service invitation-service${NC}"
             exit 1
         fi
 

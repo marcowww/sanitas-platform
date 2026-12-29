@@ -8,14 +8,23 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.MDC;
+import org.springframework.core.Ordered;
 
 import java.io.IOException;
 
 /**
  * Servlet filter binding a validated {@code X-Correlation-Id} into SLF4J {@link MDC}
  * and echoing it on the HTTP response, clearing MDC cleanly after request completion.
+ *
+ * <p>Ordered at {@link Ordered#HIGHEST_PRECEDENCE} so it runs ahead of Spring Security's
+ * {@code FilterChainProxy} and echoes caller correlation IDs on {@code 401}/{@code 403} responses too.
  */
-public class CorrelationIdServletFilter implements Filter {
+public class CorrelationIdServletFilter implements Filter, Ordered {
+
+    @Override
+    public int getOrder() {
+        return Ordered.HIGHEST_PRECEDENCE;
+    }
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
