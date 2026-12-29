@@ -10,9 +10,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Pure, stateless, deterministic D-17 eligibility and availability evaluator shared across
- * advisory projections ({@code view-maintenance-service}) and authoritative write-side checks
- * ({@code invitation-service}, {@code booking-orchestration-service}).
+ * Pure, stateless, deterministic D-17 eligibility and availability evaluator. Today only the
+ * advisory projections ({@code view-maintenance-service}) call it; it is also intended for future
+ * authoritative write-side checks, which do not exist yet.
  *
  * <p>Has zero Spring or persistence dependencies so it can be moved cleanly into a dedicated
  * {@code shared-eligibility} module in Phase 5 (ADR-0001).

@@ -3,7 +3,6 @@ package com.healthcare.staffing.invitation.config;
 import com.healthcare.staffing.invitation.controller.InvitationApiExceptionHandler;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
-import com.healthcare.staffing.shared.logging.CorrelationIdServletFilter;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import org.junit.jupiter.api.Test;
@@ -37,8 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({
         InvitationSecurityConfigTest.StubInvitationController.class,
         InvitationSecurityConfig.class,
-        InvitationApiExceptionHandler.class,
-        CorrelationIdServletFilter.class
+        InvitationApiExceptionHandler.class
 })
 class InvitationSecurityConfigTest {
 

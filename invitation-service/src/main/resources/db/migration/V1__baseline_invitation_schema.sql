@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS invitations (
     booking_id UUID NOT NULL,
     carer_id UUID NOT NULL,
     status VARCHAR(32) NOT NULL,
-    offered_hourly_rate NUMERIC(10, 2) NOT NULL,
+    offered_hourly_rate NUMERIC(38, 2) NOT NULL,
     message VARCHAR(1000),
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
     responded_at TIMESTAMP WITH TIME ZONE,

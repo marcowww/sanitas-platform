@@ -74,6 +74,20 @@ class InvitationFlywayMigrationTest {
                     }
                 }
 
+                // The offered rate must hold anything booking-service can store (NUMERIC(38,2))
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, expires_at, invited_by, created_at) " +
+                        "VALUES (?, ?, ?, ?, ?, 'PENDING', 100000000.00, ?, 'fm-sub-1', ?)")) {
+                    ps.setObject(1, UUID.randomUUID());
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setObject(4, UUID.randomUUID());
+                    ps.setObject(5, carerId);
+                    ps.setTimestamp(6, expiresAt);
+                    ps.setTimestamp(7, createdAt);
+                    assertEquals(1, ps.executeUpdate());
+                }
+
                 // Soft exclusion reason FK inserts cleanly
                 try (PreparedStatement ps = conn.prepareStatement(
                         "INSERT INTO invitation_soft_exclusion_reasons (invitation_id, reason) VALUES (?, 'EXCEEDS_CARER_TRAVEL_RADIUS')")) {
