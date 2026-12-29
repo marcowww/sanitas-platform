@@ -433,14 +433,17 @@ class InvitationServiceTest {
         UUID carerId = UUID.randomUUID();
         UUID otherCarerId = UUID.randomUUID();
         Invitation primary = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        primary.recordShiftSnapshot(SHIFT_START, SHIFT_END, "London");
         Invitation competing = pendingExpiringAt(bookingId, otherCarerId, NOW.plus(Duration.ofHours(6)));
 
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
         when(invitationRepository.findById(primary.getId())).thenReturn(Optional.of(primary));
+        when(invitationRepository.findById(competing.getId())).thenReturn(Optional.of(competing));
         when(idempotencyRecordRepository.findById("resp-acc-1")).thenReturn(Optional.empty());
         when(invitationRepository.saveAndFlush(primary)).thenReturn(primary);
+        when(invitationRepository.saveAndFlush(competing)).thenReturn(competing);
         when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
                 .thenReturn(List.of(competing));
-        when(invitationRepository.saveAllAndFlush(List.of(competing))).thenReturn(List.of(competing));
         when(idempotencyRecordRepository.saveAndFlush(any(InvitationIdempotencyRecord.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
@@ -481,6 +484,7 @@ class InvitationServiceTest {
         UUID carerId = UUID.randomUUID();
         Invitation pending = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
 
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
         when(invitationRepository.findById(pending.getId())).thenReturn(Optional.of(pending));
         doThrow(new DownstreamServiceException("Overlap", 409, false, ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP, null))
                 .when(orchestrationClient).assignCarer(eq(bookingId), eq(carerId), any());
@@ -507,14 +511,20 @@ class InvitationServiceTest {
     void respondAcceptSurfacesUnknownOutcomeIfPostAssignmentCommitFails() {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
-        Invitation pending = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        UUID invId = UUID.randomUUID();
 
-        when(invitationRepository.findById(pending.getId())).thenReturn(Optional.of(pending));
-        when(invitationRepository.saveAndFlush(pending)).thenThrow(new OptimisticLockingFailureException("race"));
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        // Return a fresh PENDING instance per reload, mirroring a rolled-back DB transaction
+        when(invitationRepository.findById(invId)).thenAnswer(inv -> Optional.of(new Invitation(
+                invId, ORG_A, FAC_1, bookingId, carerId,
+                new BigDecimal("35.00"), "Msg", List.of(), NOW.plus(Duration.ofHours(6)),
+                "fm-sub-1", NOW.minus(Duration.ofDays(1)))));
+        when(invitationRepository.saveAndFlush(any(Invitation.class)))
+                .thenThrow(new OptimisticLockingFailureException("race"));
 
         DownstreamServiceException ex = assertThrows(DownstreamServiceException.class, () ->
                 invitationService.respondToInvitation(
-                        carerPrincipal(ORG_A, carerId), pending.getId(), InvitationDecision.ACCEPT, null, null));
+                        carerPrincipal(ORG_A, carerId), invId, InvitationDecision.ACCEPT, null, null));
         assertEquals(500, ex.getStatusCode());
         assertTrue(ex.isUnknownOutcome());
         verifyNoInteractions(kafkaTemplate);
@@ -524,12 +534,11 @@ class InvitationServiceTest {
     void respondAcceptReplaysWinnerIfConcurrentDuplicateKeyHitsOptimisticLockOnCommit() {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
-        Invitation pending = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
         Invitation acceptedWinner = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
         acceptedWinner.setStatus(InvitationStatus.ACCEPTED);
 
-        // First call builds fingerprint via saveAndFlush capture on a clean run, or pre-compute by capturing once:
         Invitation probe = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
         when(invitationRepository.findById(probe.getId())).thenReturn(Optional.of(probe));
         when(idempotencyRecordRepository.findById("dup-opt-key")).thenReturn(Optional.empty());
         when(invitationRepository.saveAndFlush(probe)).thenReturn(probe);
@@ -542,8 +551,6 @@ class InvitationServiceTest {
         verify(idempotencyRecordRepository).saveAndFlush(captor.capture());
         InvitationIdempotencyRecord winningRecord = captor.getValue();
 
-        // Now simulate a concurrent duplicate with the same key that passed preflight before winner committed,
-        // then hit OptimisticLockingFailureException on commitAccept
         probe.setStatus(InvitationStatus.PENDING);
         when(idempotencyRecordRepository.findById("dup-opt-key"))
                 .thenReturn(Optional.empty())
@@ -558,6 +565,107 @@ class InvitationServiceTest {
         Invitation replayed = invitationService.respondToInvitation(
                 carerPrincipal(ORG_A, carerId), probe.getId(), InvitationDecision.ACCEPT, null, "dup-opt-key");
         assertEquals(InvitationStatus.ACCEPTED, replayed.getStatus());
+    }
+
+    @Test
+    void respondAcceptWithdrawsAndRejectsWhenShiftTermsChangedBeforeKafkaEventDelivered() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation pending = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        pending.recordShiftSnapshot(SHIFT_START, SHIFT_END, "London");
+
+        // Rate dropped from 35.00 to 12.00 and location changed to Manchester
+        BookingSummary worsened = new BookingSummary(
+                bookingId, ORG_A, FAC_1, SHIFT_START, SHIFT_END,
+                "RN", new BigDecimal("12.00"), "Manchester", 53.48, -2.24, List.of("BLS"), "OPEN", null);
+        when(invitationRepository.findById(pending.getId())).thenReturn(Optional.of(pending));
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(worsened);
+        when(invitationRepository.saveAndFlush(pending)).thenReturn(pending);
+
+        DomainConflictException ex = assertThrows(DomainConflictException.class, () ->
+                invitationService.respondToInvitation(
+                        carerPrincipal(ORG_A, carerId), pending.getId(), InvitationDecision.ACCEPT, null, null));
+        assertEquals(ConflictReasonCodes.INVITATION_NOT_PENDING, ex.getReasonCode());
+        assertEquals(InvitationStatus.WITHDRAWN, pending.getStatus());
+        assertEquals(InvitationService.REASON_SHIFT_TERMS_MODIFIED, pending.getResponseReason());
+        verifyNoInteractions(orchestrationClient);
+        verify(kafkaTemplate).send(eq(InvitationService.INVITATION_EVENTS_TOPIC), eq(pending.getId().toString()), any(InvitationWithdrawn.class));
+    }
+
+    @Test
+    void respondAcceptDelegatesToOrchestrationWhenCarerBookingLookupReturns403ForTakenShift() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation pending = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+
+        when(invitationRepository.findById(pending.getId())).thenReturn(Optional.of(pending));
+        when(bookingLookupClient.getBooking(bookingId))
+                .thenThrow(new DownstreamServiceException("Forbidden", 403, false, null, null));
+        doThrow(new DownstreamServiceException("Not open", 409, false, ConflictReasonCodes.SHIFT_NOT_OPEN, null))
+                .when(orchestrationClient).assignCarer(eq(bookingId), eq(carerId), any());
+
+        DownstreamServiceException ex = assertThrows(DownstreamServiceException.class, () ->
+                invitationService.respondToInvitation(
+                        carerPrincipal(ORG_A, carerId), pending.getId(), InvitationDecision.ACCEPT, null, null));
+        assertEquals(409, ex.getStatusCode());
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN, ex.getReasonCode());
+    }
+
+    @Test
+    void respondAcceptReconcilesToAcceptedWhenBookingAlreadyBookedForThisCarerAndSurvivesConcurrentWithdraw() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        // Case 1 (Finding 5): shift already BOOKED for this carer -> reconciles directly without calling orchestration
+        Invitation directBooked = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6)));
+        BookingSummary alreadyMine = new BookingSummary(
+                bookingId, ORG_A, FAC_1, SHIFT_START, SHIFT_END,
+                "RN", new BigDecimal("35.00"), "London", 51.5074, -0.1278, List.of("BLS"), "BOOKED", carerId);
+        when(invitationRepository.findById(directBooked.getId())).thenReturn(Optional.of(directBooked));
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(alreadyMine);
+        when(invitationRepository.saveAndFlush(directBooked)).thenReturn(directBooked);
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(List.of());
+
+        Invitation reconciled = invitationService.respondToInvitation(
+                carerPrincipal(ORG_A, carerId), directBooked.getId(), InvitationDecision.ACCEPT, null, null);
+        assertEquals(InvitationStatus.ACCEPTED, reconciled.getStatus());
+        verifyNoInteractions(orchestrationClient);
+
+        // Case 2 (Finding 4): concurrent withdraw mutated status while orchestration succeeded -> still commits ACCEPTED
+        UUID bookingId2 = UUID.randomUUID();
+        Invitation pending2 = pendingExpiringAt(bookingId2, carerId, NOW.plus(Duration.ofHours(6)));
+        Invitation withdrawnMidFlight = pendingExpiringAt(bookingId2, carerId, NOW.plus(Duration.ofHours(6)));
+        withdrawnMidFlight.setStatus(InvitationStatus.WITHDRAWN);
+        when(bookingLookupClient.getBooking(bookingId2)).thenReturn(openBooking(bookingId2, SHIFT_START, SHIFT_END));
+        when(invitationRepository.findById(pending2.getId()))
+                .thenReturn(Optional.of(pending2))
+                .thenReturn(Optional.of(withdrawnMidFlight));
+        when(invitationRepository.saveAndFlush(withdrawnMidFlight)).thenReturn(withdrawnMidFlight);
+        when(invitationRepository.findByBookingIdAndStatus(bookingId2, InvitationStatus.PENDING)).thenReturn(List.of());
+
+        Invitation recovered = invitationService.respondToInvitation(
+                carerPrincipal(ORG_A, carerId), pending2.getId(), InvitationDecision.ACCEPT, null, null);
+        assertEquals(InvitationStatus.ACCEPTED, recovered.getStatus());
+    }
+
+    @Test
+    void staleBookingEventsOlderThanInvitationCreatedAtDoNotSupersedeOrWithdrawIt() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation newer = pendingExpiringAt(bookingId, carerId, NOW.plus(Duration.ofHours(6))); // createdAt = NOW - 1d
+        Instant olderEventTime = newer.getCreatedAt().minusSeconds(60);
+
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
+                .thenReturn(List.of(newer));
+
+        assertEquals(0, invitationService.supersedePendingInvitationsForBookedShift(bookingId, UUID.randomUUID(), olderEventTime));
+        assertEquals(0, invitationService.withdrawPendingInvitationsForCancelledBooking(bookingId, olderEventTime));
+        BookingChanges changes = new BookingChanges();
+        changes.setLocation("Manchester");
+        assertEquals(0, invitationService.withdrawPendingInvitationsForMaterialModification(bookingId, changes, olderEventTime));
+
+        assertEquals(InvitationStatus.PENDING, newer.getStatus());
+        verifyNoInteractions(kafkaTemplate);
     }
 
     @Test

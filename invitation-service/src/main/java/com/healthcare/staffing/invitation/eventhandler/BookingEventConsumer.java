@@ -66,12 +66,13 @@ public class BookingEventConsumer {
 
             if (event instanceof BookingBooked booked) {
                 invitationService.supersedePendingInvitationsForBookedShift(
-                        booked.getBookingId(), booked.getCarerId());
+                        booked.getBookingId(), booked.getCarerId(), booked.getOccurredAt());
             } else if (event instanceof BookingCancelled cancelled) {
-                invitationService.withdrawPendingInvitationsForCancelledBooking(cancelled.getBookingId());
+                invitationService.withdrawPendingInvitationsForCancelledBooking(
+                        cancelled.getBookingId(), cancelled.getOccurredAt());
             } else if (event instanceof BookingModified modified) {
                 invitationService.withdrawPendingInvitationsForMaterialModification(
-                        modified.getBookingId(), modified.getChanges());
+                        modified.getBookingId(), modified.getChanges(), modified.getOccurredAt());
             } else if (event instanceof BookingCreated
                     || event instanceof BookingPullout
                     || event instanceof BookingCompleted) {

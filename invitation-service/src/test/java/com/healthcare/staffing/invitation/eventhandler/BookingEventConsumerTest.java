@@ -54,22 +54,25 @@ class BookingEventConsumerTest {
         doAnswer(inv -> {
             assertEquals("corr-kafka-inv-1", MDC.get(CorrelationIds.MDC_KEY));
             return 1;
-        }).when(invitationService).supersedePendingInvitationsForBookedShift(bookingId, carerId);
+        }).when(invitationService).supersedePendingInvitationsForBookedShift(
+                bookingId, carerId, booked.getOccurredAt());
 
         consumer.handleBookingEvent(record);
 
-        verify(invitationService).supersedePendingInvitationsForBookedShift(bookingId, carerId);
+        verify(invitationService).supersedePendingInvitationsForBookedShift(
+                bookingId, carerId, booked.getOccurredAt());
         assertNull(MDC.get(CorrelationIds.MDC_KEY));
 
         BookingCancelled cancelled = new BookingCancelled(bookingId, "Ward closed", carerId, 2L, "actor-2");
         consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1L, bookingId.toString(), cancelled));
-        verify(invitationService).withdrawPendingInvitationsForCancelledBooking(bookingId);
+        verify(invitationService).withdrawPendingInvitationsForCancelledBooking(bookingId, cancelled.getOccurredAt());
 
         BookingChanges changes = new BookingChanges();
         changes.setLocation("Manchester");
         BookingModified modified = new BookingModified(bookingId, changes, "Moved", 3L, "actor-3");
         consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 2L, bookingId.toString(), modified));
-        verify(invitationService).withdrawPendingInvitationsForMaterialModification(bookingId, changes);
+        verify(invitationService).withdrawPendingInvitationsForMaterialModification(
+                bookingId, changes, modified.getOccurredAt());
     }
 
     @Test

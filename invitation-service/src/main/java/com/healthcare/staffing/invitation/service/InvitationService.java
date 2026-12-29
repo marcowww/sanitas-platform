@@ -216,6 +216,10 @@ public class InvitationService {
             }
         }
 
+        // Capture creation timestamp BEFORE loading the booking so any prior booking event
+        // has occurredAt < createdAt and will not cancel/supersede this invitation on replay (Finding 3).
+        Instant now = Instant.now(clock);
+
         // Load authoritative state from owning write services
         BookingSummary booking = bookingLookupClient.getBooking(bookingId);
         principal.requireCanManageFacility(booking.organisationId(), booking.facilityId());
@@ -229,7 +233,6 @@ public class InvitationService {
                     "Shift is not open for invitations");
         }
 
-        Instant now = Instant.now(clock);
         Instant minStartThreshold = now.plus(MIN_EXPIRY_LEAD);
         if (!booking.startTime().isAfter(minStartThreshold)) {
             throw DomainConflictException.withReasonCode(
@@ -463,103 +466,223 @@ public class InvitationService {
             return result.declined();
         }
 
-        // ACCEPT: delegate authoritative shift assignment to booking-orchestration-service outside any DB TX
+        // ACCEPT: verify current shift terms directly from booking-service before orchestrating so
+        // Kafka lag cannot book a carer on changed/worsened terms (Finding 2), and reconcile to
+        // ACCEPTED if this carer is already booked on the shift (Finding 5).
         Invitation ready = prep.ready();
-        String orchestratorKey = deriveOrchestratorAcceptKey(invitationId, idempotencyKey);
-        orchestrationClient.assignCarer(ready.getBookingId(), ready.getCarerId(), orchestratorKey);
+        boolean alreadyBookedForThisCarer = verifyShiftBeforeAccept(ready, now);
 
-        Instant acceptedAt = Instant.now(clock);
-        AcceptCommitResult acceptResult;
-        try {
-            acceptResult = transactionOperations.execute(status -> {
-                if (idempotencyKey != null) {
-                    Optional<InvitationIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
-                    if (existing.isPresent()) {
-                        if (!existing.get().matches(OPERATION_RESPOND, fingerprint)) {
-                            throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);
-                        }
-                        Invitation replayed = invitationRepository.findById(existing.get().getInvitationId())
-                                .orElseThrow(() -> new ResourceNotFoundException(
-                                        "Invitation not found: " + existing.get().getInvitationId()));
-                        requireCanRespondToInvitation(principal, replayed);
-                        return AcceptCommitResult.replayed(replayed);
-                    }
-                }
-
-                Invitation invitation = invitationRepository.findById(invitationId)
-                        .orElseThrow(() -> new DownstreamServiceException(
-                                "Shift was assigned but invitation record could not be loaded; manual verification required",
-                                HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                                true,
-                                null,
-                                null));
-                if (!invitation.isPending()) {
-                    throw new DownstreamServiceException(
-                            "Shift was assigned but invitation state changed concurrently; manual verification required",
-                            HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                            true,
-                            null,
-                            null);
-                }
-
-                invitation.setStatus(InvitationStatus.ACCEPTED);
-                invitation.setRespondedAt(acceptedAt);
-                invitation.setResponseReason(normalizedReason);
-                invitation.setUpdatedAt(acceptedAt);
-                invitation.setUpdatedBy(actor);
-                Invitation saved = invitationRepository.saveAndFlush(invitation);
-
-                List<Invitation> competing = invitationRepository
-                        .findByBookingIdAndStatus(saved.getBookingId(), InvitationStatus.PENDING).stream()
-                        .filter(other -> !other.getId().equals(saved.getId()))
-                        .toList();
-                List<Invitation> superseded = List.of();
-                if (!competing.isEmpty()) {
-                    competing.forEach(other -> {
-                        other.setStatus(InvitationStatus.SUPERSEDED);
-                        other.setUpdatedAt(acceptedAt);
-                        other.setUpdatedBy(SYSTEM_ACTOR);
-                    });
-                    superseded = invitationRepository.saveAllAndFlush(competing);
-                }
-
-                if (idempotencyKey != null) {
-                    idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
-                            idempotencyKey, OPERATION_RESPOND, saved.getId(), fingerprint, acceptedAt));
-                }
-                return AcceptCommitResult.accepted(saved, superseded);
-            });
-        } catch (OptimisticLockException | DataAccessException e) {
-            if (idempotencyKey != null
-                    && (e instanceof DataIntegrityViolationException
-                    || e instanceof OptimisticLockingFailureException
-                    || e instanceof OptimisticLockException)) {
-                Invitation winner = findReplayedInvitationIfMatching(
-                        principal, idempotencyKey, OPERATION_RESPOND, fingerprint, true);
-                if (winner != null) {
-                    return winner;
+        if (!alreadyBookedForThisCarer) {
+            String orchestratorKey = deriveOrchestratorAcceptKey(invitationId, idempotencyKey);
+            try {
+                orchestrationClient.assignCarer(ready.getBookingId(), ready.getCarerId(), orchestratorKey);
+            } catch (DownstreamServiceException assignEx) {
+                if (assignEx.getStatusCode() == HttpStatus.CONFLICT.value()
+                        && ConflictReasonCodes.SHIFT_NOT_OPEN.equals(assignEx.getReasonCode())
+                        && isBookedForCarer(ready.getBookingId(), ready.getCarerId())) {
+                    logger.info("Booking {} is already BOOKED for invited carer; reconciling invitationId={} to ACCEPTED",
+                            ready.getBookingId(), invitationId);
+                } else {
+                    throw assignEx;
                 }
             }
-            logger.error("Critical: shift assigned for invitationId={} but recording ACCEPTED failed", invitationId);
-            throw new DownstreamServiceException(
-                    "Shift was assigned but updating invitation state failed; manual verification required",
-                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                    true,
-                    null,
-                    e);
         }
+
+        Instant acceptedAt = Instant.now(clock);
+        AcceptCommitResult acceptResult = commitAcceptedInvitation(
+                principal, invitationId, normalizedReason, idempotencyKey, fingerprint, actor, acceptedAt);
 
         if (acceptResult.replayed() != null) {
             return acceptResult.replayed();
         }
 
-        publishAccepted(acceptResult.accepted(), acceptedAt, actor);
-        acceptResult.superseded().forEach(other -> publishSuperseded(other, acceptedAt));
+        if (!acceptResult.alreadyAccepted()) {
+            publishAccepted(acceptResult.accepted(), acceptedAt, actor);
+        }
+
+        // Supersede competing PENDING invitations AFTER committing ACCEPTED, one row at a time via
+        // transitionPendingIfEligible so concurrent BookingBooked consumer updates never roll back
+        // the carer's accepted invitation (Finding 1).
+        int supersededCount = supersedePendingInvitationsForBookedShift(
+                acceptResult.accepted().getBookingId(),
+                acceptResult.accepted().getCarerId(),
+                null);
         logger.info("Carer accepted invitationId={} for bookingId={} (superseded {} competing)",
                 acceptResult.accepted().getId(),
                 acceptResult.accepted().getBookingId(),
-                acceptResult.superseded().size());
+                supersededCount);
         return acceptResult.accepted();
+    }
+
+    /**
+     * Checks live booking terms against the invitation's offered snapshot before calling orchestration.
+     *
+     * @return {@code true} if the shift is already {@code BOOKED} for this invited carer (skip orchestration),
+     *         {@code false} if the shift is ready to send to orchestration
+     */
+    private boolean verifyShiftBeforeAccept(Invitation invitation, Instant now) {
+        BookingSummary currentBooking;
+        try {
+            currentBooking = bookingLookupClient.getBooking(invitation.getBookingId());
+        } catch (DownstreamServiceException e) {
+            if (e.getStatusCode() == HttpStatus.FORBIDDEN.value()) {
+                // booking-service hides CANCELLED or other-carer BOOKED shifts from CARER callers with 403;
+                // let booking-orchestration-service load it via internal:reconcile and return 409 SHIFT_NOT_OPEN.
+                return false;
+            }
+            throw e;
+        }
+
+        if ("BOOKED".equals(currentBooking.status())
+                && invitation.getCarerId().equals(currentBooking.assignedCarerId())) {
+            return true;
+        }
+        if (!"OPEN".equals(currentBooking.status())) {
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.SHIFT_NOT_OPEN,
+                    "Shift is no longer open");
+        }
+        if (hasShiftTermsWorsenedOrChanged(invitation, currentBooking)) {
+            Invitation withdrawn = transitionPendingIfEligible(
+                    invitation.getId(),
+                    inv -> true,
+                    inv -> {
+                        inv.setStatus(InvitationStatus.WITHDRAWN);
+                        inv.setRespondedAt(now);
+                        inv.setResponseReason(REASON_SHIFT_TERMS_MODIFIED);
+                        inv.setUpdatedAt(now);
+                        inv.setUpdatedBy(SYSTEM_ACTOR);
+                    });
+            if (withdrawn != null) {
+                publishWithdrawn(withdrawn, now, InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED, SYSTEM_ACTOR);
+            }
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.INVITATION_NOT_PENDING,
+                    "Shift terms changed since this invitation was sent; invitation has been withdrawn");
+        }
+        return false;
+    }
+
+    private boolean isBookedForCarer(UUID bookingId, UUID carerId) {
+        try {
+            BookingSummary booking = bookingLookupClient.getBooking(bookingId);
+            return "BOOKED".equals(booking.status()) && carerId.equals(booking.assignedCarerId());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean hasShiftTermsWorsenedOrChanged(Invitation invitation, BookingSummary booking) {
+        if (invitation.getShiftStartTime() != null && !invitation.getShiftStartTime().equals(booking.startTime())) {
+            return true;
+        }
+        if (invitation.getShiftEndTime() != null && !invitation.getShiftEndTime().equals(booking.endTime())) {
+            return true;
+        }
+        if (invitation.getShiftLocation() != null && !invitation.getShiftLocation().equals(booking.location())) {
+            return true;
+        }
+        return invitation.getOfferedHourlyRate() != null
+                && booking.hourlyRate() != null
+                && booking.hourlyRate().compareTo(invitation.getOfferedHourlyRate()) < 0;
+    }
+
+    /**
+     * Commits ONLY the accepted invitation and its idempotency record in a dedicated transaction.
+     * Once orchestration has confirmed the booking, this treats the confirmed booking as authoritative
+     * even if a concurrent withdraw or expiry changed the invitation in the meantime (Finding 4),
+     * retrying once on optimistic-lock version bump.
+     */
+    private AcceptCommitResult commitAcceptedInvitation(
+            SanitasPrincipal principal,
+            UUID invitationId,
+            String normalizedReason,
+            String idempotencyKey,
+            String fingerprint,
+            String actor,
+            Instant acceptedAt) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                return transactionOperations.execute(status -> {
+                    if (idempotencyKey != null) {
+                        Optional<InvitationIdempotencyRecord> existing =
+                                idempotencyRecordRepository.findById(idempotencyKey);
+                        if (existing.isPresent()) {
+                            if (!existing.get().matches(OPERATION_RESPOND, fingerprint)) {
+                                throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);
+                            }
+                            Invitation replayed = invitationRepository.findById(existing.get().getInvitationId())
+                                    .orElseThrow(() -> new ResourceNotFoundException(
+                                            "Invitation not found: " + existing.get().getInvitationId()));
+                            requireCanRespondToInvitation(principal, replayed);
+                            return AcceptCommitResult.replayed(replayed);
+                        }
+                    }
+
+                    Invitation invitation = invitationRepository.findById(invitationId)
+                            .orElseThrow(() -> new DownstreamServiceException(
+                                    "Shift was assigned but invitation record could not be loaded; manual verification required",
+                                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                                    true,
+                                    null,
+                                    null));
+
+                    if (invitation.getStatus() == InvitationStatus.ACCEPTED) {
+                        if (idempotencyKey != null) {
+                            idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
+                                    idempotencyKey, OPERATION_RESPOND, invitation.getId(), fingerprint, acceptedAt));
+                        }
+                        return AcceptCommitResult.alreadyAccepted(invitation);
+                    }
+
+                    if (!invitation.isPending()) {
+                        logger.warn("Invitation {} changed to {} during in-flight accept after booking succeeded; recording ACCEPTED to match confirmed shift",
+                                invitationId, invitation.getStatus());
+                    }
+
+                    invitation.setStatus(InvitationStatus.ACCEPTED);
+                    invitation.setRespondedAt(acceptedAt);
+                    invitation.setResponseReason(normalizedReason);
+                    invitation.setUpdatedAt(acceptedAt);
+                    invitation.setUpdatedBy(actor);
+                    Invitation saved = invitationRepository.saveAndFlush(invitation);
+
+                    if (idempotencyKey != null) {
+                        idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
+                                idempotencyKey, OPERATION_RESPOND, saved.getId(), fingerprint, acceptedAt));
+                    }
+                    return AcceptCommitResult.accepted(saved);
+                });
+            } catch (OptimisticLockException | DataAccessException e) {
+                boolean isRetryableRace = e instanceof DataIntegrityViolationException
+                        || e instanceof OptimisticLockingFailureException
+                        || e instanceof OptimisticLockException;
+                if (isRetryableRace && idempotencyKey != null) {
+                    Invitation winner = findReplayedInvitationIfMatching(
+                            principal, idempotencyKey, OPERATION_RESPOND, fingerprint, true);
+                    if (winner != null) {
+                        return AcceptCommitResult.replayed(winner);
+                    }
+                }
+                if (attempt == 1 && (e instanceof OptimisticLockingFailureException || e instanceof OptimisticLockException)) {
+                    logger.info("Retrying ACCEPTED commit for invitationId={} after concurrent version update", invitationId);
+                    continue;
+                }
+                logger.error("Critical: shift assigned for invitationId={} but recording ACCEPTED failed", invitationId);
+                throw new DownstreamServiceException(
+                        "Shift was assigned but updating invitation state failed; manual verification required",
+                        HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                        true,
+                        null,
+                        e);
+            }
+        }
+        throw new DownstreamServiceException(
+                "Shift was assigned but updating invitation state failed; manual verification required",
+                HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                true,
+                null,
+                null);
     }
 
     /**
@@ -686,9 +809,15 @@ public class InvitationService {
     /**
      * Supersedes competing {@code PENDING} invitations for a shift that has been booked (#41 / Q-04).
      * Skips {@code bookedCarerId} so an in-flight {@code ACCEPT} for the winning carer cannot race
-     * with {@code BookingBooked} consumption.
+     * with {@code BookingBooked} consumption, and skips invitations created after {@code eventOccurredAt}
+     * so replaying historical events cannot supersede newer valid invitations (Finding 3).
      */
     public int supersedePendingInvitationsForBookedShift(UUID bookingId, UUID bookedCarerId) {
+        return supersedePendingInvitationsForBookedShift(bookingId, bookedCarerId, null);
+    }
+
+    public int supersedePendingInvitationsForBookedShift(
+            UUID bookingId, UUID bookedCarerId, Instant eventOccurredAt) {
         Objects.requireNonNull(bookingId, "bookingId must not be null");
         Instant now = Instant.now(clock);
         List<Invitation> pending = invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING);
@@ -701,9 +830,13 @@ public class InvitationService {
             if (bookedCarerId != null && bookedCarerId.equals(candidate.getCarerId())) {
                 continue;
             }
+            if (isEventOlderThanInvitation(eventOccurredAt, candidate)) {
+                continue;
+            }
             Invitation transitioned = transitionPendingIfEligible(
                     candidate.getId(),
-                    inv -> bookedCarerId == null || !bookedCarerId.equals(inv.getCarerId()),
+                    inv -> (bookedCarerId == null || !bookedCarerId.equals(inv.getCarerId()))
+                            && !isEventOlderThanInvitation(eventOccurredAt, inv),
                     inv -> {
                         inv.setStatus(InvitationStatus.SUPERSEDED);
                         inv.setUpdatedAt(now);
@@ -722,9 +855,14 @@ public class InvitationService {
     }
 
     /**
-     * Withdraws all {@code PENDING} invitations when a booking is cancelled (#41).
+     * Withdraws all {@code PENDING} invitations created on or before {@code eventOccurredAt} when
+     * a booking is cancelled (#41).
      */
     public int withdrawPendingInvitationsForCancelledBooking(UUID bookingId) {
+        return withdrawPendingInvitationsForCancelledBooking(bookingId, null);
+    }
+
+    public int withdrawPendingInvitationsForCancelledBooking(UUID bookingId, Instant eventOccurredAt) {
         Objects.requireNonNull(bookingId, "bookingId must not be null");
         Instant now = Instant.now(clock);
         List<Invitation> pending = invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING);
@@ -734,9 +872,12 @@ public class InvitationService {
 
         int withdrawnCount = 0;
         for (Invitation candidate : pending) {
+            if (isEventOlderThanInvitation(eventOccurredAt, candidate)) {
+                continue;
+            }
             Invitation transitioned = transitionPendingIfEligible(
                     candidate.getId(),
-                    inv -> true,
+                    inv -> !isEventOlderThanInvitation(eventOccurredAt, inv),
                     inv -> {
                         inv.setStatus(InvitationStatus.WITHDRAWN);
                         inv.setRespondedAt(now);
@@ -759,10 +900,15 @@ public class InvitationService {
      * Withdraws {@code PENDING} invitations when a booking undergoes a material modification
      * ({@code startTime}, {@code endTime}, {@code location}, {@code latitude}, {@code longitude},
      * {@code grade}, {@code requiredQualifications}, {@code shift}, or a lower {@code hourlyRate}
-     * than the invitation's {@code offeredHourlyRate}). Non-material notes ({@code specialRequirements})
-     * and higher rates leave pending invitations untouched (#41).
+     * than the invitation's {@code offeredHourlyRate}). Non-material notes ({@code specialRequirements}),
+     * higher rates, and historical events older than the invitation leave pending invitations untouched (#41).
      */
     public int withdrawPendingInvitationsForMaterialModification(UUID bookingId, BookingChanges changes) {
+        return withdrawPendingInvitationsForMaterialModification(bookingId, changes, null);
+    }
+
+    public int withdrawPendingInvitationsForMaterialModification(
+            UUID bookingId, BookingChanges changes, Instant eventOccurredAt) {
         Objects.requireNonNull(bookingId, "bookingId must not be null");
         if (changes == null || changes.isEmpty()) {
             return 0;
@@ -780,12 +926,14 @@ public class InvitationService {
 
         int withdrawnCount = 0;
         for (Invitation candidate : pending) {
-            if (!isMaterialForInvitation(candidate, changes, alwaysMaterial)) {
+            if (isEventOlderThanInvitation(eventOccurredAt, candidate)
+                    || !isMaterialForInvitation(candidate, changes, alwaysMaterial)) {
                 continue;
             }
             Invitation transitioned = transitionPendingIfEligible(
                     candidate.getId(),
-                    inv -> isMaterialForInvitation(inv, changes, alwaysMaterial),
+                    inv -> !isEventOlderThanInvitation(eventOccurredAt, inv)
+                            && isMaterialForInvitation(inv, changes, alwaysMaterial),
                     inv -> {
                         inv.setStatus(InvitationStatus.WITHDRAWN);
                         inv.setRespondedAt(now);
@@ -803,6 +951,12 @@ public class InvitationService {
                     withdrawnCount, bookingId);
         }
         return withdrawnCount;
+    }
+
+    private static boolean isEventOlderThanInvitation(Instant eventOccurredAt, Invitation invitation) {
+        return eventOccurredAt != null
+                && invitation.getCreatedAt() != null
+                && eventOccurredAt.isBefore(invitation.getCreatedAt());
     }
 
     private Invitation transitionPendingIfEligible(
@@ -1233,13 +1387,17 @@ public class InvitationService {
         }
     }
 
-    private record AcceptCommitResult(Invitation accepted, List<Invitation> superseded, Invitation replayed) {
-        static AcceptCommitResult accepted(Invitation accepted, List<Invitation> superseded) {
-            return new AcceptCommitResult(accepted, superseded == null ? List.of() : List.copyOf(superseded), null);
+    private record AcceptCommitResult(Invitation accepted, Invitation replayed, boolean alreadyAccepted) {
+        static AcceptCommitResult accepted(Invitation accepted) {
+            return new AcceptCommitResult(accepted, null, false);
+        }
+
+        static AcceptCommitResult alreadyAccepted(Invitation accepted) {
+            return new AcceptCommitResult(accepted, null, true);
         }
 
         static AcceptCommitResult replayed(Invitation replayed) {
-            return new AcceptCommitResult(null, List.of(), replayed);
+            return new AcceptCommitResult(null, replayed, false);
         }
     }
 
