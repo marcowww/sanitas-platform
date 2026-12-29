@@ -192,6 +192,50 @@ public class CarerServiceClient {
         }
     }
 
+    /**
+     * Releases every availability block held for a booking, using {@code internal:reconcile}.
+     * Returns the affected carer IDs; an empty list means nothing was held.
+     */
+    @Retry(name = "carer-service")
+    public List<UUID> releaseBookingBlocks(UUID bookingId) {
+        logger.info("Calling carer service to release availability for bookingId={}", bookingId);
+        String serviceJwt = serviceTokenProvider.getReconcilerToken();
+        try {
+            ReleaseResult result = webClient.put()
+                    .uri("/api/carers/availability/release")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header(HttpHeaders.AUTHORIZATION, SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
+                    .bodyValue(new UnblockAvailabilityRequest(bookingId, null))
+                    .retrieve()
+                    .bodyToMono(ReleaseResult.class)
+                    .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
+                    .block();
+            if (result == null || result.releasedCarerIds() == null) {
+                throw new CarerServiceException(
+                        "Carer service returned an empty release result", HttpStatus.BAD_GATEWAY.value(), null, null);
+            }
+            return result.releasedCarerIds();
+        } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
+            logger.error("Carer service rejected availability release for bookingId={} with HTTP status {}",
+                    bookingId, statusCode);
+            if (isRetryableStatus(statusCode)) {
+                throw new RetryableCarerServiceException("Failed to release carer availability", statusCode, null, e);
+            }
+            throw new CarerClientException("Failed to release carer availability", statusCode, null, e);
+        } catch (CarerServiceException e) {
+            throw e;
+        } catch (Exception e) {
+            logger.error("Error releasing availability for bookingId={}; exception type: {}",
+                    bookingId, e.getClass().getSimpleName());
+            throw new RetryableCarerServiceException(
+                    "Carer service request failed", HttpStatus.SERVICE_UNAVAILABLE.value(), null, e);
+        }
+    }
+
+    record ReleaseResult(List<UUID> releasedCarerIds) {
+    }
+
     // User-initiated removal unblock path (Dual-JWT, intentionally not gated by forward circuit breaker)
     @Retry(name = "carer-service")
     public void unblockAvailability(UUID carerId, UUID bookingId, String idempotencyKey) {

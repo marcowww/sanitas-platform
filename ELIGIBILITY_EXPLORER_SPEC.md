@@ -193,7 +193,7 @@ An optional compact activity strip can display verified milestones such as write
 | Booking to carers | `GET /api/read/shift/{bookingId}/eligible-carers` | Read projection; use carer IDs for highlights |
 | Update carer | `PUT /api/carers/{carerId}` | Body contains `updates` and `updateReason` |
 | Update booking | `PUT /api/bookings/{bookingId}` | Body contains `updates` and `modificationReason` |
-| Assign carer | `POST /api/booking-orchestration/assign-carer` | Requires booking ID, carer ID, booked-by value, start time, and end time |
+| Assign carer | `POST /api/booking-orchestration/assign-carer` | Requires booking ID and carer ID; admin or facility manager only |
 
 Example carer update:
 

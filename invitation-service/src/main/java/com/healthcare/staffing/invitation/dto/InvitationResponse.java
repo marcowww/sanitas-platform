@@ -4,6 +4,7 @@ import com.healthcare.staffing.invitation.domain.Invitation;
 import com.healthcare.staffing.invitation.domain.InvitationStatus;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -22,7 +23,11 @@ public record InvitationResponse(
         Instant respondedAt,
         String responseReason,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        BigDecimal offeredHourlyRate,
+        Instant shiftStartTime,
+        Instant shiftEndTime,
+        String shiftLocation
 ) {
     public InvitationResponse {
         softExclusionReasons = softExclusionReasons == null ? List.of() : List.copyOf(softExclusionReasons);
@@ -46,7 +51,11 @@ public record InvitationResponse(
                 invitation.getRespondedAt(),
                 invitation.getResponseReason(),
                 invitation.getCreatedAt(),
-                invitation.getUpdatedAt()
+                invitation.getUpdatedAt(),
+                invitation.getOfferedHourlyRate(),
+                invitation.getShiftStartTime(),
+                invitation.getShiftEndTime(),
+                invitation.getShiftLocation()
         );
     }
 }

@@ -86,16 +86,14 @@ public class BookingOrchestrationController {
     @PostMapping("/cancel-booking")
     public ResponseEntity<Map<String, Object>> cancelBooking(
             Authentication authentication,
-            @Valid @RequestBody OrchestratedCancelBookingRequest request,
-            @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey) {
+            @Valid @RequestBody OrchestratedCancelBookingRequest request) {
         logger.info("Received orchestrated booking cancellation request");
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
 
         UUID releasedCarerId = orchestrationService.cancelBooking(
                 principal,
                 request.getBookingId(),
-                request.getCancellationReason(),
-                idempotencyKey);
+                request.getCancellationReason());
 
         Map<String, Object> response = new HashMap<>();
         response.put("success", true);

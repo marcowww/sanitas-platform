@@ -1,5 +1,7 @@
 package com.healthcare.staffing.invitation.repository;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import org.springframework.dao.DataIntegrityViolationException;
 import com.healthcare.staffing.invitation.domain.Invitation;
 import com.healthcare.staffing.invitation.domain.InvitationIdempotencyRecord;
 import com.healthcare.staffing.invitation.domain.InvitationStatus;
@@ -106,5 +108,16 @@ class InvitationRepositoryJpaTest {
         InvitationIdempotencyRecord record = idempotencyRecordRepository.findById("idem-jpa-1").orElseThrow();
         assertTrue(record.matches("CREATE", "CREATE:abc123"));
         assertEquals(inv1.getId(), record.getInvitationId());
+    }
+
+    @Test
+    void reusingAnIdempotencyKeyFailsInsteadOfOverwritingTheRecord() {
+        idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
+                "shared-key", "CREATE", UUID.randomUUID(), "fingerprint-1", Instant.now()));
+        entityManager.clear();
+
+        assertThrows(DataIntegrityViolationException.class, () ->
+                idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
+                        "shared-key", "CREATE", UUID.randomUUID(), "fingerprint-2", Instant.now())));
     }
 }

@@ -1,5 +1,6 @@
 package com.healthcare.staffing.carer.service;
 
+import com.healthcare.staffing.carer.domain.CarerAvailabilityBlock;
 import com.healthcare.staffing.carer.domain.Carer;
 import com.healthcare.staffing.carer.dto.CarerResponse;
 import com.healthcare.staffing.carer.dto.CarerUpdates;
@@ -696,5 +697,41 @@ class CarerServiceIntegrationTest {
                 Instant.parse("2027-05-01T09:00:00Z"),
                 Instant.parse("2027-05-01T17:00:00Z"),
                 bookingId, key));
+    }
+
+    @Test
+    void releaseBookingBlocksIsReconcilerOnlyScopedToTheBookingAndSafeToRepeat() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = orgAdmin("admin-release", ORG_A);
+        Carer carer = carerService.createCarer(
+                admin, null,
+                "Release", "Carer", "release.carer@example.test", "+440000000010",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        UUID bookingId = UUID.randomUUID();
+        UUID otherBookingId = UUID.randomUUID();
+        Instant start = Instant.parse("2027-07-01T08:00:00Z");
+        Instant end = Instant.parse("2027-07-01T16:00:00Z");
+        carerService.blockAvailability(admin, carer.getId(), start, end, bookingId);
+        carerService.blockAvailability(admin, carer.getId(),
+                start.plus(java.time.Duration.ofDays(1)), end.plus(java.time.Duration.ofDays(1)), otherBookingId);
+
+        assertThrows(DomainForbiddenException.class,
+                () -> carerService.releaseBookingBlocks(admin, bookingId));
+
+        SanitasPrincipal reconciler = SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("booking-orchestration-reconciler")
+                .claim(SanitasJwtClaims.CLAIM_CLIENT_ID, "booking-orchestration-reconciler")
+                .claim(SanitasJwtClaims.CLAIM_SCOPE, SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build());
+        assertEquals(List.of(carer.getId()), carerService.releaseBookingBlocks(reconciler, bookingId));
+        assertEquals(List.of(), carerService.releaseBookingBlocks(reconciler, bookingId));
+        assertEquals(List.of(otherBookingId), availabilityBlockRepository.findByCarerId(carer.getId()).stream()
+                .map(CarerAvailabilityBlock::getBookingId).toList());
     }
 }

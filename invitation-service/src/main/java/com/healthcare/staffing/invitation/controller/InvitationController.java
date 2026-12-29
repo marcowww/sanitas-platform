@@ -9,6 +9,7 @@ import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import jakarta.validation.Valid;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -39,14 +40,29 @@ public class InvitationController {
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
             @Valid @RequestBody CreateInvitationRequest request) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
-        Invitation created = invitationService.createInvitation(
+        Invitation created;
+        try {
+            created = create(principal, request, idempotencyKey);
+        } catch (DataIntegrityViolationException e) {
+            if (idempotencyKey == null) {
+                throw e;
+            }
+            // Lost a race with a request using the same key or carer. The failed transaction has rolled
+            // back, so run again: it now replays the winner, or reports the key or duplicate conflict.
+            created = create(principal, request, idempotencyKey);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(InvitationResponse.from(created, principal));
+    }
+
+    private Invitation create(
+            SanitasPrincipal principal, CreateInvitationRequest request, String idempotencyKey) {
+        return invitationService.createInvitation(
                 principal,
                 request.getBookingId(),
                 request.getCarerId(),
                 request.getMessage(),
                 request.getExpiresAt(),
                 idempotencyKey);
-        return ResponseEntity.status(HttpStatus.CREATED).body(InvitationResponse.from(created, principal));
     }
 
     @GetMapping("/{invitationId}")

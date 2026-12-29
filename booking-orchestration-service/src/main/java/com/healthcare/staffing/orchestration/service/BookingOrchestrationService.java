@@ -91,7 +91,7 @@ public class BookingOrchestrationService {
         // Preflight 2: load authoritative shift state & verify D-17 hard eligibility + booked overlaps
         BookingSummary preflightBooking;
         try {
-            preflightBooking = bookingServiceClient.getBooking(bookingId);
+            preflightBooking = loadBookingForAssignment(principal, bookingId, carerId);
         } catch (BookingServiceClient.BookingServiceException e) {
             logger.error("Booking preflight lookup failed for bookingId={} with HTTP status {}",
                     bookingId, e.getStatusCode());
@@ -136,7 +136,7 @@ public class BookingOrchestrationService {
 
         try {
             // Phase 1b: Load authoritative shift times and verify the assignment is still owned by this carer
-            BookingSummary booking = bookingServiceClient.getBooking(bookingId);
+            BookingSummary booking = loadBookingForAssignment(principal, bookingId, carerId);
             if (!"BOOKED".equals(booking.status()) || !carerId.equals(booking.assignedCarerId())) {
                 logger.warn("Booking {} changed state before availability blocking (status={}); skipping compensation",
                         bookingId, booking.status());
@@ -147,21 +147,24 @@ public class BookingOrchestrationService {
                         null);
             }
 
-            // Re-verify hard eligibility against the now-locked booking in case an OPEN edit raced before /book
-            try {
-                enforceHardEligibility(carer, List.of(), booking, true);
-            } catch (DomainConflictException eligibilityRaceConflict) {
-                logger.warn("Locked booking {} failed post-book hard eligibility recheck; rolling back booking", bookingId);
-                rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
-                throw eligibilityRaceConflict;
+            // Re-verify hard eligibility against the now-locked booking in case an OPEN edit raced before /book.
+            // Skipped on replay: the carer may have changed since a successful assignment, and undoing it here
+            // would leave their availability block behind. A block that was never created is still refused
+            // by carer-service below.
+            if (!isPotentialIdempotentReplay) {
+                try {
+                    enforceHardEligibility(carer, List.of(), booking, true);
+                } catch (DomainConflictException eligibilityRaceConflict) {
+                    logger.warn("Locked booking {} failed post-book hard eligibility recheck; rolling back booking", bookingId);
+                    rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
+                    throw eligibilityRaceConflict;
+                }
             }
 
             // Phase 2: Block carer availability using authoritative shift times
             logger.info("Blocking carer availability for bookingId={}", bookingId);
             carerServiceClient.blockAvailability(
                     carerId, bookingId, booking.startTime(), booking.endTime(), blockKey);
-
-            logger.info("Successfully completed carer assignment orchestration for bookingId={}", bookingId);
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1b failed after Phase 1 succeeded - rollback phase 1 using reconciler credentials
             logger.error("Failed to load authoritative booking details for bookingId={}; initiating booking rollback", bookingId);
@@ -189,6 +192,50 @@ public class BookingOrchestrationService {
             rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
             throw e;
         }
+
+        releaseBlockIfAssignmentEnded(principal, bookingId, carerId, rollbackUnblockKey);
+        logger.info("Successfully completed carer assignment orchestration for bookingId={}", bookingId);
+    }
+
+    /**
+     * A cancellation or pullout can commit between the booking check and the availability block, and
+     * would not see a block that did not exist yet. Re-read and release it in that case.
+     */
+    private void releaseBlockIfAssignmentEnded(
+            SanitasPrincipal principal, UUID bookingId, UUID carerId, String rollbackUnblockKey) {
+        BookingSummary current;
+        try {
+            current = loadBookingForAssignment(principal, bookingId, carerId);
+        } catch (BookingServiceClient.BookingServiceException | ServiceTokenAcquisitionException e) {
+            // The assignment and its block are committed; only this safety re-read failed
+            logger.warn("Could not re-check bookingId={} after blocking availability", bookingId);
+            return;
+        }
+        boolean stillAssigned = carerId.equals(current.assignedCarerId())
+                && ("BOOKED".equals(current.status()) || "COMPLETED".equals(current.status()));
+        if (stillAssigned) {
+            return;
+        }
+        logger.warn("Booking {} stopped being assigned while availability was blocked; releasing the block", bookingId);
+        reconcilePossibleAvailabilityBlock(carerId, bookingId, rollbackUnblockKey);
+        throw new OrchestrationException(
+                "Booking assignment is no longer active for this carer",
+                HttpStatus.CONFLICT.value(),
+                ConflictReasonCodes.SHIFT_NOT_OPEN,
+                null);
+    }
+
+    /**
+     * A carer's own token cannot read a shift that is cancelled or booked by someone else, which would
+     * turn "shift not open" into a 403. Read with the service credential and check tenancy here.
+     */
+    private BookingSummary loadBookingForAssignment(SanitasPrincipal principal, UUID bookingId, UUID carerId) {
+        if (principal.isOrgAdmin() || principal.isFacilityManager()) {
+            return bookingServiceClient.getBooking(bookingId);
+        }
+        BookingSummary booking = bookingServiceClient.getBookingAsReconciler(bookingId);
+        principal.requireCanOrchestrateBookingForCarer(booking.organisationId(), booking.facilityId(), carerId);
+        return booking;
     }
 
     private void enforceHardEligibility(
@@ -394,19 +441,16 @@ public class BookingOrchestrationService {
     }
 
     /**
-     * Orchestrates booking cancellation and releases any committed carer availability block
-     * in {@code carer-service} so cancelling a {@code BOOKED} shift does not leave the carer
-     * permanently blocked in {@code carer_db} (part of #9).
+     * Orchestrates booking cancellation and releases any availability block held for the booking
+     * in {@code carer-service} (part of #9). Safe to retry: an already cancelled booking skips
+     * straight to the release, which is found by booking ID because cancellation clears the carer.
      *
-     * @return the previously assigned carer ID whose block was released, or {@code null} if the shift was {@code OPEN}
+     * @return the carer whose block was released, or {@code null} if no block was held
      */
     public UUID cancelBooking(
-            SanitasPrincipal principal, UUID bookingId, String cancellationReason, String rawIdempotencyKey) {
+            SanitasPrincipal principal, UUID bookingId, String cancellationReason) {
         Objects.requireNonNull(principal, "principal must not be null");
         principal.auditActor();
-
-        String rootKey = IdempotencyKeys.resolveOrGenerateRootKey(rawIdempotencyKey);
-        String unblockKey = IdempotencyKeys.derive(rootKey, ":cancel-unblock");
 
         logger.info("Starting booking cancellation orchestration for bookingId={}", bookingId);
 
@@ -421,49 +465,33 @@ public class BookingOrchestrationService {
         }
 
         principal.requireCanManageFacility(booking.organisationId(), booking.facilityId());
-        UUID assignedCarerId = booking.assignedCarerId();
 
-        try {
-            bookingServiceClient.cancelBooking(bookingId, cancellationReason);
-        } catch (BookingServiceClient.RetryableBookingServiceException e) {
-            logger.error("Critical: booking cancellation failed with uncertain outcome for bookingId={}; manual intervention required", bookingId);
-            throw new OrchestrationException(
-                    "Booking cancellation outcome is unknown after downstream failure. Manual intervention required.",
-                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                    true,
-                    e);
-        } catch (BookingServiceClient.BookingServiceException e) {
-            logger.error("Booking service rejected cancellation for bookingId={} with HTTP status {}",
-                    bookingId, e.getStatusCode());
-            throw new OrchestrationException(
-                    "Failed to cancel booking: " + e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
-        }
-
-        if (assignedCarerId == null) {
-            logger.info("Cancelled OPEN bookingId={}; no carer availability block to release", bookingId);
-            return null;
-        }
-
-        try {
-            carerServiceClient.reconcileUnblockAvailability(assignedCarerId, bookingId, unblockKey);
-            logger.info("Released carer availability block after cancelling BOOKED bookingId={}", bookingId);
-            return assignedCarerId;
-        } catch (CarerServiceClient.CarerClientException e) {
-            if (e.getStatusCode() == HttpStatus.NOT_FOUND.value()) {
-                logger.warn("Availability block already absent after cancelling bookingId={}; treating unblock as satisfied", bookingId);
-                return assignedCarerId;
+        if (!"CANCELLED".equals(booking.status())) {
+            try {
+                bookingServiceClient.cancelBooking(bookingId, cancellationReason);
+            } catch (BookingServiceClient.RetryableBookingServiceException e) {
+                logger.error("Critical: booking cancellation failed with uncertain outcome for bookingId={}", bookingId);
+                throw new OrchestrationException(
+                        "Booking cancellation outcome is unknown after downstream failure. Retry this request.",
+                        HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                        true,
+                        e);
+            } catch (BookingServiceClient.BookingServiceException e) {
+                logger.error("Booking service rejected cancellation for bookingId={} with HTTP status {}",
+                        bookingId, e.getStatusCode());
+                throw new OrchestrationException(
+                        "Failed to cancel booking: " + e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
             }
-            logger.error("Critical: bookingId={} was cancelled but releasing carer availability block failed (HTTP {}); manual intervention required",
-                    bookingId, e.getStatusCode());
-            throw new OrchestrationException(
-                    "Booking was cancelled but releasing carer availability block failed. Manual intervention required.",
-                    HttpStatus.INTERNAL_SERVER_ERROR.value(),
-                    true,
-                    e);
+        }
+
+        try {
+            List<UUID> released = carerServiceClient.releaseBookingBlocks(bookingId);
+            logger.info("Released {} availability block(s) for cancelled bookingId={}", released.size(), bookingId);
+            return released.isEmpty() ? null : released.getFirst();
         } catch (Exception e) {
-            logger.error("Critical: bookingId={} was cancelled but releasing carer availability block failed; manual intervention required", bookingId);
+            logger.error("Critical: bookingId={} was cancelled but releasing carer availability block failed", bookingId);
             throw new OrchestrationException(
-                    "Booking was cancelled but releasing carer availability block failed. Manual intervention required.",
+                    "Booking was cancelled but releasing carer availability block failed. Retry this request.",
                     HttpStatus.INTERNAL_SERVER_ERROR.value(),
                     true,
                     e);

@@ -1,5 +1,6 @@
 package com.healthcare.staffing.invitation.service;
 
+import com.healthcare.staffing.shared.events.invitation.InvitationExpired;
 import com.healthcare.staffing.invitation.client.BookingLookupClient;
 import com.healthcare.staffing.invitation.client.CarerLookupClient;
 import com.healthcare.staffing.invitation.domain.Invitation;
@@ -349,5 +350,65 @@ class InvitationServiceTest {
         when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
         assertThrows(DomainForbiddenException.class, () -> invitationService.listShiftInvitations(
                 facilityManager(ORG_A, FAC_2), bookingId, null, 0, 20));
+    }
+
+    private Invitation pendingExpiringAt(UUID bookingId, UUID carerId, Instant expiresAt) {
+        return new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, bookingId, carerId,
+                new BigDecimal("35.00"), "Msg", List.of(), expiresAt, "fm-sub-1", NOW.minus(Duration.ofDays(1)));
+    }
+
+    @Test
+    void createExpiresOverdueInvitationsFirstAndKeepsTheShiftDetailsAsOffered() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation overdue = pendingExpiringAt(bookingId, carerId, NOW);
+        Invitation live = pendingExpiringAt(bookingId, UUID.randomUUID(), NOW.plusSeconds(60));
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
+                .thenReturn(List.of(overdue, live));
+        when(invitationRepository.saveAllAndFlush(List.of(overdue))).thenReturn(List.of(overdue));
+        when(invitationRepository.saveAndFlush(any(Invitation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Invitation created = invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, null, null, null);
+
+        assertEquals(InvitationStatus.EXPIRED, overdue.getStatus());
+        assertEquals(InvitationStatus.PENDING, live.getStatus());
+        assertEquals(SHIFT_START, created.getShiftStartTime());
+        assertEquals(SHIFT_END, created.getShiftEndTime());
+        assertEquals("London", created.getShiftLocation());
+        InvitationResponse response = InvitationResponse.from(created, carerPrincipal(ORG_A, carerId));
+        assertEquals(new BigDecimal("38.50"), response.offeredHourlyRate());
+        assertEquals("London", response.shiftLocation());
+
+        ArgumentCaptor<Object> events = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate, times(2)).send(eq(InvitationService.INVITATION_EVENTS_TOPIC), any(), events.capture());
+        InvitationExpired expired = assertInstanceOf(InvitationExpired.class, events.getAllValues().getFirst());
+        assertEquals(overdue.getId(), expired.getInvitationId());
+        assertInstanceOf(InvitationCreated.class, events.getAllValues().getLast());
+    }
+
+    @Test
+    void rejectedCreateDoesNotPublishAnExpiryThatWillBeRolledBack() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation overdue = pendingExpiringAt(bookingId, UUID.randomUUID(), NOW.minusSeconds(1));
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
+                .thenReturn(List.of(overdue));
+        when(invitationRepository.saveAllAndFlush(List.of(overdue))).thenReturn(List.of(overdue));
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(true);
+
+        assertThrows(DomainConflictException.class, () -> invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, null, null, null));
+        verifyNoInteractions(kafkaTemplate);
     }
 }

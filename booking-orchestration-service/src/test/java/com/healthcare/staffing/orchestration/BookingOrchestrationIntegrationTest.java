@@ -274,7 +274,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.carerId").value(carerId.toString()));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(3, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-01-15T08:00:00Z")))
@@ -311,7 +311,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.carerId").value(carerId.toString()));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(3, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-02-10T09:00:00Z")))
@@ -349,7 +349,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.success").value(true));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(3, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-03-20T07:00:00Z")))
@@ -961,7 +961,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.verify(3, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":book")));
-        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(3, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(3, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":block")));
     }
@@ -1928,7 +1928,8 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(carerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
-        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+        // One orchestrator token, plus one reconciler token for the carer's booking reads
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/oauth2/token")));
 
         // Direct CARER self-pullout on remove-carer remains allowed (Q-08)
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
@@ -2262,12 +2263,11 @@ class BookingOrchestrationIntegrationTest {
                         """.formatted(bookingId, ORG_A, FAC_1, carerId))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/cancel"))
                 .willReturn(okJson("{\"id\":\"" + bookingId + "\",\"status\":\"CANCELLED\"}")));
-        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
-                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/availability/release"))
+                .willReturn(okJson("{\"releasedCarerIds\":[\"" + carerId + "\"]}")));
 
         mockMvc.perform(post("/api/booking-orchestration/cancel-booking")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
-                        .header(IdempotencyKeys.HEADER_NAME, "cancel-key-booked")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"bookingId\":\"" + bookingId + "\",\"cancellationReason\":\"Ward closed\"}"))
                 .andExpect(status().isOk())
@@ -2275,9 +2275,9 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.releasedCarerId").value(carerId.toString()));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/cancel")));
-        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/availability/release"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(reconcilerToken)))
-                .withHeader(IdempotencyKeys.HEADER_NAME, equalTo("cancel-key-booked:cancel-unblock")));
+                .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString()))));
 
         // Downstream 409 TIMESHEET_ALREADY_SUBMITTED propagates cleanly without unblocking
         UUID timesheetBookingId = UUID.randomUUID();
@@ -2310,7 +2310,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.reasonCode").value("TIMESHEET_ALREADY_SUBMITTED"));
 
-        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/unblock")));
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/availability/release")));
     }
 
     @TestConfiguration

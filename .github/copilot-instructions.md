@@ -11,7 +11,7 @@ This is a multi-module Java healthcare staffing platform with separate read and 
 - **CQRS Enforced**: Read/write models are completely separate
 - **Event-Driven**: Write services publish events via Kafka; some orchestration uses HTTP
 - **Asynchronous Reads**: Redis projections can lag or diverge when publication or processing fails
-- **Domain Events**: Services publish distinct event types; existing payloads are not uniformly typed or versioned
+- **Domain Events**: Services publish distinct event types; booking, carer and invitation events use typed, versioned v1 envelopes
 - **Read Models**: Redis stores projections for the read API
 
 ## Module Structure
@@ -20,10 +20,12 @@ This is a multi-module Java healthcare staffing platform with separate read and 
 - `carer-service/`: Write-side carer management (Port 8002, PostgreSQL)  
 - `view-maintenance-service/`: Event processor (Port 8003, Redis projections)
 - `read-api-service/`: Read-only API (Port 8004, Redis queries)
-- `booking-orchestration-service/`: Coordinates booking and carer operations over HTTP
+- `booking-orchestration-service/`: Coordinates booking and carer operations over HTTP (Port 8005)
+- `invitation-service/`: Write-side shift invitations (Port 8006, PostgreSQL)
+- `dev-auth-server/`: Local-only synthetic identity provider (Port 8009)
 
 ## Key Technologies
-- Java 25 LTS, Spring Boot 4.1.3 (Jackson 3, Spring Kafka 4, Hibernate 7), Gradle 9.9.3
+- Java 25 LTS, Spring Boot 4.2.1 (Jackson 3, Spring Kafka 4, Hibernate 7), Gradle 9.9.4
 - Apache Kafka 4 (KRaft mode) for event streaming
 - Redis 8 for read projections
 - PostgreSQL 18 for write-side persistence
@@ -40,13 +42,13 @@ These are goals for changes, not guarantees about all existing code.
 6. **Configuration**: Use application.yml for configuration with environment-specific overrides
 
 ## Domain Rules
-- Current projection rules check grade and qualifications, with mock distance and visa checks; full availability rules are not implemented
+- Eligibility follows D-17 (`ROADMAP.md`): hard rules (organisation, status, grade, qualifications, work authorisation, catchment, booked overlap) and overridable soft preferences
 - Booking states include OPEN, BOOKED, CANCELLED and COMPLETED; check which transitions are implemented
 - Redis projections support fast reads but may lag or require recovery
 
 ## Development Workflow
 1. Inspect the target environment before starting infrastructure; the Compose configuration uses fixed container names and ports.
-2. Check build prerequisites. Use the repository's Gradle wrapper (Gradle 9.9.3) and Java 25 LTS.
+2. Check build prerequisites. Use the repository's Gradle wrapper (Gradle 9.9.4) and Java 25 LTS.
 3. Use synthetic data and isolated resources for local scenarios.
 4. Run relevant tests where possible and report exact results and limitations.
 

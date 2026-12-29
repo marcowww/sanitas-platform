@@ -283,51 +283,131 @@ class BookingOrchestrationServiceTest {
     }
 
     @Test
-    void cancelBooking_BookedReleasesAvailabilityBlockAndOpenSkipsCarerService() {
+    void cancelBooking_ReleasesByBookingIdForBookedAndOpenShifts() {
         UUID bookedId = UUID.randomUUID();
         UUID openId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
         when(bookingServiceClient.getBooking(bookedId)).thenReturn(bookingSummary(bookedId, "BOOKED", carerId));
-        UUID released = orchestrationService.cancelBooking(adminPrincipal(), bookedId, "Ward closed", "cancel-key-1");
-        assertEquals(carerId, released);
+        when(carerServiceClient.releaseBookingBlocks(bookedId)).thenReturn(List.of(carerId));
+        assertEquals(carerId, orchestrationService.cancelBooking(adminPrincipal(), bookedId, "Ward closed"));
         verify(bookingServiceClient).cancelBooking(bookedId, "Ward closed");
-        verify(carerServiceClient).reconcileUnblockAvailability(carerId, bookedId, "cancel-key-1:cancel-unblock");
 
+        // An OPEN shift still releases: an assignment may have blocked between the read and the cancel
         when(bookingServiceClient.getBooking(openId)).thenReturn(bookingSummary(openId, "OPEN", null));
-        UUID releasedOpen = orchestrationService.cancelBooking(adminPrincipal(), openId, "No longer needed", "cancel-key-2");
-        assertNull(releasedOpen);
+        when(carerServiceClient.releaseBookingBlocks(openId)).thenReturn(List.of());
+        assertNull(orchestrationService.cancelBooking(adminPrincipal(), openId, "No longer needed"));
         verify(bookingServiceClient).cancelBooking(openId, "No longer needed");
-        verifyNoMoreInteractions(carerServiceClient);
     }
 
     @Test
-    void cancelBooking_PreservesTimesheetReasonCodeAndSurfacesUnknownWhenUnblockFails() {
+    void cancelBooking_CanBeRetriedAfterTheReleaseFailed() {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
+        when(bookingServiceClient.getBooking(bookingId)).thenReturn(
+                bookingSummary(bookingId, "BOOKED", carerId), bookingSummary(bookingId, "CANCELLED", null));
+        when(carerServiceClient.releaseBookingBlocks(bookingId))
+                .thenThrow(new CarerServiceClient.RetryableCarerServiceException("Carer service down", 503, null))
+                .thenReturn(List.of(carerId));
 
-        when(bookingServiceClient.getBooking(bookingId)).thenReturn(bookingSummary(bookingId, "BOOKED", carerId));
+        BookingOrchestrationService.OrchestrationException first = assertThrows(
+                BookingOrchestrationService.OrchestrationException.class,
+                () -> orchestrationService.cancelBooking(adminPrincipal(), bookingId, "Ward closed"));
+        assertTrue(first.isUnknownOutcome());
+
+        assertEquals(carerId, orchestrationService.cancelBooking(adminPrincipal(), bookingId, "Ward closed"));
+        verify(bookingServiceClient, times(1)).cancelBooking(bookingId, "Ward closed");
+    }
+
+    @Test
+    void cancelBooking_PreservesTimesheetReasonCodeWithoutReleasingAnything() {
+        UUID bookingId = UUID.randomUUID();
+        when(bookingServiceClient.getBooking(bookingId))
+                .thenReturn(bookingSummary(bookingId, "BOOKED", UUID.randomUUID()));
         doThrow(new BookingServiceClient.BookingClientException(
                 "Timesheet already submitted", 409, ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED, null))
                 .when(bookingServiceClient).cancelBooking(bookingId, "Too late");
 
-        BookingOrchestrationService.OrchestrationException conflictEx = assertThrows(
+        BookingOrchestrationService.OrchestrationException conflict = assertThrows(
                 BookingOrchestrationService.OrchestrationException.class,
-                () -> orchestrationService.cancelBooking(adminPrincipal(), bookingId, "Too late", "cancel-ts"));
-        assertEquals(409, conflictEx.getStatusCode());
-        assertEquals(ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED, conflictEx.getReasonCode());
+                () -> orchestrationService.cancelBooking(adminPrincipal(), bookingId, "Too late"));
+        assertEquals(409, conflict.getStatusCode());
+        assertEquals(ConflictReasonCodes.TIMESHEET_ALREADY_SUBMITTED, conflict.getReasonCode());
         verifyNoInteractions(carerServiceClient);
+    }
 
-        reset(bookingServiceClient);
+    @Test
+    void assignCarer_ReplayDoesNotUndoASuccessfulAssignmentWhenTheCarerHasSinceBeenSuspended() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        CarerSummary suspended = new CarerSummary(
+                carerId, ORG_A, "RN", List.of("BLS"), "London", 51.5074, -0.1278, "CITIZEN", 30, "SUSPENDED");
+        when(carerServiceClient.getCarer(carerId)).thenReturn(suspended);
         when(bookingServiceClient.getBooking(bookingId)).thenReturn(bookingSummary(bookingId, "BOOKED", carerId));
-        doThrow(new CarerServiceClient.RetryableCarerServiceException("Carer service down", 503, null))
-                .when(carerServiceClient).reconcileUnblockAvailability(carerId, bookingId, "cancel-fail:cancel-unblock");
 
-        BookingOrchestrationService.OrchestrationException unknownEx = assertThrows(
+        assertDoesNotThrow(
+                () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, "replay"));
+
+        verify(carerServiceClient).blockAvailability(carerId, bookingId, START, END, "replay:block");
+        verify(bookingServiceClient, never()).reconcilePulloutCarer(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void assignCarer_ReleasesTheBlockWhenTheShiftIsCancelledWhileBlocking() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(bookingServiceClient.getBooking(bookingId)).thenReturn(
+                bookingSummary(bookingId, "OPEN", null),
+                bookingSummary(bookingId, "BOOKED", carerId),
+                bookingSummary(bookingId, "CANCELLED", null));
+
+        BookingOrchestrationService.OrchestrationException ex = assertThrows(
                 BookingOrchestrationService.OrchestrationException.class,
-                () -> orchestrationService.cancelBooking(adminPrincipal(), bookingId, "Ward closed", "cancel-fail"));
-        assertEquals(500, unknownEx.getStatusCode());
-        assertTrue(unknownEx.isUnknownOutcome());
+                () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, "race"));
+
+        assertEquals(409, ex.getStatusCode());
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN, ex.getReasonCode());
+        verify(carerServiceClient).reconcileUnblockAvailability(carerId, bookingId, "race:rollback-unblock");
+    }
+
+    @Test
+    void assignCarer_StillSucceedsWhenOnlyThePostBlockReadFails() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(bookingServiceClient.getBooking(bookingId))
+                .thenReturn(bookingSummary(bookingId, "OPEN", null), bookingSummary(bookingId, "BOOKED", carerId))
+                .thenThrow(new BookingServiceClient.RetryableBookingServiceException("Timeout", 503, null));
+
+        assertDoesNotThrow(
+                () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, "reread"));
+        verify(bookingServiceClient, never()).reconcilePulloutCarer(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void assignCarer_CarerGetsShiftNotOpenNotForbiddenForATakenShiftAndForbiddenAcrossOrganisations() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(bookingServiceClient.getBookingAsReconciler(bookingId))
+                .thenReturn(bookingSummary(bookingId, "BOOKED", UUID.randomUUID()));
+
+        DomainConflictException taken = assertThrows(DomainConflictException.class,
+                () -> orchestrationService.assignCarerToBooking(carerPrincipal(carerId), bookingId, carerId, "taken"));
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN, taken.getReasonCode());
+
+        when(bookingServiceClient.getBookingAsReconciler(bookingId)).thenReturn(new BookingSummary(
+                bookingId, UUID.randomUUID(), FAC_1, START, END, "RN", new BigDecimal("35.00"),
+                "London", 51.5150, -0.1410, List.of("BLS"), "OPEN", null));
+        assertThrows(DomainForbiddenException.class,
+                () -> orchestrationService.assignCarerToBooking(carerPrincipal(carerId), bookingId, carerId, "foreign"));
+
+        verify(bookingServiceClient, never()).getBooking(any());
+        verify(bookingServiceClient, never()).bookCarer(any(), any(), any());
     }
 
     @Test

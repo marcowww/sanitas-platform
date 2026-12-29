@@ -195,4 +195,30 @@ class InvitationControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.SHIFT_ALREADY_STARTED));
     }
+
+    @Test
+    void createRunsAgainAfterLosingAKeyRaceSoTheCallerGetsTheWinningResult() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID invitationId = UUID.randomUUID();
+        Invitation winner = new Invitation(
+                invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
+                new BigDecimal("35.00"), null, List.of(), Instant.parse("2027-05-02T08:00:00Z"),
+                "user-facility_manager", Instant.parse("2027-05-01T08:00:00Z"));
+        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID), any(), any(), eq("race-key")))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"))
+                .thenReturn(winner);
+
+        mockMvc.perform(post("/api/invitations")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .header("Idempotency-Key", "race-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s"
+                                }
+                                """.formatted(bookingId, CARER_ID)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(invitationId.toString()));
+    }
 }

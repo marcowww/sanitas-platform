@@ -26,6 +26,7 @@ import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import com.healthcare.staffing.shared.events.invitation.InvitationCreated;
+import com.healthcare.staffing.shared.events.invitation.InvitationExpired;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.slf4j.Logger;
@@ -64,6 +65,7 @@ public class InvitationService {
     private static final Duration MAX_EXPIRY_WINDOW = Duration.ofDays(7);
     private static final int MAX_PAGE_SIZE = 100;
     private static final String OPERATION_CREATE = "CREATE";
+    private static final String EXPIRY_ACTOR = "SYSTEM:invitation-service";
     private static final String IDEMPOTENCY_CONFLICT_MESSAGE =
             "Idempotency-Key was already used with different request parameters";
     private static final Sort DEFAULT_LIST_SORT = Sort.by(
@@ -198,6 +200,9 @@ public class InvitationService {
                     "Carer has an overlapping committed booking during this shift");
         }
 
+        // No scheduled expiry job yet (#41), so overdue rows must stop counting here
+        List<Invitation> expired = expireOverdueInvitations(bookingId, now);
+
         // Spam caps (Q-06): max 1 active PENDING per (bookingId, carerId) and max N active PENDING per shift
         if (invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING)) {
             throw DomainConflictException.withReasonCode(
@@ -226,6 +231,7 @@ public class InvitationService {
                 resolvedExpiresAt,
                 actor,
                 now);
+        invitation.recordShiftSnapshot(booking.startTime(), booking.endTime(), booking.location());
 
         Invitation saved = invitationRepository.saveAndFlush(invitation);
 
@@ -233,6 +239,9 @@ public class InvitationService {
             idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
                     idempotencyKey, OPERATION_CREATE, saved.getId(), fingerprint, now));
         }
+
+        // Published only now, so a rejected request cannot announce an expiry that was rolled back
+        expired.forEach(overdue -> publishExpired(overdue, now));
 
         InvitationCreated event = new InvitationCreated(
                 saved.getId(),
@@ -247,6 +256,38 @@ public class InvitationService {
         kafkaTemplate.send(INVITATION_EVENTS_TOPIC, saved.getId().toString(), event);
         logger.info("Created invitationId={} for bookingId={}", saved.getId(), saved.getBookingId());
         return saved;
+    }
+
+    private List<Invitation> expireOverdueInvitations(UUID bookingId, Instant now) {
+        List<Invitation> overdue = invitationRepository
+                .findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING).stream()
+                .filter(invitation -> !invitation.getExpiresAt().isAfter(now))
+                .toList();
+        if (overdue.isEmpty()) {
+            return overdue;
+        }
+        overdue.forEach(invitation -> {
+            invitation.setStatus(InvitationStatus.EXPIRED);
+            invitation.setUpdatedAt(now);
+            invitation.setUpdatedBy(EXPIRY_ACTOR);
+        });
+        // Flush before inserting: the pending-invitation unique index must see the old rows as expired
+        return invitationRepository.saveAllAndFlush(overdue);
+    }
+
+    private void publishExpired(Invitation invitation, Instant expiredAt) {
+        kafkaTemplate.send(
+                INVITATION_EVENTS_TOPIC,
+                invitation.getId().toString(),
+                new InvitationExpired(
+                        invitation.getId(),
+                        invitation.getBookingId(),
+                        invitation.getCarerId(),
+                        invitation.getOrganisationId(),
+                        invitation.getFacilityId(),
+                        expiredAt,
+                        invitation.aggregateVersion(),
+                        EXPIRY_ACTOR));
     }
 
     @Transactional(readOnly = true)

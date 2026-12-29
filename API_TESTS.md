@@ -92,34 +92,6 @@ curl -X PUT http://localhost:8002/api/carers/{carerId} \\
   }'
 ```
 
-### Update Carer Availability
-```bash
-curl -X POST http://localhost:8002/api/carers/{carerId}/availability \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "availabilitySlots": [
-      {
-        "date": "2025-08-20",
-        "startTime": "08:00",
-        "endTime": "20:00",
-        "available": true
-      },
-      {
-        "date": "2025-08-21",
-        "startTime": "08:00",
-        "endTime": "16:00",
-        "available": true
-      },
-      {
-        "date": "2025-08-22",
-        "startTime": "00:00",
-        "endTime": "23:59",
-        "available": false
-      }
-    ]
-  }'
-```
-
 ## 3. Booking Management (Write Operations)
 
 ### Create Day Shift Booking

@@ -122,14 +122,30 @@ public class BookingServiceClient {
     // times for a booking that just transitioned to BOOKED.
     @Retry(name = "booking-service")
     public BookingSummary getBooking(UUID bookingId) {
+        return executeGetBooking(bookingId, false);
+    }
+
+    /**
+     * Reads a booking with {@code internal:reconcile} instead of the caller's token. The caller of this
+     * method must check the result against the user's tenancy.
+     */
+    @Retry(name = "booking-service")
+    public BookingSummary getBookingAsReconciler(UUID bookingId) {
+        return executeGetBooking(bookingId, true);
+    }
+
+    private BookingSummary executeGetBooking(UUID bookingId, boolean useReconcilerToken) {
         logger.info("Calling booking service to load authoritative shift details for bookingId={}", bookingId);
 
-        String serviceJwt = serviceTokenProvider.getOrchestratorToken();
+        String serviceJwt = useReconcilerToken
+                ? serviceTokenProvider.getReconcilerToken()
+                : serviceTokenProvider.getOrchestratorToken();
         BookingSummary booking;
         try {
             booking = webClient.get()
                     .uri("/api/bookings/{bookingId}", bookingId)
-                    .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
+                    .header(useReconcilerToken ? HttpHeaders.AUTHORIZATION : SanitasJwtClaims.SERVICE_AUTH_HEADER,
+                            SanitasJwtClaims.BEARER_PREFIX + serviceJwt)
                     .retrieve()
                     .bodyToMono(BookingSummary.class)
                     .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))

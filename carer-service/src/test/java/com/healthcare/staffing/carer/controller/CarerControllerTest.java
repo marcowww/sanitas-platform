@@ -1002,4 +1002,26 @@ class CarerControllerTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP));
     }
+
+    @Test
+    void releaseByBookingRequiresTheReconcileScope() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        when(carerService.releaseBookingBlocks(any(SanitasPrincipal.class), eq(bookingId)))
+                .thenReturn(List.of(carerId));
+        String body = "{\"bookingId\":\"" + bookingId + "\"}";
+
+        mockMvc.perform(put("/api/carers/availability/release")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/carers/availability/release")
+                        .with(jwtWithAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.releasedCarerIds[0]").value(carerId.toString()));
+    }
 }

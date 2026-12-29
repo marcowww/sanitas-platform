@@ -137,6 +137,21 @@ public class CarerController {
         return ResponseEntity.noContent().build();
     }
 
+    @PutMapping("/availability/release")
+    public ResponseEntity<ReleaseBlocksResponse> releaseBookingBlocks(
+            Authentication authentication,
+            @Valid @RequestBody ReleaseBlocksRequest request) {
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+        return ResponseEntity.ok(new ReleaseBlocksResponse(
+                carerService.releaseBookingBlocks(principal, request.bookingId())));
+    }
+
+    public record ReleaseBlocksRequest(@NotNull(message = "bookingId is required") UUID bookingId) {
+    }
+
+    public record ReleaseBlocksResponse(List<UUID> releasedCarerIds) {
+    }
+
     @GetMapping("/{carerId}/availability/blocks")
     public ResponseEntity<List<CarerAvailabilityBlockResponse>> getCarerAvailabilityBlocks(
             Authentication authentication,

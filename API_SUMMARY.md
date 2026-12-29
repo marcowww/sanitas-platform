@@ -9,6 +9,7 @@ This document provides a comprehensive API reference for integrating with the He
 - **Booking Service**: Port 8001 - `/api/bookings`
 - **Carer Service**: Port 8002 - `/api/carers`
 - **Booking Orchestration Service**: Port 8005 - `/api/booking-orchestration`
+- **Invitation Service**: Port 8006 - `/api/invitations`
 
 ### Read Services (Query Side)
 - **Read API Service**: Port 8004 - `/api/read`
@@ -22,6 +23,7 @@ Booking Service:               http://127.0.0.1:8001
 Carer Service:                 http://127.0.0.1:8002
 Read API Service:              http://127.0.0.1:8004
 Booking Orchestration Service: http://127.0.0.1:8005
+Invitation Service:            http://127.0.0.1:8006
 Dev Auth Server (local only):  http://127.0.0.1:8009
 ```
 
@@ -241,42 +243,28 @@ Content-Type: application/json
 **Response**: `200 OK` (Returns updated `CarerResponse`; allowed values: `ACTIVE`, `INACTIVE`, `SUSPENDED`. Also supported via `updates.status` on `PUT /api/carers/{carerId}`.)
 
 - **Availability rules**: Non-`ACTIVE` carers cannot have new availability blocks created (`409 Conflict` from `PUT /api/carers/{carerId}/availability/block`), while unblocking existing availability blocks remains permitted so pullout and cancellation cleanup can complete. Both block and unblock endpoints accept an optional `Idempotency-Key` header (`1-128` chars of `[A-Za-z0-9._:-]`) backed by `carer_idempotency_records` for safe retry replay (`409 Conflict` on key reuse with different parameters). Availability windows use half-open `[startTime, endTime)` semantics (back-to-back shifts where one ends exactly when the next starts are allowed), serialized per carer row (bounded by `lock_timeout=3s` / `statement_timeout=4s`, returning `409 Conflict` on lock timeout, overlap, or concurrent modification) and enforced by a PostgreSQL `EXCLUDE USING gist` constraint. Avoid mixed-version `booking-service`/`carer-service` writer pools during `V3`/`V4`/`V5` rollout so older writers cannot bypass `@Version`, row locking, or idempotency records.
-- **Orchestrated assignment (`POST /api/booking-orchestration/assign-carer` & `POST /api/booking-orchestration/remove-carer`)**: Assignment requires only `{ "bookingId", "carerId", "bookedBy" }`. Optional legacy `startTime`/`endTime` fields are accepted and ignored (including range validation). Both endpoints accept an optional `Idempotency-Key` header (`1-96` chars of `[A-Za-z0-9._:-]`; generated automatically if omitted) and derive deterministic sub-operation keys (`:book`, `:block`, `:pullout`, `:unblock`, `:rollback-unblock`, `:rollback-pullout`, `:rollback-book`). Downstream `5xx`/`408`/`429`/timeout errors are retried up to 3 attempts and recorded by Resilience4j circuit breakers; business `4xx` rejections are never retried and never trip circuit breakers.
-  - **Idempotent replay semantics & limits:** Replaying a previously committed `Idempotency-Key` on write services returns `204 No Content` as a replay of that previously accepted request (without re-checking subsequent state changes and without re-emitting Kafka events — atomic event publication requires the transactional outbox in `#1`, and key retention/pruning is tracked with `#9`/`#66`). At the orchestrator, client-supplied `Idempotency-Key` values are **single-use once a phase commits and compensates**: after any failed/compensated orchestration (`409` or `5xx`), callers must generate a fresh `Idempotency-Key` for a new attempt (re-sending the same key replays the original `:book` record without re-booking and returns `409 Conflict` at Phase 1b; full client-keyed saga replay belongs to `#9`).
+- **Orchestrated assignment (`POST /api/booking-orchestration/assign-carer` & `POST /api/booking-orchestration/remove-carer`)**: Assignment requires only `{ "bookingId", "carerId" }` (`bookedBy` is optional and ignored) and is restricted to `ORG_ADMIN`/`FACILITY_MANAGER`: a direct `CARER` call returns `403` unless it carries an `internal:invitation-assign` service token (accepting an invitation is not implemented yet, `#40`). Before booking, the orchestrator checks D-17 hard eligibility and availability, returning `409` with `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE` or `CARER_UNAVAILABLE_OVERLAP`; after blocking, it re-reads the booking and releases the block with `409 SHIFT_NOT_OPEN` if the assignment has ended. A replay of a committed assignment does not repeat the eligibility check. Optional legacy `startTime`/`endTime` fields are accepted and ignored (including range validation). Both endpoints accept an optional `Idempotency-Key` header (`1-96` chars of `[A-Za-z0-9._:-]`; generated automatically if omitted) and derive deterministic sub-operation keys (`:book`, `:block`, `:pullout`, `:unblock`, `:rollback-unblock`, `:rollback-pullout`, `:rollback-book`). Downstream `5xx`/`408`/`429`/timeout errors are retried up to 3 attempts and recorded by Resilience4j circuit breakers; business `4xx` rejections are never retried and never trip circuit breakers.
+  - **Idempotent replay semantics & limits:** Replaying a previously committed `Idempotency-Key` on write services returns `204 No Content` as a replay of that previously accepted request (without re-checking subsequent state changes and without re-emitting Kafka events — atomic event publication requires the transactional outbox in `#1`, and key retention/pruning is tracked with `#9`/`#66`). At the orchestrator, client-supplied `Idempotency-Key` values are **single-use once a phase commits and compensates**: after any failed/compensated orchestration (`409` or `5xx`), callers must generate a fresh `Idempotency-Key` for a new attempt (re-sending the same key replays the original `:book` record without re-booking and returns `409 Conflict` when the booking is re-read; full client-keyed saga replay belongs to `#9`).
   - **Uncertain-outcome & compensation semantics:** During assignment, uncertain Phase 1 `5xx`/timeout failures attempt a tokenized cleanup `pulloutCarer` (`X-Assignment-Token`), and uncertain Phase 2 `5xx`/timeout failures attempt a cleanup `unblockAvailability` (`204` or `404`) before tokenized rollback; any failed cleanup surfaces `500` with `outcome=UNKNOWN`. During removal, `unblockAvailability` returning `404` is treated as satisfied (`200 OK`, no re-book), while uncertain `5xx`/timeout failures on Phase 1 pullout or Phase 2 unblock surface `500` with `outcome=UNKNOWN` without blindly re-booking. Known pre-pilot boundaries tracked in `#9` (`RM-11`): a cleanup `409` cannot prevent a still-in-flight timed-out `/book` from committing after cleanup, `carer-service` `404` covers both missing carer and missing block, and `carer-service` lock-timeout `409` is treated as non-retryable per `#8`. Retries do not make cross-service orchestration atomic.
-- **Consumer-first rollout & cache upgrade**: Deploy `view-maintenance-service` before enabling status changes so `CarerUpdated` status changes update projections while preserving `CarerData` and existing `BOOKED` shifts. Legacy Redis `CarerData` entries without a `status` field default to `ACTIVE` (explicit `null` is rejected as ineligible), while write-side `blockAvailability` always enforces authoritative PostgreSQL `Carer.status`. If pre-existing database rows were manually set to `INACTIVE`/`SUSPENDED` out-of-band, flush Redis projections or wait for the 24h TTL to expire until automated rebuild/backfill lands.
+- **Consumer-first rollout & cache upgrade**: Deploy `view-maintenance-service` before enabling status changes so `CarerUpdated` status changes update projections while preserving `CarerData` and existing `BOOKED` shifts. Legacy Redis `CarerData` entries without a `status` field default to `ACTIVE` (explicit `null` is rejected as ineligible), while write-side `blockAvailability` always enforces authoritative PostgreSQL `Carer.status`. If pre-existing database rows were manually set to `INACTIVE`/`SUSPENDED` out-of-band, flush Redis projections until automated rebuild/backfill lands.
 
-### Update Carer Availability
+### Block and Unblock Carer Availability (internal)
 ```http
-POST /api/carers/{carerId}/availability
-Content-Type: application/json
+PUT /api/carers/{carerId}/availability/block
+{ "bookingId": "uuid", "startTime": "2027-05-01T08:00:00Z", "endTime": "2027-05-01T16:00:00Z" }
 
-{
-  "availabilitySlots": [
-    {
-      "date": "2025-08-20",
-      "startTime": "09:00",
-      "endTime": "17:00",
-      "shiftType": "Day Shift"
-    },
-    {
-      "date": "2025-08-21",
-      "startTime": "21:00",
-      "endTime": "09:00",
-      "shiftType": "Night Shift"
-    }
-  ]
-}
+PUT /api/carers/{carerId}/availability/unblock
+{ "bookingId": "uuid" }
 ```
 
-**Response**: `204 No Content`
+**Response**: `204 No Content`. Called by the orchestrator; direct end-user calls are refused (see Dual-JWT below). Carer-declared availability (`PF-23`) is not implemented.
 
 ### Delete Carer (Erasure — `ORG_ADMIN` Only)
 ```http
 DELETE /api/carers/{carerId}
 ```
 
-**Response**: `204 No Content` (Restricted to `ORG_ADMIN` within the carer's organisation. Fails with `409 Conflict` if the carer holds any active or upcoming availability blocks with `endTime > now`; until `#9` automates unblocking on booking cancellation, operators must release any remaining cancelled-shift block before erasure. Under a `PESSIMISTIC_WRITE` row lock, deletes the carer record and historical availability blocks and awaits broker confirmation of the v1 `CarerDeleted` event — rolling back the DB delete with `503 Service Unavailable` if publishing fails so retries remain safe. `view-maintenance-service` records a `DeletedCarer:{carerId}` tombstone before purging `CarerData:{carerId}`, `AvailableShiftsPerCarer:{carerId}`, and all `EligibleCarersPerShift:*` entries so concurrent booking writes cannot resurrect the carer.)
+**Response**: `204 No Content` (Restricted to `ORG_ADMIN` within the carer's organisation. Fails with `409 Conflict` if the carer holds any active or upcoming availability blocks with `endTime > now`; cancelling through `POST /api/booking-orchestration/cancel-booking` releases the block; a shift cancelled directly on `booking-service` keeps its block until the same booking is sent to `cancel-booking`. Under a `PESSIMISTIC_WRITE` row lock, deletes the carer record and historical availability blocks and awaits broker confirmation of the v1 `CarerDeleted` event — rolling back the DB delete with `503 Service Unavailable` if publishing fails so retries remain safe. `view-maintenance-service` records a `DeletedCarer:{carerId}` tombstone before purging `CarerData:{carerId}`, `AvailableShiftsPerCarer:{carerId}`, and all `EligibleCarersPerShift:*` entries so concurrent booking writes cannot resurrect the carer.)
 
 ### Get Carer Details
 ```http
@@ -310,9 +298,9 @@ GET /api/carers?page=0&size=20
 }
 ```
 
-### Get Carer Availability
+### Get Carer Availability Blocks
 ```http
-GET /api/carers/{carerId}/availability?fromDate=2025-08-20&toDate=2025-08-27
+GET /api/carers/{carerId}/availability/blocks
 ```
 
 **Response**: `200 OK`
@@ -321,14 +309,49 @@ GET /api/carers/{carerId}/availability?fromDate=2025-08-20&toDate=2025-08-27
   {
     "id": "uuid",
     "carerId": "uuid",
-    "date": "2025-08-20",
-    "startTime": "09:00",
-    "endTime": "17:00",
-    "shiftType": "Day Shift",
-    "available": true
+    "bookingId": "uuid",
+    "startTime": "2027-05-01T08:00:00Z",
+    "endTime": "2027-05-01T16:00:00Z",
+    "blockedBy": "string",
+    "createdAt": "iso-datetime"
   }
 ]
 ```
+
+---
+
+## ✉️ Invitations & Orchestrated Cancellation (Phase 2)
+
+### Cancel a Booking and Release Availability
+```http
+POST /api/booking-orchestration/cancel-booking
+Content-Type: application/json
+
+{ "bookingId": "uuid", "cancellationReason": "Ward closed" }
+```
+
+`ORG_ADMIN` or `FACILITY_MANAGER` only. **Response**: `200 OK` with `releasedCarerId` when a block was released. If the response is `500` with `outcome=UNKNOWN`, send the same request again: an already cancelled booking goes straight to releasing its block.
+
+It uses `PUT /api/carers/availability/release` (`{ "bookingId" }`, `internal:reconcile` only) on `carer-service`, which releases every block held for that booking.
+
+Cancelling directly with `POST /api/bookings/{bookingId}/cancel` does not release the block; sending the same booking to `cancel-booking` afterwards does. For a `CARER` assignment carried by an invitation token, the orchestrator reads the booking with its `internal:reconcile` credential and checks organisation and self-assignment itself, so a taken or cancelled shift is a `409`, not a `403`.
+
+### Invitations
+```http
+POST /api/invitations
+GET  /api/invitations/{invitationId}
+GET  /api/invitations/carer/{carerId}?status=&page=0&size=20
+GET  /api/invitations/shift/{bookingId}?status=&page=0&size=20
+```
+
+`POST` takes `{ "bookingId", "carerId", "message?", "expiresAt?" }`, is restricted to `ORG_ADMIN`/`FACILITY_MANAGER`, accepts an `Idempotency-Key`, and returns `201`. Reading is open to `ORG_ADMIN`, the shift facility's `FACILITY_MANAGER`, and (except the per-shift list) the invited `CARER`, who does not see `invitedBy`.
+
+- **Expiry:** defaults to 24 hours, capped at shift start. A supplied `expiresAt` must be at least 15 minutes ahead and no later than shift start or 7 days (`400` otherwise).
+- **Eligibility:** hard eligibility and booked overlaps are enforced; soft preferences are allowed and recorded in `softExclusionReasons`.
+- **`409` reason codes:** `SHIFT_NOT_OPEN`, `SHIFT_ALREADY_STARTED` (under 15 minutes to start), `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `DUPLICATE_PENDING_INVITATION` (one pending per carer and shift), `SHIFT_INVITATION_LIMIT_REACHED` (20 pending per shift by default).
+- **Not implemented yet:** respond, withdraw, the expiry job and booking-event handling (`#40`, `#41`).
+
+Responses include `offeredHourlyRate`, `shiftStartTime`, `shiftEndTime` and `shiftLocation` as they were when the invitation was sent. Until the expiry job (`#41`) exists, an overdue invitation reads as `PENDING` until the next invitation for that shift marks it `EXPIRED`.
 
 ---
 
@@ -582,6 +605,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 - `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
+- `InvitationCreated`, `InvitationExpired` - published by `invitation-service` to `invitation-events`; nothing consumes them yet, and the other invitation events have contracts only
 
 > **Upgrade & versioning notes (v1):**
 > - Consumers reject events with `schemaVersion != 1`. When upgrading a pre-v1 local environment, reset local Kafka topics and Redis projections once before starting services.
@@ -625,14 +649,14 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 ## 🔧 Integration Guidelines
 
 ### Authentication & Service-to-Service Authorization (ADR-0001 / `#11`)
-All HTTP services (`booking-service`, `carer-service`, `read-api-service`, and `booking-orchestration-service`) run as stateless **OIDC JWT Resource Servers** validated via `OIDC_ISSUER_URI` and `OIDC_JWK_SET_URI` (defaulting to `${OIDC_ISSUER_URI}/oauth2/jwks`; `booking-orchestration-service` also uses `OIDC_TOKEN_URI`, defaulting to `${OIDC_ISSUER_URI}/oauth2/token`). When migrating to Keycloak or another external OIDC provider whose paths differ from `/oauth2/jwks` and `/oauth2/token` (for example Keycloak's `/protocol/openid-connect/certs` and `/protocol/openid-connect/token`), set `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI` explicitly.
+All HTTP services (`booking-service`, `carer-service`, `read-api-service`, `booking-orchestration-service`, and `invitation-service`) run as stateless **OIDC JWT Resource Servers** validated via `OIDC_ISSUER_URI` and `OIDC_JWK_SET_URI` (defaulting to `${OIDC_ISSUER_URI}/oauth2/jwks`; `booking-orchestration-service` also uses `OIDC_TOKEN_URI`, defaulting to `${OIDC_ISSUER_URI}/oauth2/token`). When migrating to Keycloak or another external OIDC provider whose paths differ from `/oauth2/jwks` and `/oauth2/token` (for example Keycloak's `/protocol/openid-connect/certs` and `/protocol/openid-connect/token`), set `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI` explicitly.
 
 - **Caller authentication:** Pass `Authorization: Bearer <user-jwt>`. Missing, expired, tampered, or untrusted JWTs return `401 Unauthorized` (`application/problem+json`, `urn:sanitas:error:unauthorized`, with `X-Correlation-Id`). Only `/actuator/health`, `/actuator/health/**`, `/api/read/health`, and `/api/booking-orchestration/health` are unauthenticated; all other `/actuator/**` endpoints require `ORG_ADMIN`.
-- **Standard flat JWT claims (ADR-0001):** `sub`, `roles` (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`, `VERIFIER`), plus optional tenancy claims (`org_id`, `facility_ids`, `carer_id`) and M2M `scope` (`internal:orchestrate`, `internal:reconcile`).
+- **Standard flat JWT claims (ADR-0001):** `sub`, `roles` (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`, `VERIFIER`), plus optional tenancy claims (`org_id`, `facility_ids`, `carer_id`) and M2M `scope` (`internal:orchestrate`, `internal:reconcile`, `internal:invitation-assign`).
 - **Role, ownership & tenancy scoping (`#11`, `#25`):**
   - `ORG_ADMIN` requires a non-nil `org_id` claim and is strictly scoped to resources within that organisation.
   - `FACILITY_MANAGER` requires non-nil `org_id` and non-empty `facility_ids` claims across booking, carer, orchestration, and read endpoints; booking mutations/reads and shift candidate lookups are restricted to those authorised facilities within `org_id`.
-  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location/coordinate fields and narrow their `maxTravelDistance` preference within the platform catchment ceiling (`CARER_MAX_TRAVEL_DISTANCE_LIMIT` / `PLATFORM_CATCHMENT_RADIUS_MILES`, default `50` miles), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view `OPEN` or self-assigned bookings in their org (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), and assign/remove only their own `carer_id` via `booking-orchestration-service`.
+  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location/coordinate fields and narrow their `maxTravelDistance` preference within the platform catchment ceiling (`CARER_MAX_TRAVEL_DISTANCE_LIMIT` / `PLATFORM_CATCHMENT_RADIUS_MILES`, default `50` miles), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view `OPEN` or self-assigned bookings in their org (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), view their own invitations, and remove only their own `carer_id` via `booking-orchestration-service`. They cannot assign themselves directly (see Orchestrated assignment).
   - Before Phase 1 booking, `booking-orchestration-service` verifies carer existence and tenancy via `GET /api/carers/{carerId}` with the caller's user JWT so cross-org or missing carers fail fast (`403`/`404`) without mutating the booking.
   - Malformed, nil (`00000000-0000-0000-0000-000000000000`), missing, or mismatched tenancy claims fail closed with `403 Forbidden` (`urn:sanitas:error:forbidden`). If Redis ownership metadata (`CarerData`/`BookingData`) is missing or expired while a projection list exists, `read-api-service` fails closed with `503 Service Unavailable` (retry after rebuild) rather than returning unscoped data or a false `403`. `EligibilityRulesEngine` and `BookingEventHandler` also enforce same-organisation matching.
 - **Unspoofable audit trail & system-credential compensation (`#26`):**
@@ -640,7 +664,7 @@ All HTTP services (`booking-service`, `carer-service`, `read-api-service`, and `
   - Legacy request fields (`bookedBy`, `cancelledBy`, `pulloutBy`, `blockedBy`, `unblockedBy`) are optional and ignored.
   - Orchestrator rollback/compensation paths authenticate with `reconciler-m2m` (`scope: internal:reconcile`) rather than forwarding the user JWT, so expired user tokens cannot block rollback and compensation mutations record `SYSTEM:<reconciler-client-id>`.
   - **Remaining pilot-gate boundaries (`#64`/`#12`/`#9`/`#1`):** `client_id`/`azp` allowlists, `aud` validation, Keycloak cutover, TLS, and actuator hardening live in `#64`/`#12`; durable saga state lives in `#9`; atomic transactional outbox delivery lives in `#1`.
-- **Dual-JWT S2S protection (blocks direct-service bypass):** Internal coordination endpoints (`POST /api/bookings/{id}/book`, `POST /api/bookings/{id}/pullout`, `PUT /api/carers/{id}/availability/block`, `PUT /api/carers/{id}/availability/unblock`) share the same `PathPatternRequestMatcher` between the Dual-JWT filter and authorization rules (blocking encoded-path bypasses) and require **both** the forwarded caller `Authorization: Bearer <user-jwt>` **and** `X-Service-Authorization: Bearer <m2m-jwt>` signed by the trusted issuer with `scope: internal:orchestrate` and zero `roles` — or, for background reconciliation, an `Authorization: Bearer <m2m-jwt>` with `scope: internal:reconcile` and zero `roles`. Direct end-user calls or hybrid user/scope tokens return `403 Forbidden` (`urn:sanitas:error:forbidden`). `booking-orchestration-service` acquires and caches its M2M token automatically via OAuth2 `client_credentials` (`OAuth2AuthorizedClientManager`); Phase 1 token-acquisition outages fail fast with `503 Service Unavailable` (without `outcome=UNKNOWN`, retries, or downstream circuit-breaker failures).
+- **Dual-JWT S2S protection (blocks direct-service bypass):** Internal coordination endpoints (`POST /api/bookings/{id}/book`, `POST /api/bookings/{id}/pullout`, `PUT /api/carers/{id}/availability/block`, `PUT /api/carers/{id}/availability/unblock`) share the same `PathPatternRequestMatcher` between the Dual-JWT filter and authorization rules (blocking encoded-path bypasses) and require **both** the forwarded caller `Authorization: Bearer <user-jwt>` **and** `X-Service-Authorization: Bearer <m2m-jwt>` signed by the trusted issuer with `scope: internal:orchestrate` and zero `roles` — or, for background reconciliation, an `Authorization: Bearer <m2m-jwt>` with `scope: internal:reconcile` and zero `roles`. Direct end-user calls or hybrid user/scope tokens return `403 Forbidden` (`urn:sanitas:error:forbidden`). `PUT /api/carers/availability/release` accepts only the `internal:reconcile` token. `booking-orchestration-service` acquires and caches its M2M token automatically via OAuth2 `client_credentials` (`OAuth2AuthorizedClientManager`); Phase 1 token-acquisition outages fail fast with `503 Service Unavailable` (without `outcome=UNKNOWN`, retries, or downstream circuit-breaker failures).
 - **Local synthetic dev IdP (`dev-auth-server`, `127.0.0.1:8009`):** Start with `--spring.profiles.active=local` (refuses startup if `local` is inactive, if any non-local/non-test profile is active, or if `server.address` is non-loopback). Mint synthetic RS256 user tokens via `POST http://127.0.0.1:8009/dev/tokens` (never grants `internal:*` scopes) and M2M tokens via `POST http://127.0.0.1:8009/oauth2/token` (`grant_type=client_credentials`). Pilot/production deployments replace `dev-auth-server` with Keycloak or an external OIDC provider (`#64`).
 
 ### Rate Limiting
@@ -656,7 +680,7 @@ Recommended limits for production:
 - Health checks: `/actuator/health` on each service
 - Metrics: `/actuator/metrics` on each service
 - Kafka UI: http://localhost:9080 (development)
-- Redis Commander: http://localhost:9081 (development)
+- Redis Insight: http://localhost:9081 (development)
 
 ---
 
@@ -706,7 +730,7 @@ See individual API sections above for detailed cURL examples.
 
 ---
 
-**Last Updated**: August 19, 2025  
+**Last Updated**: December 29, 2026  
 **API Version**: 1.0.0  
 **Documentation Version**: 1.0.0
 

@@ -3,7 +3,11 @@ package com.healthcare.staffing.invitation.domain;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
 import java.util.Objects;
@@ -11,7 +15,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "invitation_idempotency_records")
-public class InvitationIdempotencyRecord {
+public class InvitationIdempotencyRecord implements Persistable<String> {
 
     @Id
     @Column(name = "idempotency_key", nullable = false, length = 128)
@@ -29,6 +33,10 @@ public class InvitationIdempotencyRecord {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /** Makes save() insert, so a concurrent reuse of a key fails instead of overwriting the record. */
+    @Transient
+    private boolean isNew = true;
+
     protected InvitationIdempotencyRecord() {
     }
 
@@ -44,6 +52,18 @@ public class InvitationIdempotencyRecord {
         this.requestFingerprint = requestFingerprint;
         this.createdAt = createdAt;
     }
+
+    @PostLoad
+    @PostPersist
+    void markNotNew() {
+        this.isNew = false;
+    }
+
+    @Override
+    public String getId() { return idempotencyKey; }
+
+    @Override
+    public boolean isNew() { return isNew; }
 
     public String getIdempotencyKey() { return idempotencyKey; }
     public String getOperation() { return operation; }

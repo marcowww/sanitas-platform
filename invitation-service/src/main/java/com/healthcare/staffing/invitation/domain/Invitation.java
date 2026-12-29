@@ -45,6 +45,15 @@ public class Invitation {
     @Column(name = "offered_hourly_rate", nullable = false, precision = 38, scale = 2)
     private BigDecimal offeredHourlyRate;
 
+    @Column(name = "shift_start_time", updatable = false)
+    private Instant shiftStartTime;
+
+    @Column(name = "shift_end_time", updatable = false)
+    private Instant shiftEndTime;
+
+    @Column(name = "shift_location", length = 255, updatable = false)
+    private String shiftLocation;
+
     @Column(name = "message", length = 1000)
     private String message;
 
@@ -143,4 +152,15 @@ public class Invitation {
     public boolean isPending() {
         return status == InvitationStatus.PENDING;
     }
+
+    /** Records the shift as offered. Call before the invitation is first saved. */
+    public void recordShiftSnapshot(Instant startTime, Instant endTime, String location) {
+        this.shiftStartTime = startTime;
+        this.shiftEndTime = endTime;
+        this.shiftLocation = location;
+    }
+
+    public Instant getShiftStartTime() { return shiftStartTime; }
+    public Instant getShiftEndTime() { return shiftEndTime; }
+    public String getShiftLocation() { return shiftLocation; }
 }
