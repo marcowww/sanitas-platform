@@ -139,6 +139,19 @@ test('a later page of invitations is refreshed after a change', async () => {
   expect(screen.getByText('Page 2 of 2')).toBeTruthy()
 })
 
+test('withdraws an invitation that is still waiting', async () => {
+  const api = openShift()
+  api.shiftInvitations.mockResolvedValue(page(invitation(), invitation({ id: 'declined', status: 'DECLINED', responseReason: 'On holiday' })))
+  api.withdrawInvitation.mockResolvedValue(invitation({ status: 'WITHDRAWN' }))
+  show(detail, manager, api)
+  expect(await screen.findByText('“On holiday”')).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: 'Withdraw' }))
+  await userEvent.type(screen.getByRole('textbox'), 'Covered')
+  await userEvent.click(screen.getByRole('button', { name: 'Withdraw invitation' }))
+  expect(await screen.findByText('Invitation withdrawn.')).toBeTruthy()
+  expect(api.withdrawInvitation).toHaveBeenCalledExactlyOnceWith(invitation().id, 'Covered', expect.any(String))
+})
+
 test('an unanswered invitation to a filled shift is no longer waiting', async () => {
   const api = submitted()
   api.shiftInvitations.mockResolvedValue(page(invitation()))

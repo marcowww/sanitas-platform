@@ -56,7 +56,7 @@ export function fakeApi(answers: Partial<Api> = {}) {
   const names: (keyof Api)[] = [
     'bookings', 'booking', 'createBooking', 'submitHours', 'approveHours', 'assignCarer', 'removeCarer', 'cancelBooking',
     'carer', 'carers', 'setTravelDistance', 'carerName', 'eligibleCarers', 'eligibleShifts', 'invite', 'shiftInvitations',
-    'carerInvitations',
+    'carerInvitations', 'answerInvitation', 'withdrawInvitation',
   ]
   return Object.fromEntries(
     names.map((name) => [name, vi.fn((answers[name] ?? (() => Promise.reject(refused(500, { title: `Unexpected ${name}` })))) as never)]),

@@ -23,10 +23,12 @@ const INVITATION: Record<InvitationStatus, [Parameters<typeof Badge>[0]['tone'],
   SUPERSEDED: ['off', 'Shift filled by someone else'],
 }
 
+export const isWaiting = (invitation: Invitation) => invitation.status === 'PENDING' && !isPast(invitation.expiresAt)
+
 export function InvitationBadge({ invitation, shiftClosed }: { invitation: Invitation; shiftClosed?: boolean }) {
   // The service marks an overdue invitation EXPIRED only later, so say what the expiry time already tells us.
-  const overdue = invitation.status === 'PENDING' && isPast(invitation.expiresAt)
-  if (invitation.status === 'PENDING' && !overdue && shiftClosed) return <Badge tone="off">No longer needed</Badge>
+  const overdue = invitation.status === 'PENDING' && !isWaiting(invitation)
+  if (isWaiting(invitation) && shiftClosed) return <Badge tone="off">No longer needed</Badge>
   const [tone, text] = INVITATION[overdue ? 'EXPIRED' : invitation.status]
   return <Badge tone={tone}>{text}</Badge>
 }

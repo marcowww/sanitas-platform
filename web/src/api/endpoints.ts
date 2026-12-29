@@ -67,6 +67,10 @@ export function createApi(request: Request) {
       body: { bookingId: string; carerId: string; message?: string; expiresAt?: string },
       idempotencyKey: string,
     ) => request<Invitation>('POST', '/api/invitations', { body, idempotencyKey }),
+    answerInvitation: (id: string, decision: 'ACCEPT' | 'DECLINE', reason: string | undefined, idempotencyKey: string) =>
+      request<Invitation>('POST', `/api/invitations/${id}/respond`, { body: { decision, reason }, idempotencyKey }),
+    withdrawInvitation: (id: string, reason: string | undefined, idempotencyKey: string) =>
+      request<Invitation>('POST', `/api/invitations/${id}/withdraw`, { body: { reason }, idempotencyKey }),
     shiftInvitations: (bookingId: string, page: number) =>
       request<Page<Invitation>>('GET', `/api/invitations/shift/${bookingId}`, { query: { page } }),
     carerInvitations: (carerId: string, query: { status?: InvitationStatus; page: number }) =>

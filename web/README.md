@@ -38,7 +38,7 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 | List shifts by status, add a shift | See booked and completed shifts |
 | See matching carers with distance, book one | Submit or correct worked hours |
 | Invite a matching carer, or anyone in the organisation | Give up a shift before it starts |
-| See invitations and their status | See invitations |
+| See invitations and their status, withdraw one | Accept or decline an invitation |
 | Approve hours, or change them with a reason | Browse open shifts by distance |
 | Remove a carer, cancel a shift | Set how far they will travel |
 
@@ -46,7 +46,7 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 
 - **Unknown outcome.** If a change got no readable answer, or the service reports `outcome=UNKNOWN`, the page says it
   doesn't know whether the change was made and reloads what the services now say.
-- **Trying again.** Booking, removing and inviting send an `Idempotency-Key`. Repeating the same request after no
+- **Trying again.** Booking, removing, inviting, withdrawing and answering an invitation send an `Idempotency-Key`. Repeating the same request after no
   answer reuses the key. After any answer the next attempt gets a new key.
 - **Lists of matching carers and open shifts** come from read projections, which can lag. The page says so, and the
   services check the rules again on every booking and invitation. "Not ready yet" (404), "none" (empty) and
@@ -56,9 +56,11 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 
 ## Known limitations
 
-- Accepting, declining and withdrawing invitations: waiting for the backend (#40, #41).
 - Carers can't take an open shift themselves (#80).
-- An invitation to a shift that was since filled or cancelled still counts as waiting on the carer's side, until #41.
+- An invitation closes a moment after its shift is filled or cancelled, so a carer can briefly still see it as waiting.
+  Accepting it is refused. If the manager books the invited carer directly, it waits until the carer accepts or it expires.
+- If accepting stops halfway (#9), the shift can show as booked while the carer keeps getting "We don't know if that
+  worked". The manager can remove the carer, which opens the shift again.
 - A shift added without a map position is matched only to carers whose location has the same name. Looking up a
   position from an address isn't supported.
 - Facilities have no names yet (PF-01), so the app numbers them.

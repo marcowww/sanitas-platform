@@ -59,7 +59,7 @@ function Shift({ id }: { id: string }) {
             {booking.status === 'OPEN' && (isPast(booking.endTime)
               ? <p className="empty">This shift has ended without a carer, so nobody can be found for it any more.</p>
               : <Candidates booking={booking} action={action} />)}
-            <ShiftInvitations from={invitations} onPage={setInvitationPage} shiftClosed={booking.status !== 'OPEN'} />
+            <ShiftInvitations from={invitations} onPage={setInvitationPage} shiftClosed={booking.status !== 'OPEN'} action={action} />
           </>
         )}
       </Load>

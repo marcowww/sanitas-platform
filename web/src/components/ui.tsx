@@ -6,17 +6,21 @@ import { formatClock, formatDay, formatRange, formatUtc } from '../lib/time'
 import type { Action } from '../lib/useAction'
 import type { Loaded } from '../lib/useLoad'
 
-const REASONS: Record<string, string> = {
+type Reasons = Record<string, string>
+
+const REASONS: Reasons = {
   SHIFT_NOT_OPEN: 'This shift is no longer open. Someone may have been booked, or it was cancelled.',
   SHIFT_ALREADY_STARTED: 'It is too late to invite someone: the shift has started or starts within 15 minutes.',
   CARER_NOT_ELIGIBLE: 'This carer does not meet the requirements for this shift.',
   CARER_UNAVAILABLE_OVERLAP: 'This carer is already booked for another shift at that time.',
   DUPLICATE_PENDING_INVITATION: 'This carer already has an unanswered invitation to this shift.',
   SHIFT_INVITATION_LIMIT_REACHED: 'This shift has reached its limit of unanswered invitations.',
+  INVITATION_EXPIRED: 'This invitation has expired.',
+  INVITATION_NOT_PENDING: 'This invitation has already been answered or closed.',
   TIMESHEET_ALREADY_SUBMITTED: 'Hours have already been submitted for this shift, so it can no longer be cancelled or given up.',
 }
 
-function explain(error: ApiError) {
+function explain(error: ApiError, reasons?: Reasons) {
   if (error.outcomeUnknown) {
     return {
       title: "We don't know if that worked",
@@ -24,15 +28,16 @@ function explain(error: ApiError) {
     }
   }
   if (!error.answered) return { title: error.problem.title, text: 'Check that the services are running, then try again.' }
-  const reason = REASONS[error.problem.reasonCode ?? '']
+  const code = error.problem.reasonCode ?? ''
+  const reason = reasons?.[code] ?? REASONS[code]
   if (reason) return { title: 'That was not possible', text: reason }
   if (error.status === 503) return { title: 'Temporarily unavailable', text: 'The service cannot answer right now. Try again shortly.' }
   if (error.status === 403) return { title: 'Not allowed', text: 'Your account does not have access to this.' }
   return { title: error.problem.title ?? 'Something went wrong', text: error.problem.detail }
 }
 
-export function Problem({ error, children }: { error: ApiError; children?: ReactNode }) {
-  const { title, text } = explain(error)
+export function Problem({ error, reasons, children }: { error: ApiError; reasons?: Reasons; children?: ReactNode }) {
+  const { title, text } = explain(error, reasons)
   const { errors, correlationId } = error.problem
   return (
     <div className={`notice ${error.outcomeUnknown ? 'notice-unsure' : 'notice-bad'}`} role="alert">
@@ -51,7 +56,8 @@ export function Problem({ error, children }: { error: ApiError; children?: React
   )
 }
 
-export function ActionNotice({ action }: { action: Action }) {
+/** `reasons` replaces the usual wording of a refusal, for example when it is about the reader. */
+export function ActionNotice({ action, reasons }: { action: Action; reasons?: Reasons }) {
   const { error, success } = action
   const place = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -60,7 +66,7 @@ export function ActionNotice({ action }: { action: Action }) {
   }, [error, success])
   return (
     <div ref={place}>
-      {error && <Problem error={error} />}
+      {error && <Problem error={error} reasons={reasons} />}
       <div role="status">{success && <div className="notice notice-good">{success}</div>}</div>
     </div>
   )
@@ -150,12 +156,13 @@ export function CarerName({ id }: { id: string }) {
 }
 
 /** A button that opens a short reason form. Used for changes that affect someone else. */
-export function ReasonForm({ label, prompt, confirm, busy, danger, onSubmit }: {
+export function ReasonForm({ label, prompt, confirm, busy, danger, optional, onSubmit }: {
   label: string
   prompt: string
   confirm: string
   busy: boolean
   danger?: boolean
+  optional?: boolean
   onSubmit: (reason: string) => Promise<boolean>
 }) {
   const [open, setOpen] = useState(false)
@@ -168,12 +175,12 @@ export function ReasonForm({ label, prompt, confirm, busy, danger, onSubmit }: {
       onSubmit={async (event) => {
         event.preventDefault()
         const reason = String(new FormData(event.currentTarget).get('reason')).trim()
-        if (reason && (await onSubmit(reason))) setOpen(false)
+        if ((reason || optional) && (await onSubmit(reason))) setOpen(false)
       }}
     >
       <label>
         {prompt}
-        <input name="reason" required maxLength={500} pattern=".*\S.*" autoFocus />
+        <input name="reason" required={!optional} maxLength={500} pattern={optional ? undefined : '.*\\S.*'} autoFocus />
       </label>
       <div className="buttons">
         <button type="submit" className={danger ? 'danger' : 'primary'} disabled={busy}>{confirm}</button>

@@ -2,16 +2,67 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import type { Carer } from '../api/types'
-import { carer, CARER_ID, fakeApi, invitation, page, refused, shift, SHIFT_ID, show, submittedShift } from '../test/support'
+import { carer, CARER_ID, fakeApi, invitation, page, refused, shift, SHIFT_ID, show, submittedShift, unknownOutcome } from '../test/support'
 
 const profile: Carer = {
   id: CARER_ID, firstName: 'Ada', lastName: 'Test', location: 'London', grade: 'RN', qualifications: ['BLS'], maxTravelDistance: 20, status: 'ACTIVE',
 }
 
-test('shows an invitation without offering answers the app cannot send yet', async () => {
-  show('/invitations', carer, fakeApi({ carerInvitations: async () => page(invitation({ message: 'Can you help?' })) }))
+test('accepts an invitation and says the shift is booked', async () => {
+  const api = fakeApi({ carerInvitations: async () => page(invitation({ message: 'Can you help?' })), answerInvitation: async () => invitation({ status: 'ACCEPTED' }) })
+  show('/invitations', carer, api)
   expect(await screen.findByText('“Can you help?”')).toBeTruthy()
-  expect(screen.getByText(/can't accept or decline in the app yet/)).toBeTruthy()
+  api.carerInvitations.mockResolvedValue(page())
+  await userEvent.click(screen.getByRole('button', { name: 'Accept shift' }))
+  expect(await screen.findByText(/You're booked/)).toBeTruthy()
+  expect(await screen.findByText('No invitations are waiting for you.')).toBeTruthy()
+  expect(api.answerInvitation).toHaveBeenCalledExactlyOnceWith(invitation().id, 'ACCEPT', undefined, expect.any(String))
+})
+
+test('declines with or without a reason', async () => {
+  const api = fakeApi({ carerInvitations: async () => page(invitation()), answerInvitation: async () => invitation({ status: 'DECLINED' }) })
+  show('/invitations', carer, api)
+  await userEvent.click(await screen.findByRole('button', { name: 'Decline' }))
+  expect(api.answerInvitation).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Decline invitation' }))
+  expect(await screen.findByText('You declined the invitation.')).toBeTruthy()
+  expect(api.answerInvitation).toHaveBeenLastCalledWith(invitation().id, 'DECLINE', undefined, expect.any(String))
+  await userEvent.click(await screen.findByRole('button', { name: 'Decline' }))
+  await userEvent.type(screen.getByRole('textbox'), 'On holiday')
+  await userEvent.click(screen.getByRole('button', { name: 'Decline invitation' }))
+  await waitFor(() => expect(api.answerInvitation).toHaveBeenLastCalledWith(invitation().id, 'DECLINE', 'On holiday', expect.any(String)))
+})
+
+test.each([
+  ['a refusal', refused(409, { reasonCode: 'CARER_UNAVAILABLE_OVERLAP' }), 'You are already booked for another shift at that time.'],
+  ['a changed shift', refused(409, { reasonCode: 'INVITATION_NOT_PENDING' }), 'The shift may have changed or been filled'],
+  ['an unknown outcome', unknownOutcome(), "We don't know if that worked"],
+])('never says booked after %s', async (_, error, text) => {
+  const api = fakeApi({ carerInvitations: async () => page(invitation()) })
+  api.answerInvitation.mockRejectedValue(error)
+  show('/invitations', carer, api)
+  await userEvent.click(await screen.findByRole('button', { name: 'Accept shift' }))
+  expect((await screen.findByRole('alert')).textContent).toContain(text)
+  expect(screen.queryByText(/You're booked/)).toBeNull()
+  expect(api.carerInvitations).toHaveBeenCalledTimes(2)
+})
+
+test('goes back to the first page when the last invitation on a page is answered', async () => {
+  const api = fakeApi({ answerInvitation: async () => invitation({ status: 'DECLINED' }) })
+  api.carerInvitations.mockImplementation(async (_, { page: number }) => ({ ...page(invitation()), page: number, totalPages: 2, first: number === 0, last: number === 1 }))
+  show('/invitations', carer, api)
+  await userEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  await screen.findByText('Page 2 of 2')
+  await userEvent.click(screen.getByRole('button', { name: 'Accept shift' }))
+  expect(await screen.findByText('Page 1 of 2')).toBeTruthy()
+})
+
+test.each([
+  ['expired', invitation({ expiresAt: '2025-01-01T08:00:00Z' }), 'Expired'],
+  ['withdrawn', invitation({ status: 'WITHDRAWN', responseReason: 'Shift covered' }), 'Reason: “Shift covered”'],
+])('a %s invitation cannot be answered', async (_, closed, text) => {
+  show('/invitations', carer, fakeApi({ carerInvitations: async () => page(closed) }))
+  expect(await screen.findByText(text)).toBeTruthy()
   expect(screen.queryByRole('button', { name: /accept|decline/i })).toBeNull()
 })
 
