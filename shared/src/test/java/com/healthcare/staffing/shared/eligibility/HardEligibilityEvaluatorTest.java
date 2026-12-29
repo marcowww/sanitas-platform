@@ -128,4 +128,28 @@ class HardEligibilityEvaluatorTest {
         assertFalse(result.canAssign());
         assertTrue(result.hardEligibilityReasons().contains(ExclusionReason.MISSING_OR_MISMATCHED_ORGANISATION));
     }
+
+    @Test
+    void unknownDistanceWithoutCoordinatesRemainsSoftExclusionUntilPhase3Geocoding() {
+        // Owner decision (#6): coordinates are optional until Phase 3 PF-01 facility geocoding,
+        // so differing location labels without coordinates produce DISTANCE_UNAVAILABLE as a soft
+        // exclusion (excluded from default feed, surfaced on targeted invites, allowed on write-side).
+        CandidateCarer carer = new CandidateCarer(
+                UUID.randomUUID(), ORG_ID, "RN", List.of("BLS"),
+                "East London", null, null, WorkAuthorization.UNRESTRICTED, 25, "ACTIVE");
+        CandidateShift shift = new CandidateShift(
+                UUID.randomUUID(), ORG_ID, FACILITY_ID, "RN", List.of("BLS"),
+                "London", null, null, START, END, "OPEN");
+
+        EligibilityEvaluation result = evaluator.evaluate(carer, CarerScheduleSummary.empty(), shift);
+
+        assertNull(result.distanceMiles());
+        assertTrue(result.hardEligible());
+        assertTrue(result.hardAvailable());
+        assertFalse(result.softEligible());
+        assertTrue(result.canAssign());
+        assertTrue(result.isTargetedInviteCandidate());
+        assertFalse(result.isDefaultFeedMatch());
+        assertEquals(List.of(ExclusionReason.DISTANCE_UNAVAILABLE), result.softExclusionReasons());
+    }
 }

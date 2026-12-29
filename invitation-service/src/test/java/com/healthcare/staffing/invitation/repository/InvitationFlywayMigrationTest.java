@@ -48,10 +48,10 @@ class InvitationFlywayMigrationTest {
             Timestamp expiresAt = Timestamp.from(Instant.parse("2027-05-02T08:00:00Z"));
 
             try (Connection conn = ds.getConnection()) {
-                // Valid PENDING invitation inserts cleanly with default version = 0
+                // Valid PENDING invitation inserts cleanly with default version = 0 and offered hourly rate
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, message, expires_at, invited_by, created_at) " +
-                        "VALUES (?, ?, ?, ?, ?, 'PENDING', 'Preferred ward nurse', ?, 'fm-sub-1', ?)")) {
+                        "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, message, expires_at, invited_by, created_at) " +
+                        "VALUES (?, ?, ?, ?, ?, 'PENDING', 38.50, 'Preferred ward nurse', ?, 'fm-sub-1', ?)")) {
                     ps.setObject(1, invitationId);
                     ps.setObject(2, orgId);
                     ps.setObject(3, facilityId);
@@ -63,11 +63,12 @@ class InvitationFlywayMigrationTest {
                 }
 
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT status, version, invited_by FROM invitations WHERE id = ?")) {
+                        "SELECT status, offered_hourly_rate, version, invited_by FROM invitations WHERE id = ?")) {
                     ps.setObject(1, invitationId);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertTrue(rs.next());
                         assertEquals("PENDING", rs.getString("status"));
+                        assertEquals(new java.math.BigDecimal("38.50"), rs.getBigDecimal("offered_hourly_rate"));
                         assertEquals(0L, rs.getLong("version"));
                         assertEquals("fm-sub-1", rs.getString("invited_by"));
                     }
@@ -101,8 +102,8 @@ class InvitationFlywayMigrationTest {
                 // Negative check 1: invalid status rejected by chk_invitations_status
                 assertThrows(SQLException.class, () -> {
                     try (PreparedStatement ps = conn.prepareStatement(
-                            "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, expires_at, invited_by, created_at) " +
-                            "VALUES (?, ?, ?, ?, ?, 'INVALID', ?, 'fm-sub-1', ?)")) {
+                            "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, expires_at, invited_by, created_at) " +
+                            "VALUES (?, ?, ?, ?, ?, 'INVALID', 35.00, ?, 'fm-sub-1', ?)")) {
                         ps.setObject(1, UUID.randomUUID());
                         ps.setObject(2, orgId);
                         ps.setObject(3, facilityId);
@@ -114,11 +115,27 @@ class InvitationFlywayMigrationTest {
                     }
                 });
 
-                // Negative check 2: expires_at <= created_at rejected by chk_invitations_expiry_after_create
+                // Negative check 2: non-positive offered_hourly_rate rejected by chk_invitations_offered_hourly_rate_positive
                 assertThrows(SQLException.class, () -> {
                     try (PreparedStatement ps = conn.prepareStatement(
-                            "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, expires_at, invited_by, created_at) " +
-                            "VALUES (?, ?, ?, ?, ?, 'PENDING', ?, 'fm-sub-1', ?)")) {
+                            "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, expires_at, invited_by, created_at) " +
+                            "VALUES (?, ?, ?, ?, ?, 'PENDING', 0.00, ?, 'fm-sub-1', ?)")) {
+                        ps.setObject(1, UUID.randomUUID());
+                        ps.setObject(2, orgId);
+                        ps.setObject(3, facilityId);
+                        ps.setObject(4, bookingId);
+                        ps.setObject(5, carerId);
+                        ps.setTimestamp(6, expiresAt);
+                        ps.setTimestamp(7, createdAt);
+                        ps.executeUpdate();
+                    }
+                });
+
+                // Negative check 3: expires_at <= created_at rejected by chk_invitations_expiry_after_create
+                assertThrows(SQLException.class, () -> {
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, expires_at, invited_by, created_at) " +
+                            "VALUES (?, ?, ?, ?, ?, 'PENDING', 35.00, ?, 'fm-sub-1', ?)")) {
                         ps.setObject(1, UUID.randomUUID());
                         ps.setObject(2, orgId);
                         ps.setObject(3, facilityId);

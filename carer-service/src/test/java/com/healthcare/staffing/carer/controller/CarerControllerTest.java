@@ -8,6 +8,7 @@ import com.healthcare.staffing.carer.dto.CarerUpdates;
 import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
@@ -412,6 +413,7 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.detail").value("Request conflicts with existing data constraints"))
                 .andExpect(jsonPath("$.detail", not(containsString("excl_carer_availability_blocks_no_overlap"))))
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP))
                 .andExpect(jsonPath("$.correlationId").value("corr-carer-excl-409"));
     }
 
@@ -945,5 +947,59 @@ class CarerControllerTest {
                 .andExpect(status().isNoContent());
 
         verify(carerService).deleteCarer(any(SanitasPrincipal.class), eq(carerId));
+    }
+
+    @Test
+    void blockAvailabilityEmitsReasonCodesForOverlapInactiveCarerAndExclusionConstraint() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        String payload = """
+                {
+                  "bookingId": "%s",
+                  "startTime": "2027-05-01T08:00:00Z",
+                  "endTime": "2027-05-01T16:00:00Z"
+                }
+                """.formatted(bookingId);
+
+        doThrow(DomainConflictException.withReasonCode(
+                ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                "Carer has overlapping availability blocks during this time"))
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP));
+
+        doThrow(DomainConflictException.withReasonCode(
+                ConflictReasonCodes.CARER_NOT_ELIGIBLE,
+                "Carer is not active and cannot be assigned (current status: SUSPENDED)"))
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_NOT_ELIGIBLE));
+
+        // PostgreSQL EXCLUDE USING gist (SQLState 23P01 / excl_carer_availability_blocks_no_overlap) maps to CARER_UNAVAILABLE_OVERLAP
+        doThrow(new DataIntegrityViolationException(
+                "could not execute statement",
+                new java.sql.SQLException("conflicting key value violates exclusion constraint \"excl_carer_availability_blocks_no_overlap\"", "23P01")))
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+
+        mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP));
     }
 }

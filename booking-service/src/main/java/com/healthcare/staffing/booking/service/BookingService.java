@@ -7,6 +7,7 @@ import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
@@ -311,7 +312,9 @@ public class BookingService {
         }
 
         if (!booking.canBook()) {
-            throw new DomainConflictException("Booking is not available for assignment");
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.SHIFT_NOT_OPEN,
+                    "Booking is not available for assignment");
         }
 
         booking.setAssignedCarerId(carerId);

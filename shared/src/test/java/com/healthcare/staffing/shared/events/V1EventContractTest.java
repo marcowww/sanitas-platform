@@ -168,10 +168,11 @@ class V1EventContractTest {
         assertEquals(actionAt, mapper.readValue(mapper.writeValueAsString(accepted), InvitationAccepted.class).getRespondedAt());
 
         InvitationDeclined declined = new InvitationDeclined(
-                invitationId, bookingId, carerId, orgId, facilityId, actionAt, "Personal schedule conflict", 1L, "carer-sub-1");
-        assertFalse(declined.toString().contains("Personal schedule conflict"));
-        InvitationDeclined rtDeclined = mapper.readValue(mapper.writeValueAsString(declined), InvitationDeclined.class);
-        assertEquals("Personal schedule conflict", rtDeclined.getDeclineReason());
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt, 1L, "carer-sub-1");
+        String declinedJson = mapper.writeValueAsString(declined);
+        JsonNode declinedTree = mapper.readTree(declinedJson);
+        assertNull(declinedTree.get("declineReason"), "Free-text declineReason must not be replicated in InvitationDeclined");
+        assertEquals(actionAt, mapper.readValue(declinedJson, InvitationDeclined.class).getRespondedAt());
 
         InvitationExpired expired = new InvitationExpired(
                 invitationId, bookingId, carerId, orgId, facilityId, actionAt, 1L, "SYSTEM:invitation-service");
@@ -179,16 +180,26 @@ class V1EventContractTest {
                 mapper.readValue(mapper.writeValueAsString(expired), InvitationExpired.class).getActorId());
 
         InvitationWithdrawn withdrawn = new InvitationWithdrawn(
-                invitationId, bookingId, carerId, orgId, facilityId, actionAt, "Shift terms modified", 1L, "fm-sub-1");
-        assertFalse(withdrawn.toString().contains("Shift terms modified"));
-        assertEquals("Shift terms modified",
-                mapper.readValue(mapper.writeValueAsString(withdrawn), InvitationWithdrawn.class).getReason());
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt,
+                InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED, 1L, "fm-sub-1");
+        String withdrawnJson = mapper.writeValueAsString(withdrawn);
+        JsonNode withdrawnTree = mapper.readTree(withdrawnJson);
+        assertNull(withdrawnTree.get("reason"), "Free-text reason must not appear on InvitationWithdrawn");
+        assertEquals("SHIFT_TERMS_MODIFIED", withdrawnTree.get("reasonCode").asString());
+        assertEquals(InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED,
+                mapper.readValue(withdrawnJson, InvitationWithdrawn.class).getReasonCode());
 
         InvitationSuperseded superseded = new InvitationSuperseded(
-                invitationId, bookingId, carerId, orgId, facilityId, actionAt, "Shift booked", 1L, "SYSTEM:invitation-service");
-        JsonNode supersededTree = mapper.readTree(mapper.writeValueAsString(superseded));
+                invitationId, bookingId, carerId, orgId, facilityId, actionAt,
+                InvitationSupersedeReason.SHIFT_BOOKED, 1L, "SYSTEM:invitation-service");
+        String supersededJson = mapper.writeValueAsString(superseded);
+        JsonNode supersededTree = mapper.readTree(supersededJson);
         assertNull(supersededTree.get("winningCarerId"));
-        assertEquals(actionAt, mapper.readValue(mapper.writeValueAsString(superseded), InvitationSuperseded.class).getSupersededAt());
+        assertNull(supersededTree.get("reason"));
+        assertEquals("SHIFT_BOOKED", supersededTree.get("reasonCode").asString());
+        InvitationSuperseded rtSuperseded = mapper.readValue(supersededJson, InvitationSuperseded.class);
+        assertEquals(actionAt, rtSuperseded.getSupersededAt());
+        assertEquals(InvitationSupersedeReason.SHIFT_BOOKED, rtSuperseded.getReasonCode());
 
         InvitationAccepted unversioned = mapper.readValue(
                 "{\"invitationId\":\"" + invitationId + "\",\"bookingId\":\"" + bookingId + "\"}",

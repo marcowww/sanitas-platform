@@ -2,6 +2,7 @@ package com.healthcare.staffing.carer.controller;
 
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.BaseApiExceptionHandler;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PessimisticLockException;
@@ -17,6 +18,9 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.sql.SQLException;
+import java.util.Locale;
 
 @RestControllerAdvice
 public class CarerApiExceptionHandler extends BaseApiExceptionHandler {
@@ -58,10 +62,14 @@ public class CarerApiExceptionHandler extends BaseApiExceptionHandler {
         return ApiProblemDetails.response(problem);
     }
 
+    private static final String POSTGRES_EXCLUSION_VIOLATION_SQL_STATE = "23P01";
+    private static final String OVERLAP_EXCLUSION_CONSTRAINT = "excl_carer_availability_blocks_no_overlap";
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ProblemDetail> handleDataIntegrityViolation(
             DataIntegrityViolationException ex, HttpServletRequest request) {
         logger.warn("Data integrity violation on {} {}", request.getMethod(), request.getRequestURI());
+        boolean overlapConstraint = isAvailabilityOverlapExclusionViolation(ex);
         ProblemDetail problem = ApiProblemDetails.create(
                 HttpStatus.CONFLICT,
                 ApiProblemDetails.TYPE_CONFLICT,
@@ -69,6 +77,27 @@ public class CarerApiExceptionHandler extends BaseApiExceptionHandler {
                 "Request conflicts with existing data constraints",
                 "Request conflicts with existing data constraints",
                 request);
+        if (overlapConstraint) {
+            problem.setProperty("reasonCode", ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP);
+        }
         return ApiProblemDetails.response(problem);
+    }
+
+    private static boolean isAvailabilityOverlapExclusionViolation(Throwable throwable) {
+        Throwable current = throwable;
+        int depth = 0;
+        while (current != null && depth < 12) {
+            if (current instanceof SQLException sqlEx
+                    && POSTGRES_EXCLUSION_VIOLATION_SQL_STATE.equals(sqlEx.getSQLState())) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains(OVERLAP_EXCLUSION_CONSTRAINT)) {
+                return true;
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return false;
     }
 }

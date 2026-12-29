@@ -3,6 +3,8 @@ package com.healthcare.staffing.invitation.config;
 import com.healthcare.staffing.invitation.controller.InvitationApiExceptionHandler;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.logging.CorrelationIdServletFilter;
+import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +29,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -34,7 +37,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({
         InvitationSecurityConfigTest.StubInvitationController.class,
         InvitationSecurityConfig.class,
-        InvitationApiExceptionHandler.class
+        InvitationApiExceptionHandler.class,
+        CorrelationIdServletFilter.class
 })
 class InvitationSecurityConfigTest {
 
@@ -124,10 +128,28 @@ class InvitationSecurityConfigTest {
 
     @Test
     void exceptionHandlerEmitsReasonCodeOnConflictProblemDetail() throws Exception {
-        mockMvc.perform(get("/api/invitations/conflict-sample").with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
+        mockMvc.perform(get("/api/invitations/conflict-sample")
+                        .header(CorrelationIds.HEADER_NAME, "corr-inv-conflict-1")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
                 .andExpect(status().isConflict())
+                .andExpect(header().string(CorrelationIds.HEADER_NAME, "corr-inv-conflict-1"))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.DUPLICATE_PENDING_INVITATION))
-                .andExpect(jsonPath("$.correlationId").isNotEmpty());
+                .andExpect(jsonPath("$.correlationId").value("corr-inv-conflict-1"));
+    }
+
+    @Test
+    void correlationIdFilterEchoesHeaderOnUnauthorizedAndAuthorizedResponses() throws Exception {
+        mockMvc.perform(post("/api/invitations")
+                        .header(CorrelationIds.HEADER_NAME, "corr-inv-unauth-401"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(CorrelationIds.HEADER_NAME, "corr-inv-unauth-401"))
+                .andExpect(jsonPath("$.correlationId").value("corr-inv-unauth-401"));
+
+        mockMvc.perform(post("/api/invitations")
+                        .header(CorrelationIds.HEADER_NAME, "corr-inv-ok-200")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
+                .andExpect(status().isOk())
+                .andExpect(header().string(CorrelationIds.HEADER_NAME, "corr-inv-ok-200"));
     }
 }
