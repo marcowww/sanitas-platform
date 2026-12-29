@@ -329,7 +329,8 @@ class BookingControllerTest {
         completed.setId(bookingId);
         completed.setAssignedCarerId(UUID.randomUUID());
         completed.setStatus(Booking.BookingStatus.COMPLETED);
-        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(bookingId))).thenReturn(completed);
+        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(bookingId), any(), isNull()))
+                .thenReturn(completed);
 
         mockMvc.perform(post("/api/bookings/{id}/complete", bookingId)
                         .with(orgAdminJwt()))
@@ -338,7 +339,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
 
         UUID openId = UUID.randomUUID();
-        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(openId)))
+        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(openId), any(), isNull()))
                 .thenThrow(new DomainConflictException("Only BOOKED bookings can be marked COMPLETED (current status: OPEN)"));
         mockMvc.perform(post("/api/bookings/{id}/complete", openId)
                         .with(orgAdminJwt()))
@@ -353,7 +354,7 @@ class BookingControllerTest {
                 UUID.randomUUID(), "DAY",
                 Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
-        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(10))).thenReturn(new PageResponse<>(
+        when(bookingService.getBookings(any(SanitasPrincipal.class), isNull(), eq(false), isNull(), eq(0), eq(10))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 10, 1L, 1, true, true));
 
         mockMvc.perform(get("/api/bookings")
@@ -368,7 +369,7 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.first").value(true))
                 .andExpect(jsonPath("$.last").value(true));
 
-        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(101)))
+        when(bookingService.getBookings(any(SanitasPrincipal.class), isNull(), eq(false), isNull(), eq(0), eq(101)))
                 .thenThrow(new DomainValidationException("size must be between 1 and 100"));
         mockMvc.perform(get("/api/bookings")
                         .with(orgAdminJwt())
@@ -911,7 +912,7 @@ class BookingControllerTest {
                 UUID.randomUUID(), "DAY",
                 Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
-        when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(20))).thenReturn(new PageResponse<>(
+        when(bookingService.getBookings(any(SanitasPrincipal.class), isNull(), eq(false), isNull(), eq(0), eq(20))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 20, 1L, 1, true, true));
 
         when(jwtDecoder.decode("facility-manager-bearer"))
@@ -1135,5 +1136,71 @@ class BookingControllerTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.startTime").value("2027-05-01T08:00:00Z"))
                 .andExpect(jsonPath("$.endTime").value("2027-05-01T16:00:00Z"));
+    }
+
+    @Test
+    void workedHoursAcceptsCarersAndRejectsLooselyTypedOrIncompleteBodies() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        Booking booking = new Booking(UUID.randomUUID(), "DAY",
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        when(bookingService.submitWorkedHours(any(SanitasPrincipal.class), eq(bookingId), any())).thenReturn(booking);
+        String times = "\"actualStartTime\":\"2027-05-01T08:00:00Z\",\"actualEndTime\":\"2027-05-01T16:00:00Z\"";
+
+        mockMvc.perform(post("/api/bookings/{id}/worked-hours", bookingId)
+                        .with(carerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{" + times + ",\"breakMinutes\":30}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.timesheetStatus").value("NONE"));
+
+        for (String body : List.of(
+                "{" + times + "}",
+                "{" + times + ",\"breakMinutes\":30.5}",
+                "{" + times + ",\"breakMinutes\":\"30\"}",
+                "{" + times + ",\"breakMinutes\":-1}",
+                "{\"actualStartTime\":1746086400,\"actualEndTime\":\"2027-05-01T16:00:00Z\",\"breakMinutes\":0}")) {
+            mockMvc.perform(post("/api/bookings/{id}/worked-hours", bookingId)
+                            .with(carerJwt())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest());
+        }
+
+        mockMvc.perform(post("/api/bookings/{id}/worked-hours", bookingId)
+                        .with(reconcilerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{" + times + ",\"breakMinutes\":30}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/bookings/{id}/worked-hours", bookingId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{" + times + ",\"breakMinutes\":30}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void completionPassesOptionalAdjustmentsToTheService() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        Booking booking = new Booking(UUID.randomUUID(), "DAY",
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
+        when(bookingService.completeBooking(any(SanitasPrincipal.class), eq(bookingId), any(), any()))
+                .thenReturn(booking);
+
+        mockMvc.perform(post("/api/bookings/{id}/complete", bookingId)
+                        .with(facilityManagerJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"breakMinutes\":45,\"adjustmentReason\":\"Longer break\"}"))
+                .andExpect(status().isOk());
+
+        verify(bookingService).completeBooking(any(SanitasPrincipal.class), eq(bookingId),
+                eq(new com.healthcare.staffing.booking.dto.TimesheetEntry(null, null, 45, null)),
+                eq("Longer break"));
+    }
+
+    @Test
+    void listRejectsUnknownStatusFilter() throws Exception {
+        mockMvc.perform(get("/api/bookings").with(orgAdminJwt()).param("status", "DONE"))
+                .andExpect(status().isBadRequest());
     }
 }

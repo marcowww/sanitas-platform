@@ -190,6 +190,18 @@ class GenerateSyntheticDataTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 gen.execute_plan(plan, urls, verify=False, poll_timeout_seconds=1)
 
+    def test_completion_scenario_uses_a_past_shift_and_submits_hours_first(self) -> None:
+        anchor = datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        completion_day = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+        plan = gen.build_plan(seed=42, carers=12, bookings=24, base_time=anchor, completion_day=completion_day)
+
+        shift = next(b["payload"] for b in plan["bookings"] if b["key"] == "scen_lifecycle_complete")
+        self.assertEqual(shift["startTime"], "2026-03-01T08:00:00Z")
+        self.assertEqual(shift["endTime"], "2026-03-01T16:00:00Z")
+
+        steps = [a["action"] for a in plan["actions"] if a.get("bookingKey") == "scen_lifecycle_complete"]
+        self.assertEqual(steps, ["assign", "submit_worked_hours", "complete"])
+
     def test_dry_run_exits_zero_and_writes_token_free_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = Path(tmpdir) / "summary.json"

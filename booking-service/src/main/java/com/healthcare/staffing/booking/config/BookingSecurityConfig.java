@@ -58,6 +58,11 @@ public class BookingSecurityConfig {
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
                         .requestMatchers(HttpMethod.POST, "/api/bookings/*/cancel", "/api/bookings/*/complete")
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(HttpMethod.POST, "/api/bookings/*/worked-hours")
+                                .hasAnyRole(
+                                        SanitasJwtClaims.ROLE_ORG_ADMIN,
+                                        SanitasJwtClaims.ROLE_FACILITY_MANAGER,
+                                        SanitasJwtClaims.ROLE_CARER)
                         .requestMatchers(internalCoordinationMatcher)
                                 .hasAnyAuthority(
                                         AUTHORITY_ORG_ADMIN,

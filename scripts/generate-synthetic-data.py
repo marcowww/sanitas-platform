@@ -218,6 +218,7 @@ def build_plan(
     bookings: int = 16,
     scenarios: list[str] | None = None,
     base_time: datetime | None = None,
+    completion_day: datetime | None = None,
 ) -> dict[str, Any]:
     """Builds a completely deterministic logical dataset and scenario execution plan."""
     run_id = normalize_run_id(run_id, dry_run=True)
@@ -232,6 +233,9 @@ def build_plan(
 
     active_scenarios = resolve_scenarios(scenarios)
     anchor = base_time if base_time is not None else datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+    # Worked hours can only be recorded once a shift has started and ended, so the completion
+    # scenario needs a past day. Live runs pass one; the default keeps dry plans deterministic.
+    completed_shift_day = completion_day if completion_day is not None else anchor - timedelta(days=30)
     rng = random.Random(seed)
 
     org_plans: list[dict[str, Any]] = []
@@ -423,10 +427,12 @@ def build_plan(
         role_note: str,
         custom_start_hour: int | None = None,
         custom_duration_hours: int | None = None,
+        custom_day: datetime | None = None,
     ) -> None:
         start_hour = custom_start_hour if custom_start_hour is not None else shift_window["start_hour"]
         duration = custom_duration_hours if custom_duration_hours is not None else shift_window["duration_hours"]
-        start_dt = anchor + timedelta(days=day_offset, hours=start_hour)
+        day = custom_day if custom_day is not None else anchor + timedelta(days=day_offset)
+        start_dt = day + timedelta(hours=start_hour)
         end_dt = start_dt + timedelta(hours=duration)
         booking_plans.append({
             "key": key,
@@ -523,6 +529,7 @@ def build_plan(
             ("scen_lifecycle_complete", {
                 "day_offset": 10, "window": SHIFT_WINDOWS[1], "site": london,
                 "grade": "RN", "quals": ["BLS"], "desc": "Lifecycle complete BOOKED shift",
+                "day": completed_shift_day,
             }),
         ])
     if "edge-cases" in active_scenarios:
@@ -562,6 +569,7 @@ def build_plan(
             role_note=spec["desc"],
             custom_start_hour=spec.get("start_hour"),
             custom_duration_hours=spec.get("duration"),
+            custom_day=spec.get("day"),
         )
 
     while len(booking_plans) < bookings:
@@ -609,6 +617,7 @@ def build_plan(
             {"scenario": "lifecycle", "action": "assign", "bookingKey": "scen_lifecycle_cancel_booked", "carerKey": lifecycle_carer, "expectedStatus": 200},
             {"scenario": "lifecycle", "action": "cancel", "bookingKey": "scen_lifecycle_cancel_booked", "expectedStatus": 204},
             {"scenario": "lifecycle", "action": "assign", "bookingKey": "scen_lifecycle_complete", "carerKey": lifecycle_carer, "expectedStatus": 200},
+            {"scenario": "lifecycle", "action": "submit_worked_hours", "bookingKey": "scen_lifecycle_complete", "expectedStatus": 200},
             {"scenario": "lifecycle", "action": "complete", "bookingKey": "scen_lifecycle_complete", "expectedStatus": 200},
         ])
     if "edge-cases" in active_scenarios:
@@ -789,6 +798,14 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                 "POST",
                 f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/cancel",
                 {"cancellationReason": "Synthetic lifecycle cancellation"},
+                bearer_token=org0_token,
+            )
+        elif action_name == "submit_worked_hours":
+            shift = next(b["payload"] for b in plan["bookings"] if b["key"] == act["bookingKey"])
+            code, body = http_json(
+                "POST",
+                f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/worked-hours",
+                {"actualStartTime": shift["startTime"], "actualEndTime": shift["endTime"], "breakMinutes": 30},
                 bearer_token=org0_token,
             )
         elif action_name == "complete":
@@ -988,6 +1005,8 @@ def main(argv: list[str] | None = None) -> int:
             auth=ensure_loopback_url(args.auth_url),
         )
         anchor = parse_base_time(args.base_time)
+        two_days_ago = datetime.now(timezone.utc).date() - timedelta(days=2)
+        completion_day = datetime(two_days_ago.year, two_days_ago.month, two_days_ago.day, tzinfo=timezone.utc)
         run_id = normalize_run_id(args.run_id, dry_run=args.dry_run)
         plan = build_plan(
             seed=args.seed,
@@ -998,6 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
             bookings=args.bookings,
             scenarios=args.scenario,
             base_time=anchor,
+            completion_day=completion_day,
         )
     except ValueError as exc:
         print(f"[FAIL] Invalid configuration: {exc}", file=sys.stderr)

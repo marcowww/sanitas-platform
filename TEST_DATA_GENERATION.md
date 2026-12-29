@@ -49,7 +49,7 @@ python3 scripts/generate-synthetic-data.py \
 # Baseline carers and open shifts only
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario baseline --verify --yes
 
-# Baseline + orchestrated assignments + lifecycle (pullout, cancel OPEN/BOOKED, complete)
+# Baseline + orchestrated assignments + lifecycle (pullout, cancel OPEN/BOOKED, worked hours + complete on a past shift)
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario assignments --scenario lifecycle --yes
 
 # Include edge-cases (back-to-back shifts, overlap 409, suspended carer 409)
