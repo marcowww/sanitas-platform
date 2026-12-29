@@ -283,8 +283,8 @@ curl -X POST http://localhost:8001/api/bookings \
   -d '{
     "facilityId": "550e8400-e29b-41d4-a716-446655440000",
     "shift": "DAY",
-    "startTime": "2025-08-20T08:00:00",
-    "endTime": "2025-08-20T20:00:00",
+    "startTime": "2027-05-01T08:00:00Z",
+    "endTime": "2027-05-01T20:00:00Z",
     "grade": "RN",
     "hourlyRate": 35.00,
     "location": "London",

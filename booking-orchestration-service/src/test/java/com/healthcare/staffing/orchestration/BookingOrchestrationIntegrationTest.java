@@ -191,7 +191,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
@@ -200,8 +200,8 @@ class BookingOrchestrationIntegrationTest {
                   "bookingId": "%s",
                   "carerId": "%s",
                   "bookedBy": "synthetic-admin",
-                  "startTime": "2027-01-15T08:00:00",
-                  "endTime": "2027-01-15T16:00:00"
+                  "startTime": "2027-01-15T08:00:00Z",
+                  "endTime": "2027-01-15T16:00:00Z"
                 }
                 """.formatted(bookingId, carerId);
 
@@ -218,8 +218,8 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
-                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-01-15T08:00:00")))
-                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-01-15T16:00:00")))
+                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-01-15T08:00:00Z")))
+                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-01-15T16:00:00Z")))
                 .withRequestBody(notContaining("synthetic-admin")));
     }
 
@@ -230,7 +230,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-02-10T09:00:00", "2027-02-10T17:30:00");
+        stubBookingLookup(bookingId, carerId, "2027-02-10T09:00:00Z", "2027-02-10T17:30:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
@@ -255,8 +255,8 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
-                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-02-10T09:00:00")))
-                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-02-10T17:30:00")))
+                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-02-10T09:00:00Z")))
+                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-02-10T17:30:00Z")))
                 .withRequestBody(notContaining("synthetic-admin")));
     }
 
@@ -267,7 +267,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-03-20T07:00:00Z", "2027-03-20T19:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
@@ -277,8 +277,8 @@ class BookingOrchestrationIntegrationTest {
                   "bookingId": "%s",
                   "carerId": "%s",
                   "bookedBy": "synthetic-admin",
-                  "startTime": "2027-01-01T18:00:00",
-                  "endTime": "2027-01-01T08:00:00"
+                  "startTime": "2027-01-01T18:00:00Z",
+                  "endTime": "2027-01-01T08:00:00Z"
                 }
                 """.formatted(bookingId, carerId);
 
@@ -293,8 +293,8 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
-                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-03-20T07:00:00")))
-                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-03-20T19:00:00")))
+                .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-03-20T07:00:00Z")))
+                .withRequestBody(matchingJsonPath("$.endTime", equalTo("2027-03-20T19:00:00Z")))
                 .withRequestBody(notContaining("synthetic-admin")));
     }
 
@@ -413,7 +413,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T16:00:00", "2027-01-15T08:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-01-15T16:00:00Z", "2027-01-15T08:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(noContent()));
 
@@ -482,7 +482,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(aResponse()
                         .withStatus(409)
@@ -496,8 +496,8 @@ class BookingOrchestrationIntegrationTest {
                   "bookingId": "%s",
                   "carerId": "%s",
                   "bookedBy": "synthetic-admin",
-                  "startTime": "2027-01-15T08:00:00",
-                  "endTime": "2027-01-15T16:00:00"
+                  "startTime": "2027-01-15T08:00:00Z",
+                  "endTime": "2027-01-15T16:00:00Z"
                 }
                 """.formatted(bookingId, carerId);
 
@@ -525,7 +525,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(serverError().withBody("Availability store error")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
@@ -538,8 +538,8 @@ class BookingOrchestrationIntegrationTest {
                   "bookingId": "%s",
                   "carerId": "%s",
                   "bookedBy": "synthetic-admin",
-                  "startTime": "2027-01-15T08:00:00",
-                  "endTime": "2027-01-15T16:00:00"
+                  "startTime": "2027-01-15T08:00:00Z",
+                  "endTime": "2027-01-15T16:00:00Z"
                 }
                 """.formatted(bookingId, carerId);
 
@@ -589,7 +589,7 @@ class BookingOrchestrationIntegrationTest {
         UUID okCarerId = UUID.randomUUID();
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + okBookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(okBookingId, okCarerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(okBookingId, okCarerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + okCarerId + "/availability/block"))
                 .willReturn(noContent()));
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
@@ -608,7 +608,7 @@ class BookingOrchestrationIntegrationTest {
         UUID compensatedCarerId = UUID.randomUUID();
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(compensatedBookingId, compensatedCarerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(compensatedBookingId, compensatedCarerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + compensatedCarerId + "/availability/block"))
                 .willReturn(aResponse().withStatus(409).withBody("Overlapping block")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout"))
@@ -659,7 +659,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00", "2027-01-15T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-01-15T08:00:00Z", "2027-01-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(aResponse().withStatus(409).withBody(
                         "Overlap for secret.carer@example.test (+447700900555) on overlapping availability blocks")));
@@ -712,7 +712,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookupWithState(bookingId, "CANCELLED", null, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
+        stubBookingLookupWithState(bookingId, "CANCELLED", null, "2027-03-20T07:00:00Z", "2027-03-20T19:00:00Z");
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
@@ -743,7 +743,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookupWithState(bookingId, "BOOKED", otherCarerId, "2027-03-20T07:00:00", "2027-03-20T19:00:00");
+        stubBookingLookupWithState(bookingId, "BOOKED", otherCarerId, "2027-03-20T07:00:00Z", "2027-03-20T19:00:00Z");
 
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
@@ -787,7 +787,7 @@ class BookingOrchestrationIntegrationTest {
                 .whenScenarioStateIs("ATTEMPT_3")
                 .willReturn(noContent()));
 
-        stubBookingLookup(bookingId, carerId, "2027-04-10T08:00:00", "2027-04-10T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-04-10T08:00:00Z", "2027-04-10T16:00:00Z");
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .inScenario("block-503-retry")
@@ -841,7 +841,7 @@ class BookingOrchestrationIntegrationTest {
                 .whenScenarioStateIs("ATTEMPT_2")
                 .willReturn(noContent()));
 
-        stubBookingLookup(bookingId, carerId, "2027-04-11T08:00:00", "2027-04-11T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-04-11T08:00:00Z", "2027-04-11T16:00:00Z");
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .inScenario("block-timeout-retry")
@@ -908,7 +908,7 @@ class BookingOrchestrationIntegrationTest {
             UUID carerId = UUID.randomUUID();
             wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                     .willReturn(noContent()));
-            stubBookingLookup(bookingId, carerId, "2027-04-12T08:00:00", "2027-04-12T16:00:00");
+            stubBookingLookup(bookingId, carerId, "2027-04-12T08:00:00Z", "2027-04-12T16:00:00Z");
             wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                     .willReturn(aResponse()
                             .withStatus(409)
@@ -1012,7 +1012,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-04-15T08:00:00", "2027-04-15T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-04-15T08:00:00Z", "2027-04-15T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(serviceUnavailable().withBody("Carer service unavailable")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
@@ -1055,7 +1055,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-04-16T08:00:00", "2027-04-16T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-04-16T08:00:00Z", "2027-04-16T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(serviceUnavailable().withBody("Carer service unavailable")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
@@ -1370,7 +1370,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-04-20T08:00:00", "2027-04-20T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-04-20T08:00:00Z", "2027-04-20T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
@@ -1429,8 +1429,8 @@ class BookingOrchestrationIntegrationTest {
                           "id": "%s",
                           "facilityId": "%s",
                           "shift": "DAY",
-                          "startTime": "2027-04-21T08:00:00",
-                          "endTime": "2027-04-21T16:00:00",
+                          "startTime": "2027-04-21T08:00:00Z",
+                          "endTime": "2027-04-21T16:00:00Z",
                           "grade": "RN",
                           "hourlyRate": 35.00,
                           "location": "London",
@@ -1446,8 +1446,8 @@ class BookingOrchestrationIntegrationTest {
                           "id": "%s",
                           "facilityId": "%s",
                           "shift": "DAY",
-                          "startTime": "2027-04-21T08:00:00",
-                          "endTime": "2027-04-21T16:00:00",
+                          "startTime": "2027-04-21T08:00:00Z",
+                          "endTime": "2027-04-21T16:00:00Z",
                           "grade": "RN",
                           "hourlyRate": 35.00,
                           "location": "London",
@@ -1639,7 +1639,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-05-01T08:00:00", "2027-05-01T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-05-01T08:00:00Z", "2027-05-01T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(aResponse()
                         .withStatus(409)
@@ -1720,7 +1720,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-05-02T08:00:00", "2027-05-02T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-05-02T08:00:00Z", "2027-05-02T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
@@ -1930,7 +1930,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-05-03T08:00:00", "2027-05-03T16:00:00");
+        stubBookingLookup(bookingId, carerId, "2027-05-03T08:00:00Z", "2027-05-03T16:00:00Z");
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(aResponse()
                         .withStatus(409)

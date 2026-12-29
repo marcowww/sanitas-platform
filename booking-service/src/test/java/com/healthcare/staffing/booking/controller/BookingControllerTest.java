@@ -36,7 +36,6 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -164,8 +163,8 @@ class BookingControllerTest {
                                 {
                                   "facilityId": "%s",
                                   "shift": "DAY",
-                                  "startTime": "2027-05-01T16:00:00",
-                                  "endTime": "2027-05-01T08:00:00",
+                                  "startTime": "2027-05-01T16:00:00Z",
+                                  "endTime": "2027-05-01T08:00:00Z",
                                   "grade": "RN",
                                   "hourlyRate": 0,
                                   "location": "London"
@@ -184,8 +183,8 @@ class BookingControllerTest {
                                 {
                                   "facilityId": "%s",
                                   "shift": "DAY",
-                                  "startTime": "2027-05-01T08:00:00",
-                                  "endTime": "2027-05-01T16:00:00",
+                                  "startTime": "2027-05-01T08:00:00Z",
+                                  "endTime": "2027-05-01T16:00:00Z",
                                   "grade": "RN",
                                   "hourlyRate": "35.00",
                                   "location": "London"
@@ -203,7 +202,7 @@ class BookingControllerTest {
         UUID facilityId = UUID.randomUUID();
         Booking created = new Booking(
                 facilityId, "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", "ICU", List.of("BLS"));
         when(bookingService.createBooking(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(created);
@@ -215,8 +214,8 @@ class BookingControllerTest {
                                 {
                                   "facilityId": "%s",
                                   "shift": "DAY",
-                                  "startTime": "2027-05-01T08:00:00",
-                                  "endTime": "2027-05-01T16:00:00",
+                                  "startTime": "2027-05-01T08:00:00Z",
+                                  "endTime": "2027-05-01T16:00:00Z",
                                   "grade": "RN",
                                   "hourlyRate": 35.00,
                                   "location": "London",
@@ -290,7 +289,7 @@ class BookingControllerTest {
 
         Booking updated = new Booking(
                 UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("27.50"), "Ward A\nWing B", null, List.of("BLS"));
         when(bookingService.updateBooking(any(SanitasPrincipal.class), eq(bookingId), any(BookingUpdates.class), any()))
                 .thenReturn(updated);
@@ -313,8 +312,8 @@ class BookingControllerTest {
                         .content("""
                                 {
                                   "updates": {
-                                    "startTime": "2027-05-01T16:00:00",
-                                    "endTime": "2027-05-01T08:00:00"
+                                    "startTime": "2027-05-01T16:00:00Z",
+                                    "endTime": "2027-05-01T08:00:00Z"
                                   },
                                   "modificationReason": "bad range"
                                 }
@@ -325,7 +324,7 @@ class BookingControllerTest {
 
         Booking completed = new Booking(
                 UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
         completed.setId(bookingId);
         completed.setAssignedCarerId(UUID.randomUUID());
@@ -352,7 +351,7 @@ class BookingControllerTest {
     void getAllBookingsReturnsPaginatedResponseAndValidatesBounds() throws Exception {
         Booking booking = new Booking(
                 UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
         when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(10))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 10, 1L, 1, true, true));
@@ -697,8 +696,8 @@ class BookingControllerTest {
                                 {
                                   "facilityId": "%s",
                                   "shift": "DAY",
-                                  "startTime": "2027-05-01T08:00:00",
-                                  "endTime": "2027-05-01T16:00:00",
+                                  "startTime": "2027-05-01T08:00:00Z",
+                                  "endTime": "2027-05-01T16:00:00Z",
                                   "grade": "RN",
                                   "hourlyRate": 35.00,
                                   "location": "London"
@@ -910,7 +909,7 @@ class BookingControllerTest {
     void bearerJwtAuthenticationConverterMapsRolesAndInternalScopesOnReadEndpoints() throws Exception {
         Booking booking = new Booking(
                 UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"));
         when(bookingService.getBookings(any(SanitasPrincipal.class), eq(0), eq(20))).thenReturn(new PageResponse<>(
                 List.of(BookingResponse.from(booking)), 0, 20, 1L, 1, true, true));
@@ -1030,7 +1029,7 @@ class BookingControllerTest {
     void carerBookingReadOmitsAuditActorFieldsWhileOrgAdminReceivesThem() throws Exception {
         Booking booking = new Booking(
                 ORG_ID, FAC_ID, "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-creator-sub");
         booking.setUpdatedBy("admin-editor-sub");
         booking.setBookedBy("fm-booker-sub");
@@ -1052,5 +1051,89 @@ class BookingControllerTest {
                 .andExpect(jsonPath("$.createdBy").value("admin-creator-sub"))
                 .andExpect(jsonPath("$.updatedBy").value("admin-editor-sub"))
                 .andExpect(jsonPath("$.bookedBy").value("fm-booker-sub"));
+    }
+
+    @Test
+    void createBookingRejectsZonelessTimestampsAndNormalizesOffsetsToUtcInstant() throws Exception {
+        UUID facilityId = UUID.randomUUID();
+
+        // Zone-less LocalDateTime without Z or offset must fail closed with 400 Bad Request (#29)
+        mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T08:00:00",
+                                  "endTime": "2027-05-01T16:00:00",
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London",
+                                  "requiredQualifications": ["BLS"]
+                                }
+                                """.formatted(facilityId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        // Numeric epoch values (e.g. Date.getTime() millis or integers 1/2) must also fail closed with 400
+        mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": 1777622400000,
+                                  "endTime": 1777651200000,
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London",
+                                  "requiredQualifications": ["BLS"]
+                                }
+                                """.formatted(facilityId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("startTime must be an ISO-8601 UTC or offset timestamp string (e.g. 2027-05-01T08:00:00Z)"));
+
+        mockMvc.perform(put("/api/bookings/{id}", UUID.randomUUID())
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"updates\":{\"startTime\":1,\"endTime\":2},\"modificationReason\":\"test\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        verifyNoInteractions(bookingService);
+
+        // Offset-aware BST (+01:00) timestamp normalizes cleanly to UTC Instant
+        Booking created = new Booking(
+                ORG_ID, facilityId, "DAY",
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
+                "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "admin-sub-1");
+        when(bookingService.createBooking(
+                any(), any(), eq(facilityId), eq("DAY"),
+                eq(Instant.parse("2027-05-01T08:00:00Z")),
+                eq(Instant.parse("2027-05-01T16:00:00Z")),
+                eq("RN"), any(), eq("London"), any(), any(), any(), any()))
+                .thenReturn(created);
+
+        mockMvc.perform(post("/api/bookings")
+                        .with(orgAdminJwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "facilityId": "%s",
+                                  "shift": "DAY",
+                                  "startTime": "2027-05-01T09:00:00+01:00",
+                                  "endTime": "2027-05-01T17:00:00+01:00",
+                                  "grade": "RN",
+                                  "hourlyRate": 35.00,
+                                  "location": "London",
+                                  "requiredQualifications": ["BLS"]
+                                }
+                                """.formatted(facilityId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.startTime").value("2027-05-01T08:00:00Z"))
+                .andExpect(jsonPath("$.endTime").value("2027-05-01T16:00:00Z"));
     }
 }

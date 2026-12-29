@@ -32,7 +32,6 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -127,8 +126,8 @@ class CarerServiceIntegrationTest {
         assertFalse(createdJson.contains("CITIZEN"));
 
         UUID bookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 4, 1, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 4, 1, 16, 0);
+        Instant start= Instant.parse("2027-04-01T08:00:00Z");
+        Instant end= Instant.parse("2027-04-01T16:00:00Z");
 
         carerService.blockAvailability(admin, carer.getId(), start, end, bookingId);
         var blocks = carerService.getCarerAvailabilityBlocks(admin, carer.getId());
@@ -136,7 +135,7 @@ class CarerServiceIntegrationTest {
         assertEquals("admin-sub-1", blocks.getFirst().getBlockedBy());
 
         DomainConflictException overlap = assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(admin, carer.getId(), start.plusHours(1), end.plusHours(1), UUID.randomUUID()));
+                carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofHours(1)), end.plus(java.time.Duration.ofHours(1)), UUID.randomUUID()));
         assertTrue(overlap.getMessage().contains("overlapping"));
 
         assertThrows(DomainValidationException.class, () ->
@@ -176,7 +175,7 @@ class CarerServiceIntegrationTest {
         assertEquals(0, carerService.getCarers(orgBAdmin, 0, 10).totalElements());
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarer(orgBAdmin, carer.getId()));
         assertThrows(DomainForbiddenException.class, () -> carerService.getCarerAvailabilityBlocks(orgBAdmin, carer.getId()));
-        assertThrows(DomainForbiddenException.class, () -> carerService.blockAvailability(orgBAdmin, carer.getId(), start.plusDays(3), end.plusDays(3), UUID.randomUUID()));
+        assertThrows(DomainForbiddenException.class, () -> carerService.blockAvailability(orgBAdmin, carer.getId(), start.plus(java.time.Duration.ofDays(3)), end.plus(java.time.Duration.ofDays(3)), UUID.randomUUID()));
 
         // Carer self-scoping: can read/update own contact fields and travel preference within the SaaS cap,
         // CANNOT read another carer or self-modify admin-verified fields (status, grade, qualifications, visaStatus)
@@ -255,8 +254,8 @@ class CarerServiceIntegrationTest {
                 "Status", "Carer", "status.carer@example.test", "+440000000009",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
         UUID existingBookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 6, 1, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 6, 1, 16, 0);
+        Instant start= Instant.parse("2027-06-01T08:00:00Z");
+        Instant end= Instant.parse("2027-06-01T16:00:00Z");
         carerService.blockAvailability(admin, carer.getId(), start, end, existingBookingId);
         entityManager.flush();
         entityManager.clear();
@@ -270,7 +269,7 @@ class CarerServiceIntegrationTest {
         assertEquals(Carer.CarerStatus.SUSPENDED, suspended.getStatus());
 
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(admin, carer.getId(), start.plusDays(1), end.plusDays(1), UUID.randomUUID()));
+                carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofDays(1)), end.plus(java.time.Duration.ofDays(1)), UUID.randomUUID()));
 
         // Existing shift pullout/cancellation must still be able to release the block
         carerService.unblockAvailability(admin, carer.getId(), existingBookingId);
@@ -283,13 +282,13 @@ class CarerServiceIntegrationTest {
         entityManager.flush();
         entityManager.clear();
         assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(admin, carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID()));
+                carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofDays(2)), end.plus(java.time.Duration.ofDays(2)), UUID.randomUUID()));
 
         // Reinstating to ACTIVE allows blocking again
         carerService.updateCarerStatus(admin, carer.getId(), Carer.CarerStatus.ACTIVE, "Cleared");
         entityManager.flush();
         entityManager.clear();
-        carerService.blockAvailability(admin, carer.getId(), start.plusDays(2), end.plusDays(2), UUID.randomUUID());
+        carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofDays(2)), end.plus(java.time.Duration.ofDays(2)), UUID.randomUUID());
         assertEquals(1, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
     }
 
@@ -306,8 +305,8 @@ class CarerServiceIntegrationTest {
                 "Boundary", "Carer", "boundary.carer@example.test", "+440000000010",
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
-        LocalDateTime baseStart = LocalDateTime.of(2027, 4, 10, 8, 0);
-        LocalDateTime baseEnd = LocalDateTime.of(2027, 4, 10, 16, 0);
+        Instant baseStart= Instant.parse("2027-04-10T08:00:00Z");
+        Instant baseEnd= Instant.parse("2027-04-10T16:00:00Z");
         carerService.blockAvailability(admin, carer.getId(), baseStart, baseEnd, UUID.randomUUID());
 
         // Exact overlap [08:00, 16:00)
@@ -317,41 +316,41 @@ class CarerServiceIntegrationTest {
         // Partial start overlap [06:00, 10:00)
         assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(admin, carer.getId(),
-                        LocalDateTime.of(2027, 4, 10, 6, 0),
-                        LocalDateTime.of(2027, 4, 10, 10, 0),
+                        Instant.parse("2027-04-10T06:00:00Z"),
+                        Instant.parse("2027-04-10T10:00:00Z"),
                         UUID.randomUUID()));
 
         // Partial end overlap [14:00, 18:00)
         assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(admin, carer.getId(),
-                        LocalDateTime.of(2027, 4, 10, 14, 0),
-                        LocalDateTime.of(2027, 4, 10, 18, 0),
+                        Instant.parse("2027-04-10T14:00:00Z"),
+                        Instant.parse("2027-04-10T18:00:00Z"),
                         UUID.randomUUID()));
 
         // Contained interval [10:00, 14:00)
         assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(admin, carer.getId(),
-                        LocalDateTime.of(2027, 4, 10, 10, 0),
-                        LocalDateTime.of(2027, 4, 10, 14, 0),
+                        Instant.parse("2027-04-10T10:00:00Z"),
+                        Instant.parse("2027-04-10T14:00:00Z"),
                         UUID.randomUUID()));
 
         // Enclosing interval [06:00, 18:00)
         assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(admin, carer.getId(),
-                        LocalDateTime.of(2027, 4, 10, 6, 0),
-                        LocalDateTime.of(2027, 4, 10, 18, 0),
+                        Instant.parse("2027-04-10T06:00:00Z"),
+                        Instant.parse("2027-04-10T18:00:00Z"),
                         UUID.randomUUID()));
 
         // Back-to-back shift starting exactly at previous endTime [16:00, 22:00) SUCCEEDS
         carerService.blockAvailability(admin, carer.getId(),
-                LocalDateTime.of(2027, 4, 10, 16, 0),
-                LocalDateTime.of(2027, 4, 10, 22, 0),
+                Instant.parse("2027-04-10T16:00:00Z"),
+                Instant.parse("2027-04-10T22:00:00Z"),
                 UUID.randomUUID());
 
         // Back-to-back shift ending exactly at previous startTime [04:00, 08:00) SUCCEEDS
         carerService.blockAvailability(admin, carer.getId(),
-                LocalDateTime.of(2027, 4, 10, 4, 0),
-                LocalDateTime.of(2027, 4, 10, 8, 0),
+                Instant.parse("2027-04-10T04:00:00Z"),
+                Instant.parse("2027-04-10T08:00:00Z"),
                 UUID.randomUUID());
 
         assertEquals(3, carerService.getCarerAvailabilityBlocks(admin, carer.getId()).size());
@@ -407,8 +406,8 @@ class CarerServiceIntegrationTest {
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
         UUID bookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 9, 1, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 9, 1, 16, 0);
+        Instant start= Instant.parse("2027-09-01T08:00:00Z");
+        Instant end= Instant.parse("2027-09-01T16:00:00Z");
         String key = "idem-block-key-1";
 
         carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, key);
@@ -435,7 +434,7 @@ class CarerServiceIntegrationTest {
 
         // Reusing the same key with a different time window throws DomainConflictException
         DomainConflictException differentWindow = assertThrows(DomainConflictException.class, () ->
-                carerService.blockAvailability(admin, carer.getId(), start.plusHours(1), end.plusHours(1), bookingId, key));
+                carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofHours(1)), end.plus(java.time.Duration.ofHours(1)), bookingId, key));
         assertTrue(differentWindow.getMessage().contains("Idempotency-Key"));
 
         // Reusing a BLOCK key for an UNBLOCK operation throws DomainConflictException
@@ -445,7 +444,7 @@ class CarerServiceIntegrationTest {
 
         // Invalid key is rejected with DomainValidationException
         assertThrows(DomainValidationException.class, () ->
-                carerService.blockAvailability(admin, carer.getId(), start.plusDays(1), end.plusDays(1),
+                carerService.blockAvailability(admin, carer.getId(), start.plus(java.time.Duration.ofDays(1)), end.plus(java.time.Duration.ofDays(1)),
                         UUID.randomUUID(), "invalid key with spaces"));
     }
 
@@ -463,8 +462,8 @@ class CarerServiceIntegrationTest {
                 "London", "RN", List.of("BLS"), "CITIZEN", 40);
 
         UUID bookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 9, 2, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 9, 2, 16, 0);
+        Instant start= Instant.parse("2027-09-02T08:00:00Z");
+        Instant end= Instant.parse("2027-09-02T16:00:00Z");
         carerService.blockAvailability(admin, carer.getId(), start, end, bookingId, "idem-block-for-unblock");
         entityManager.flush();
         entityManager.clear();
@@ -513,13 +512,13 @@ class CarerServiceIntegrationTest {
         UUID carerId = carer.getId();
         UUID futureBookingId = UUID.randomUUID();
         carerService.blockAvailability(orgAAdmin, carerId,
-                LocalDateTime.of(2027, 10, 1, 8, 0),
-                LocalDateTime.of(2027, 10, 1, 16, 0),
+                Instant.parse("2027-10-01T08:00:00Z"),
+                Instant.parse("2027-10-01T16:00:00Z"),
                 futureBookingId);
         // Also add a historical/past block to prove past blocks do not block erasure
         carerService.blockAvailability(orgAAdmin, carerId,
-                LocalDateTime.of(2020, 1, 1, 8, 0),
-                LocalDateTime.of(2020, 1, 1, 16, 0),
+                Instant.parse("2020-01-01T08:00:00Z"),
+                Instant.parse("2020-01-01T16:00:00Z"),
                 UUID.randomUUID());
         entityManager.flush();
         entityManager.clear();
@@ -660,5 +659,42 @@ class CarerServiceIntegrationTest {
         assertEquals("Manchester", updatedEvent.getChanges().getLocation());
         assertEquals(53.48, updatedEvent.getChanges().getLatitude());
         assertEquals(-2.24, updatedEvent.getChanges().getLongitude());
+    }
+
+    @Test
+    void blockAvailabilityReplaysLegacyPreUtcIdempotencyFingerprintAcrossUpgrade() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        CarerService carerService = new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+        SanitasPrincipal admin = orgAdmin("admin-legacy-idem", ORG_A);
+
+        Carer carer = carerService.createCarer(
+                admin, null,
+                "Legacy", "Replay", "legacy.replay@example.test", "+44 7700 900202",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40);
+        UUID bookingId = UUID.randomUUID();
+        String key = "saga-upgrade:block";
+        // Simulate pre-#29 fingerprint written using LocalDateTime.toString() (without :00Z)
+        String legacyFingerprint = "BLOCK:" + carer.getId() + ":" + bookingId + ":2027-05-01T08:00:2027-05-01T16:00";
+        idempotencyRecordRepository.saveAndFlush(
+                new com.healthcare.staffing.carer.domain.CarerIdempotencyRecord(
+                        key, "BLOCK", carer.getId(), bookingId, legacyFingerprint));
+        entityManager.flush();
+        entityManager.clear();
+
+        // Replaying with the matching UTC Instant must succeed idempotently (no 409)
+        assertDoesNotThrow(() -> carerService.blockAvailability(
+                admin, carer.getId(),
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T16:00:00Z"),
+                bookingId, key));
+
+        // Replaying with a different UTC Instant must still fail with 409 Conflict
+        assertThrows(DomainConflictException.class, () -> carerService.blockAvailability(
+                admin, carer.getId(),
+                Instant.parse("2027-05-01T09:00:00Z"),
+                Instant.parse("2027-05-01T17:00:00Z"),
+                bookingId, key));
     }
 }

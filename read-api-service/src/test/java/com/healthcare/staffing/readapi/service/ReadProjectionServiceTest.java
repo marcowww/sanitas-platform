@@ -19,7 +19,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -94,10 +93,10 @@ class ReadProjectionServiceTest {
         UUID emptyBooking = UUID.randomUUID();
 
         EligibleShiftDto farShift = new EligibleShiftDto(bookingFar, ORG_A, FAC_2, null, "NIGHT",
-                LocalDateTime.of(2027, 6, 1, 20, 0), LocalDateTime.of(2027, 6, 2, 8, 0),
+                Instant.parse("2027-06-01T20:00:00Z"), Instant.parse("2027-06-02T08:00:00Z"),
                 "RN", new BigDecimal("41.25"), "Watford", null, List.of("BLS"), "OPEN", 15.3);
         EligibleShiftDto nearShift = new EligibleShiftDto(bookingNear, ORG_A, FAC_1, null, "DAY",
-                LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
+                Instant.parse("2027-06-01T08:00:00Z"), Instant.parse("2027-06-01T16:00:00Z"),
                 "RN", new BigDecimal("35.50"), "London", null, List.of("BLS"), "OPEN", 5.0);
 
         Map<Object, Object> shiftHash = Map.of(
@@ -242,13 +241,13 @@ class ReadProjectionServiceTest {
         UUID pastBookedId = UUID.randomUUID();
 
         EligibleShiftDto pastOpen = new EligibleShiftDto(pastOpenId, ORG_A, FAC_1, null, "DAY",
-                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                Instant.parse("2027-06-04T08:00:00Z"), Instant.parse("2027-06-04T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
         EligibleShiftDto futureOpen = new EligibleShiftDto(futureOpenId, ORG_A, FAC_1, null, "DAY",
-                LocalDateTime.of(2027, 6, 6, 8, 0), LocalDateTime.of(2027, 6, 6, 16, 0),
+                Instant.parse("2027-06-06T08:00:00Z"), Instant.parse("2027-06-06T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 2.0);
         EligibleShiftDto pastBooked = new EligibleShiftDto(pastBookedId, ORG_A, FAC_1, null, "DAY",
-                LocalDateTime.of(2027, 6, 4, 8, 0), LocalDateTime.of(2027, 6, 4, 16, 0),
+                Instant.parse("2027-06-04T08:00:00Z"), Instant.parse("2027-06-04T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 2.0);
 
         when(valueOps.get(ProjectionRedisKeys.carerData(carerId)))
@@ -274,10 +273,49 @@ class ReadProjectionServiceTest {
                         "organisationId", ORG_A,
                         "facilityId", FAC_1,
                         "status", "OPEN",
-                        "endTime", "2027-06-04T16:00:00")));
+                        "endTime", "2027-06-04T16:00:00Z")));
         when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(pastOpenId)))
                 .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
         assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), pastOpenId).isEmpty(),
                 "Past OPEN shift must return 0 eligible carers");
+
+        // Legacy pre-#29 zone-less Redis payloads parse cleanly as UTC instead of returning 500
+        UUID legacyCarerId = UUID.randomUUID();
+        UUID legacyShiftId = UUID.randomUUID();
+        String legacyShiftJson = """
+                {
+                  "bookingId": "%s",
+                  "organisationId": "%s",
+                  "facilityId": "%s",
+                  "shift": "DAY",
+                  "startTime": "2027-06-06T08:00:00",
+                  "endTime": "2027-06-06T16:00:00",
+                  "grade": "RN",
+                  "hourlyRate": 35.00,
+                  "location": "London",
+                  "status": "OPEN",
+                  "distanceMiles": 1.0
+                }
+                """.formatted(legacyShiftId, ORG_A, FAC_1);
+        when(valueOps.get(ProjectionRedisKeys.carerData(legacyCarerId)))
+                .thenReturn(mapper.writeValueAsString(Map.of("organisationId", ORG_A)));
+        when(hashOps.entries(ProjectionRedisKeys.availableShiftsForCarer(legacyCarerId)))
+                .thenReturn(Map.of(legacyShiftId.toString(), legacyShiftJson));
+        List<EligibleShiftDto> legacyResult = service.getEligibleShiftsForCarer(orgAdmin(ORG_A), legacyCarerId);
+        assertEquals(1, legacyResult.size());
+        assertEquals(Instant.parse("2027-06-06T08:00:00Z"), legacyResult.getFirst().getStartTime());
+        assertEquals(Instant.parse("2027-06-06T16:00:00Z"), legacyResult.getFirst().getEndTime());
+
+        // Legacy zone-less past BookingData.endTime is also filtered as expired UTC
+        UUID legacyPastBookingId = UUID.randomUUID();
+        when(valueOps.get(ProjectionRedisKeys.bookingData(legacyPastBookingId)))
+                .thenReturn(mapper.writeValueAsString(Map.of(
+                        "organisationId", ORG_A,
+                        "facilityId", FAC_1,
+                        "status", "OPEN",
+                        "endTime", "2027-06-04T16:00:00")));
+        when(hashOps.entries(ProjectionRedisKeys.eligibleCarersForShift(legacyPastBookingId)))
+                .thenReturn(Map.of(carerId.toString(), mapper.writeValueAsString(eligibleCarer)));
+        assertTrue(service.getEligibleCarersForShift(orgAdmin(ORG_A), legacyPastBookingId).isEmpty());
     }
 }

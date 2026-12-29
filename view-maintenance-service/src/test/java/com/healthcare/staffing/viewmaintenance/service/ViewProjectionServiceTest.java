@@ -13,7 +13,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,14 +62,14 @@ class ViewProjectionServiceTest {
         service.storeBookingData(bookingId, new EligibilityRulesEngine.BookingProjection(
                 bookingId, orgId, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0)));
+                Instant.parse("2027-06-01T08:00:00Z"), Instant.parse("2027-06-01T16:00:00Z")));
         verify(valueOps).set(eq(ProjectionRedisKeys.bookingData(bookingId)), anyString());
         verify(valueOps, never()).set(eq(ProjectionRedisKeys.bookingData(bookingId)), anyString(), any(Duration.class));
         verify(setOps).add(ProjectionRedisKeys.BOOKING_INDEX_KEY, bookingId.toString());
 
         EligibleShiftDto shift = new EligibleShiftDto(
                 bookingId, orgId, UUID.randomUUID(), null, "DAY",
-                LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
+                Instant.parse("2027-06-01T08:00:00Z"), Instant.parse("2027-06-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
         service.putAvailableShiftForCarer(carerId, shift);
         verify(hashOps).put(eq(ProjectionRedisKeys.availableShiftsForCarer(carerId)), eq(bookingId.toString()), anyString());
@@ -115,7 +115,7 @@ class ViewProjectionServiceTest {
                     }
                     service.putAvailableShiftForCarer(sharedCarerId, new EligibleShiftDto(
                             bookingId, orgId, UUID.randomUUID(), null, "DAY",
-                            LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
+                            Instant.parse("2027-06-01T08:00:00Z"), Instant.parse("2027-06-01T16:00:00Z"),
                             "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0));
                 }));
             }
@@ -171,7 +171,7 @@ class ViewProjectionServiceTest {
                 "London", WorkAuthorization.UNRESTRICTED, 40));
         service.putAvailableShiftForCarer(erasedCarerId, new EligibleShiftDto(
                 bookingId, orgId, UUID.randomUUID(), null, "DAY",
-                LocalDateTime.of(2027, 6, 1, 8, 0), LocalDateTime.of(2027, 6, 1, 16, 0),
+                Instant.parse("2027-06-01T08:00:00Z"), Instant.parse("2027-06-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0));
         service.putEligibleCarerForShift(bookingId, new EligibleCarerDto(
                 erasedCarerId, orgId, "Erased", "Nurse", "London", "RN", List.of("BLS"), 40, 1.0, true));

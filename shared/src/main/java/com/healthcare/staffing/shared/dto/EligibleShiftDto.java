@@ -1,7 +1,10 @@
 package com.healthcare.staffing.shared.dto;
 
+import com.healthcare.staffing.shared.util.LenientUtcInstantDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
+
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -11,8 +14,10 @@ public class EligibleShiftDto {
     private UUID facilityId;
     private String facilityName;
     private String shift;
-    private LocalDateTime startTime;
-    private LocalDateTime endTime;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
+    private Instant startTime;
+    @JsonDeserialize(using = LenientUtcInstantDeserializer.class)
+    private Instant endTime;
     private String grade;
     private BigDecimal hourlyRate;
     private String location;
@@ -25,7 +30,7 @@ public class EligibleShiftDto {
     public EligibleShiftDto() {}
 
     public EligibleShiftDto(UUID bookingId, UUID facilityId, String facilityName, String shift,
-                           LocalDateTime startTime, LocalDateTime endTime, String grade,
+                           Instant startTime, Instant endTime, String grade,
                            BigDecimal hourlyRate, String location, String specialRequirements,
                            List<String> requiredQualifications, String status, Double distanceMiles) {
         this(bookingId, null, facilityId, facilityName, shift, startTime, endTime, grade,
@@ -33,7 +38,7 @@ public class EligibleShiftDto {
     }
 
     public EligibleShiftDto(UUID bookingId, UUID organisationId, UUID facilityId, String facilityName, String shift,
-                           LocalDateTime startTime, LocalDateTime endTime, String grade,
+                           Instant startTime, Instant endTime, String grade,
                            BigDecimal hourlyRate, String location, String specialRequirements,
                            List<String> requiredQualifications, String status, Double distanceMiles) {
         this.bookingId = bookingId;
@@ -68,11 +73,11 @@ public class EligibleShiftDto {
     public String getShift() { return shift; }
     public void setShift(String shift) { this.shift = shift; }
 
-    public LocalDateTime getStartTime() { return startTime; }
-    public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+    public Instant getStartTime() { return startTime; }
+    public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-    public LocalDateTime getEndTime() { return endTime; }
-    public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+    public Instant getEndTime() { return endTime; }
+    public void setEndTime(Instant endTime) { this.endTime = endTime; }
 
     public String getGrade() { return grade; }
     public void setGrade(String grade) { this.grade = grade; }

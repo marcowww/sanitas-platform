@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -99,11 +99,11 @@ class CarerEventHandlerTest {
                 "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 25);
         var bookedShift = new EligibleShiftDto(
                 bookedShiftId, ORG_A, UUID.randomUUID(), null, "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 0.0);
         var openShift = new EligibleShiftDto(
                 openShiftId, ORG_A, UUID.randomUUID(), null, "LATE",
-                LocalDateTime.of(2027, 5, 1, 18, 0), LocalDateTime.of(2027, 5, 1, 22, 0),
+                Instant.parse("2027-05-01T18:00:00Z"), Instant.parse("2027-05-01T22:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
         var openBookingProjection = new EligibilityRulesEngine.BookingProjection(
                 openShiftId, ORG_A, openShift.getFacilityId(), "LATE", "RN", new BigDecimal("35.00"),
@@ -139,7 +139,7 @@ class CarerEventHandlerTest {
         var bookedShift = new EligibilityRulesEngine.BookingProjection(
                 bookedShiftId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         bookedShift.setStatus("BOOKED");
         bookedShift.setAssignedCarerId(UUID.randomUUID());
 

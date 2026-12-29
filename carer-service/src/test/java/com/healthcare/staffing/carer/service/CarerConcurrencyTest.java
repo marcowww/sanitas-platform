@@ -23,7 +23,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -109,8 +108,8 @@ class CarerConcurrencyTest {
                 carerService.blockAvailability(
                         adminPrincipal("synthetic-orchestrator-1"),
                         carer.getId(),
-                        LocalDateTime.of(2027, 8, 1, 8, 0),
-                        LocalDateTime.of(2027, 8, 1, 16, 0),
+                        Instant.parse("2027-08-01T08:00:00Z"),
+                        Instant.parse("2027-08-01T16:00:00Z"),
                         UUID.randomUUID());
                 firstAcquiredLock.countDown();
                 awaitLatch(allowFirstCommit, "allowFirstCommit");
@@ -125,8 +124,8 @@ class CarerConcurrencyTest {
                             carerService.blockAvailability(
                                     adminPrincipal("synthetic-orchestrator-2"),
                                     carer.getId(),
-                                    LocalDateTime.of(2027, 8, 1, 12, 0),
-                                    LocalDateTime.of(2027, 8, 1, 20, 0),
+                                    Instant.parse("2027-08-01T12:00:00Z"),
+                                    Instant.parse("2027-08-01T20:00:00Z"),
                                     UUID.randomUUID());
                         }));
             });
@@ -170,8 +169,8 @@ class CarerConcurrencyTest {
                     txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
                             adminPrincipal("synthetic-orchestrator-1"),
                             carer.getId(),
-                            LocalDateTime.of(2027, 8, 2, 8, 0),
-                            LocalDateTime.of(2027, 8, 2, 16, 0),
+                            Instant.parse("2027-08-02T08:00:00Z"),
+                            Instant.parse("2027-08-02T16:00:00Z"),
                             UUID.randomUUID()));
                     successes.incrementAndGet();
                 } catch (Throwable t) {
@@ -186,8 +185,8 @@ class CarerConcurrencyTest {
                     txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
                             adminPrincipal("synthetic-orchestrator-2"),
                             carer.getId(),
-                            LocalDateTime.of(2027, 8, 2, 16, 0),
-                            LocalDateTime.of(2027, 8, 2, 22, 0),
+                            Instant.parse("2027-08-02T16:00:00Z"),
+                            Instant.parse("2027-08-02T22:00:00Z"),
                             UUID.randomUUID()));
                     successes.incrementAndGet();
                 } catch (Throwable t) {
@@ -241,8 +240,8 @@ class CarerConcurrencyTest {
                             carerService.blockAvailability(
                                     adminPrincipal("synthetic-orchestrator"),
                                     carer.getId(),
-                                    LocalDateTime.of(2027, 8, 3, 8, 0),
-                                    LocalDateTime.of(2027, 8, 3, 16, 0),
+                                    Instant.parse("2027-08-03T08:00:00Z"),
+                                    Instant.parse("2027-08-03T16:00:00Z"),
                                     UUID.randomUUID());
                         }));
             });
@@ -276,8 +275,8 @@ class CarerConcurrencyTest {
         assertNotNull(carer);
 
         UUID bookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 8, 4, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 8, 4, 16, 0);
+        Instant start= Instant.parse("2027-08-04T08:00:00Z");
+        Instant end= Instant.parse("2027-08-04T16:00:00Z");
         String idempotencyKey = "idem-concurrent-block-" + UUID.randomUUID();
 
         CountDownLatch firstAcquiredLock = new CountDownLatch(1);

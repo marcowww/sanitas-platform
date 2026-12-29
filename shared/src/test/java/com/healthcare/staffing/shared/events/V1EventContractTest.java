@@ -28,7 +28,7 @@ class V1EventContractTest {
 
         BookingCreated created = new BookingCreated(
                 bookingId, orgId, facilityId, "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"),
                 "RN", new BigDecimal("35.50"), "London", "ICU", List.of("BLS"), 0L, "admin-sub-1");
         Instant preciseInstant = Instant.parse("2027-05-01T08:00:00.123456789Z");
         created.setOccurredAt(preciseInstant);
@@ -49,14 +49,14 @@ class V1EventContractTest {
 
         BookingChanges changes = new BookingChanges();
         changes.setHourlyRate(new BigDecimal("38.75"));
-        changes.setStartTime(LocalDateTime.of(2027, 5, 1, 9, 0));
+        changes.setStartTime(Instant.parse("2027-05-01T09:00:00Z"));
         BookingModified modified = new BookingModified(bookingId, changes, "Rate update", 1L, "admin-sub-1");
         String modifiedJson = mapper.writeValueAsString(modified);
         JsonNode modifiedTree = mapper.readTree(modifiedJson);
         assertNull(modifiedTree.get("changes").get("grade"), "Unchanged fields omitted from typed BookingChanges");
         BookingModified roundTrippedModified = mapper.readValue(modifiedJson, BookingModified.class);
         assertEquals(new BigDecimal("38.75"), roundTrippedModified.getChanges().getHourlyRate());
-        assertEquals(LocalDateTime.of(2027, 5, 1, 9, 0), roundTrippedModified.getChanges().getStartTime());
+        assertEquals(Instant.parse("2027-05-01T09:00:00Z"), roundTrippedModified.getChanges().getStartTime());
         assertEquals(1L, roundTrippedModified.getAggregateVersion());
 
         BookingBooked booked = new BookingBooked(bookingId, carerId, 2L, "fm-sub-1");

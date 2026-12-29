@@ -33,7 +33,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -228,8 +227,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-01T16:00:00",
-                                  "endTime": "2027-04-01T16:00:00",
+                                  "startTime": "2027-04-01T16:00:00Z",
+                                  "endTime": "2027-04-01T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -238,7 +237,7 @@ class CarerControllerTest {
 
         CarerAvailabilityBlock block = new CarerAvailabilityBlock(
                 carerId, bookingId,
-                LocalDateTime.of(2027, 4, 1, 8, 0), LocalDateTime.of(2027, 4, 1, 16, 0),
+                Instant.parse("2027-04-01T08:00:00Z"), Instant.parse("2027-04-01T16:00:00Z"),
                 "admin");
         when(carerService.getCarerAvailabilityBlocks(any(SanitasPrincipal.class), eq(carerId))).thenReturn(List.of(block));
 
@@ -282,8 +281,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-01T08:00:00",
-                                  "endTime": "2027-04-01T16:00:00",
+                                  "startTime": "2027-04-01T08:00:00Z",
+                                  "endTime": "2027-04-01T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -401,8 +400,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-01T08:00:00",
-                                  "endTime": "2027-04-01T16:00:00",
+                                  "startTime": "2027-04-01T08:00:00Z",
+                                  "endTime": "2027-04-01T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -431,8 +430,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-01T08:00:00",
-                                  "endTime": "2027-04-01T16:00:00",
+                                  "startTime": "2027-04-01T08:00:00Z",
+                                  "endTime": "2027-04-01T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -455,8 +454,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-01T08:00:00",
-                                  "endTime": "2027-04-01T16:00:00",
+                                  "startTime": "2027-04-01T08:00:00Z",
+                                  "endTime": "2027-04-01T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -470,8 +469,8 @@ class CarerControllerTest {
     void blockAndUnblockForwardIdempotencyKeyHeader() throws Exception {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 4, 2, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 4, 2, 16, 0);
+        Instant start= Instant.parse("2027-04-02T08:00:00Z");
+        Instant end= Instant.parse("2027-04-02T16:00:00Z");
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -481,8 +480,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-02T08:00:00",
-                                  "endTime": "2027-04-02T16:00:00",
+                                  "startTime": "2027-04-02T08:00:00Z",
+                                  "endTime": "2027-04-02T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -520,8 +519,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-02T08:00:00",
-                                  "endTime": "2027-04-02T16:00:00",
+                                  "startTime": "2027-04-02T08:00:00Z",
+                                  "endTime": "2027-04-02T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -584,8 +583,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-02T08:00:00",
-                                  "endTime": "2027-04-02T16:00:00",
+                                  "startTime": "2027-04-02T08:00:00Z",
+                                  "endTime": "2027-04-02T16:00:00Z",
                                   "blockedBy": "admin"
                                 }
                                 """.formatted(bookingId)))
@@ -656,8 +655,8 @@ class CarerControllerTest {
         String blockBody = """
                 {
                   "bookingId": "%s",
-                  "startTime": "2027-04-02T08:00:00",
-                  "endTime": "2027-04-02T16:00:00",
+                  "startTime": "2027-04-02T08:00:00Z",
+                  "endTime": "2027-04-02T16:00:00Z",
                   "blockedBy": "admin"
                 }
                 """.formatted(bookingId);
@@ -752,8 +751,8 @@ class CarerControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID dualBookingId = UUID.randomUUID();
         UUID reconcileBookingId = UUID.randomUUID();
-        LocalDateTime start = LocalDateTime.of(2027, 4, 3, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 4, 3, 16, 0);
+        Instant start= Instant.parse("2027-04-03T08:00:00Z");
+        Instant end= Instant.parse("2027-04-03T16:00:00Z");
 
         // blockedBy/unblockedBy omitted; actor is derived from JWT sub / reconciler client_id
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
@@ -763,8 +762,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-03T08:00:00",
-                                  "endTime": "2027-04-03T16:00:00"
+                                  "startTime": "2027-04-03T08:00:00Z",
+                                  "endTime": "2027-04-03T16:00:00Z"
                                 }
                                 """.formatted(dualBookingId)))
                 .andExpect(status().isNoContent());
@@ -793,8 +792,8 @@ class CarerControllerTest {
                         .content("""
                                 {
                                   "bookingId": "%s",
-                                  "startTime": "2027-04-03T08:00:00",
-                                  "endTime": "2027-04-03T16:00:00",
+                                  "startTime": "2027-04-03T08:00:00Z",
+                                  "endTime": "2027-04-03T16:00:00Z",
                                   "blockedBy": "spoofed-actor"
                                 }
                                 """.formatted(reconcileBookingId)))
@@ -824,8 +823,8 @@ class CarerControllerTest {
         String blockPayload = """
                 {
                   "bookingId": "%s",
-                  "startTime": "2027-04-03T08:00:00",
-                  "endTime": "2027-04-03T16:00:00",
+                  "startTime": "2027-04-03T08:00:00Z",
+                  "endTime": "2027-04-03T16:00:00Z",
                   "blockedBy": "admin"
                 }
                 """.formatted(bookingId);
@@ -896,8 +895,8 @@ class CarerControllerTest {
         verify(carerService).blockAvailability(
                 any(SanitasPrincipal.class),
                 eq(carerId),
-                eq(LocalDateTime.of(2027, 4, 3, 8, 0)),
-                eq(LocalDateTime.of(2027, 4, 3, 16, 0)),
+                eq(Instant.parse("2027-04-03T08:00:00Z")),
+                eq(Instant.parse("2027-04-03T16:00:00Z")),
                 eq(bookingId),
                 isNull());
         verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), isNull());

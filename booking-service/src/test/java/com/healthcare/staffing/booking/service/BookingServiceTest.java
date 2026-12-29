@@ -40,7 +40,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -132,8 +131,8 @@ class BookingServiceTest {
                 orgId,
                 facilityId,
                 "DAY",
-                LocalDateTime.of(2027, 5, 1, 8, 0),
-                LocalDateTime.of(2027, 5, 1, 16, 0),
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T16:00:00Z"),
                 "RN",
                 new BigDecimal("35.00"),
                 "London",
@@ -145,8 +144,8 @@ class BookingServiceTest {
     @Test
     void createBooking_ShouldCreateBookingWithTenancyAndActorAndEmitEvent() {
         SanitasPrincipal admin = orgAdmin("admin-sub-1", ORG_A);
-        LocalDateTime startTime = LocalDateTime.now().plusDays(1);
-        LocalDateTime endTime = startTime.plusHours(8);
+        Instant startTime= Instant.now().plus(java.time.Duration.ofDays(1));
+        Instant endTime= startTime.plus(java.time.Duration.ofHours(8));
 
         when(bookingRepository.saveAndFlush(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -173,20 +172,20 @@ class BookingServiceTest {
     void createBookingRejectsInvalidTimeRangeNonPositiveRateAndCrossTenantScope() {
         SanitasPrincipal admin = orgAdmin("admin-sub-1", ORG_A);
         SanitasPrincipal fm = facilityManager("fm-sub-1", ORG_A, FAC_1);
-        LocalDateTime start = LocalDateTime.of(2027, 5, 1, 16, 0);
+        Instant start= Instant.parse("2027-05-01T16:00:00Z");
 
         assertThrows(DomainValidationException.class, () -> bookingService.createBooking(
                 admin, null, FAC_1, "DAY", start, start, "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
         assertThrows(DomainValidationException.class, () -> bookingService.createBooking(
-                admin, null, FAC_1, "DAY", start, start.minusHours(1), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+                admin, null, FAC_1, "DAY", start, start.minus(java.time.Duration.ofHours(1)), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
         assertThrows(InvalidHourlyRateException.class, () -> bookingService.createBooking(
-                admin, null, FAC_1, "DAY", start, start.plusHours(8), "RN", BigDecimal.ZERO, "London", null, List.of("BLS")));
+                admin, null, FAC_1, "DAY", start, start.plus(java.time.Duration.ofHours(8)), "RN", BigDecimal.ZERO, "London", null, List.of("BLS")));
         // Cross-org spoof rejected
         assertThrows(DomainForbiddenException.class, () -> bookingService.createBooking(
-                admin, ORG_B, FAC_1, "DAY", start, start.plusHours(8), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+                admin, ORG_B, FAC_1, "DAY", start, start.plus(java.time.Duration.ofHours(8)), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
         // Facility manager creating booking for unauthorized facility rejected
         assertThrows(DomainForbiddenException.class, () -> bookingService.createBooking(
-                fm, ORG_A, FAC_2, "DAY", start, start.plusHours(8), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
+                fm, ORG_A, FAC_2, "DAY", start, start.plus(java.time.Duration.ofHours(8)), "RN", new BigDecimal("35.00"), "London", null, List.of("BLS")));
 
         verifyNoInteractions(bookingRepository, kafkaTemplate);
     }
@@ -463,8 +462,8 @@ class BookingServiceTest {
 
     @Test
     void updateBookingSupportsStartAndEndTimeUpdatesOnOpenBookingsAndRecordsActor() {
-        LocalDateTime initialStart = LocalDateTime.of(2027, 5, 1, 8, 0);
-        LocalDateTime initialEnd = LocalDateTime.of(2027, 5, 1, 16, 0);
+        Instant initialStart= Instant.parse("2027-05-01T08:00:00Z");
+        Instant initialEnd= Instant.parse("2027-05-01T16:00:00Z");
         Booking booking = openBooking(ORG_A, FAC_1);
         when(bookingRepository.findById(booking.getId())).thenReturn(Optional.of(booking));
         when(bookingRepository.saveAndFlush(booking)).thenReturn(booking);
@@ -476,12 +475,12 @@ class BookingServiceTest {
                 () -> bookingService.updateBooking(admin, booking.getId(), invalidStart, "bad time"));
 
         BookingUpdates invalidEnd = new BookingUpdates();
-        invalidEnd.setEndTime(initialStart.minusHours(1));
+        invalidEnd.setEndTime(initialStart.minus(java.time.Duration.ofHours(1)));
         assertThrows(DomainValidationException.class,
                 () -> bookingService.updateBooking(admin, booking.getId(), invalidEnd, "bad time"));
 
-        LocalDateTime newStart = LocalDateTime.of(2027, 5, 1, 9, 0);
-        LocalDateTime newEnd = LocalDateTime.of(2027, 5, 1, 17, 0);
+        Instant newStart= Instant.parse("2027-05-01T09:00:00Z");
+        Instant newEnd= Instant.parse("2027-05-01T17:00:00Z");
         BookingUpdates validUpdate = new BookingUpdates();
         validUpdate.setStartTime(newStart);
         validUpdate.setEndTime(newEnd);

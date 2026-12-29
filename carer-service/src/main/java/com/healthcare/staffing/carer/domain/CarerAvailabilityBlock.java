@@ -3,6 +3,7 @@ package com.healthcare.staffing.carer.domain;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
@@ -25,11 +26,11 @@ public class CarerAvailabilityBlock {
     
     @NotNull
     @Column(name = "start_time", nullable = false)
-    private LocalDateTime startTime;
+    private Instant startTime;
     
     @NotNull
     @Column(name = "end_time", nullable = false)
-    private LocalDateTime endTime;
+    private Instant endTime;
     
     @NotNull
     @Column(name = "blocked_by", nullable = false)
@@ -42,8 +43,8 @@ public class CarerAvailabilityBlock {
     // Constructors
     public CarerAvailabilityBlock() {}
 
-    public CarerAvailabilityBlock(UUID carerId, UUID bookingId, LocalDateTime startTime, 
-                                 LocalDateTime endTime, String blockedBy) {
+    public CarerAvailabilityBlock(UUID carerId, UUID bookingId, Instant startTime, 
+                                 Instant endTime, String blockedBy) {
         this.carerId = carerId;
         this.bookingId = bookingId;
         this.startTime = startTime;
@@ -62,11 +63,11 @@ public class CarerAvailabilityBlock {
     public UUID getBookingId() { return bookingId; }
     public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
 
-    public LocalDateTime getStartTime() { return startTime; }
-    public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+    public Instant getStartTime() { return startTime; }
+    public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-    public LocalDateTime getEndTime() { return endTime; }
-    public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+    public Instant getEndTime() { return endTime; }
+    public void setEndTime(Instant endTime) { this.endTime = endTime; }
 
     public String getBlockedBy() { return blockedBy; }
     public void setBlockedBy(String blockedBy) { this.blockedBy = blockedBy; }

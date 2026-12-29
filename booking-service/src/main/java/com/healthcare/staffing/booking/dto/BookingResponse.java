@@ -5,6 +5,7 @@ import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -14,8 +15,8 @@ public record BookingResponse(
         UUID organisationId,
         UUID facilityId,
         String shift,
-        LocalDateTime startTime,
-        LocalDateTime endTime,
+        Instant startTime,
+        Instant endTime,
         String grade,
         BigDecimal hourlyRate,
         String location,

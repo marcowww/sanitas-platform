@@ -1,0 +1,3 @@
+-- Migrate shift start_time/end_time from zone-less TIMESTAMP to TIMESTAMP WITH TIME ZONE (H2 test mirror of PG V7, #29 / RM-21)
+ALTER TABLE bookings ALTER COLUMN start_time SET DATA TYPE TIMESTAMP WITH TIME ZONE;
+ALTER TABLE bookings ALTER COLUMN end_time SET DATA TYPE TIMESTAMP WITH TIME ZONE;

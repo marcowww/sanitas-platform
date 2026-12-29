@@ -26,7 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -62,8 +62,8 @@ public class BookingService {
             UUID requestedOrganisationId,
             UUID facilityId,
             String shift,
-            LocalDateTime startTime,
-            LocalDateTime endTime,
+            Instant startTime,
+            Instant endTime,
             String grade,
             BigDecimal hourlyRate,
             String location,
@@ -79,8 +79,8 @@ public class BookingService {
             UUID requestedOrganisationId,
             UUID facilityId,
             String shift,
-            LocalDateTime startTime,
-            LocalDateTime endTime,
+            Instant startTime,
+            Instant endTime,
             String grade,
             BigDecimal hourlyRate,
             String location,
@@ -157,8 +157,8 @@ public class BookingService {
                     "Booking can only be updated while OPEN (current status: " + booking.getStatus() + ")");
         }
 
-        LocalDateTime effectiveStartTime = updates.getStartTime() != null ? updates.getStartTime() : booking.getStartTime();
-        LocalDateTime effectiveEndTime = updates.getEndTime() != null ? updates.getEndTime() : booking.getEndTime();
+        Instant effectiveStartTime = updates.getStartTime() != null ? updates.getStartTime() : booking.getStartTime();
+        Instant effectiveEndTime = updates.getEndTime() != null ? updates.getEndTime() : booking.getEndTime();
         if (updates.getStartTime() != null || updates.getEndTime() != null) {
             if (effectiveStartTime == null || effectiveEndTime == null || !effectiveEndTime.isAfter(effectiveStartTime)) {
                 throw new DomainValidationException("endTime must be after startTime");

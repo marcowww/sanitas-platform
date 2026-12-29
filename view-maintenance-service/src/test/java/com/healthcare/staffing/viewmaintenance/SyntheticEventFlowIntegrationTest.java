@@ -22,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -94,14 +95,14 @@ class SyntheticEventFlowIntegrationTest {
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", ineligibleCarerId.toString(), ineligibleCarer, serializer, deserializer));
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", otherOrgCarerId.toString(), otherOrgCarer, serializer, deserializer));
 
-            LocalDateTime start = LocalDateTime.of(2027, 2, 10, 8, 0);
-            LocalDateTime end = LocalDateTime.of(2027, 2, 10, 16, 0);
+            Instant start= Instant.parse("2027-02-10T08:00:00Z");
+            Instant end= Instant.parse("2027-02-10T16:00:00Z");
 
             BookingCreated primaryShift = new BookingCreated(
                     bookingId, orgA, facilityId, "DAY", start, end,
                     "RN", new BigDecimal("35.00"), "London", "Synthetic shift", List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated overlappingShift = new BookingCreated(
-                    overlappingBookingId, orgA, facilityId, "DAY", start.plusHours(2), end.plusHours(2),
+                    overlappingBookingId, orgA, facilityId, "DAY", start.plus(java.time.Duration.ofHours(2)), end.plus(java.time.Duration.ofHours(2)),
                     "RN", new BigDecimal("36.50"), "London", "Overlapping synthetic shift", List.of("BLS"), 0L, "admin-sub-1");
 
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookingId.toString(), primaryShift, serializer, deserializer));
@@ -183,7 +184,7 @@ class SyntheticEventFlowIntegrationTest {
             // Late booking write carrying stale snapshot of erased carer cannot resurrect them
             UUID lateBookingId = UUID.randomUUID();
             BookingCreated lateShift = new BookingCreated(
-                    lateBookingId, orgA, facilityId, "NIGHT", start.plusDays(1), end.plusDays(1),
+                    lateBookingId, orgA, facilityId, "NIGHT", start.plus(java.time.Duration.ofDays(1)), end.plus(java.time.Duration.ofDays(1)),
                     "RN", new BigDecimal("40.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", lateBookingId.toString(), lateShift, serializer, deserializer));
             projectionService.putEligibleCarerForShift(lateBookingId, new EligibleCarerDto(
@@ -221,8 +222,8 @@ class SyntheticEventFlowIntegrationTest {
                 UUID bookingId = UUID.randomUUID();
                 BookingCreated event = new BookingCreated(
                         bookingId, orgA, facilityId, "DAY",
-                        LocalDateTime.of(2027, 7, dayOffset, 8, 0),
-                        LocalDateTime.of(2027, 7, dayOffset, 16, 0),
+                        LocalDateTime.of(2027, 7, dayOffset, 8, 0).toInstant(java.time.ZoneOffset.UTC),
+                        LocalDateTime.of(2027, 7, dayOffset, 16, 0).toInstant(java.time.ZoneOffset.UTC),
                         "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
                 futures.add(pool.submit(() -> {
                     ready.countDown();
@@ -270,11 +271,11 @@ class SyntheticEventFlowIntegrationTest {
                         WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-1")));
         bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookedShiftId.toString(),
                 new BookingCreated(bookedShiftId, orgA, facilityId, "DAY",
-                        LocalDateTime.of(2027, 8, 1, 8, 0), LocalDateTime.of(2027, 8, 1, 16, 0),
+                        Instant.parse("2027-08-01T08:00:00Z"), Instant.parse("2027-08-01T16:00:00Z"),
                         "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
         bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1, cancelledShiftId.toString(),
                 new BookingCreated(cancelledShiftId, orgA, facilityId, "DAY",
-                        LocalDateTime.of(2027, 8, 2, 8, 0), LocalDateTime.of(2027, 8, 2, 16, 0),
+                        Instant.parse("2027-08-02T08:00:00Z"), Instant.parse("2027-08-02T16:00:00Z"),
                         "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
 
         // Hammer CarerUpdated concurrently with BookingBooked and BookingCancelled under the shared lock
@@ -350,11 +351,11 @@ class SyntheticEventFlowIntegrationTest {
                         WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-1")));
         bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, primaryShiftId.toString(),
                 new BookingCreated(primaryShiftId, orgA, facilityId, "DAY",
-                        LocalDateTime.of(2027, 9, 1, 8, 0), LocalDateTime.of(2027, 9, 1, 16, 0),
+                        Instant.parse("2027-09-01T08:00:00Z"), Instant.parse("2027-09-01T16:00:00Z"),
                         "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
         bookingEventHandler.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1, overlappingOpenShiftId.toString(),
                 new BookingCreated(overlappingOpenShiftId, orgA, facilityId, "LATE",
-                        LocalDateTime.of(2027, 9, 1, 12, 0), LocalDateTime.of(2027, 9, 1, 20, 0),
+                        Instant.parse("2027-09-01T12:00:00Z"), Instant.parse("2027-09-01T20:00:00Z"),
                         "RN", new BigDecimal("36.00"), "London", null, List.of("BLS"), 0L, "admin-1")));
 
         // Book primary shift -> carer removed from overlapping OPEN shift
@@ -401,16 +402,16 @@ class SyntheticEventFlowIntegrationTest {
                     "London", "RN", List.of("BLS"), WorkAuthorization.UNRESTRICTED, 50, "ACTIVE", 0L, "admin-sub-1");
             carerEventHandler.handleCarerEvent(roundTrip("carer-events", carerId.toString(), carer, serializer, deserializer));
 
-            LocalDateTime dayStart = LocalDateTime.of(2027, 6, 1, 8, 0);
-            LocalDateTime dayEnd = LocalDateTime.of(2027, 6, 1, 16, 0);
+            Instant dayStart= Instant.parse("2027-06-01T08:00:00Z");
+            Instant dayEnd= Instant.parse("2027-06-01T16:00:00Z");
             BookingCreated bookedShift = new BookingCreated(
                     bookedShiftId, orgA, facilityId, "DAY", dayStart, dayEnd,
                     "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated openShift = new BookingCreated(
-                    openShiftId, orgA, facilityId, "EVENING", dayEnd, dayEnd.plusHours(4),
+                    openShiftId, orgA, facilityId, "EVENING", dayEnd, dayEnd.plus(java.time.Duration.ofHours(4)),
                     "RN", new BigDecimal("38.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
             BookingCreated cancelledShift = new BookingCreated(
-                    cancelledShiftId, orgA, facilityId, "NEXT_DAY", dayStart.plusDays(1), dayEnd.plusDays(1),
+                    cancelledShiftId, orgA, facilityId, "NEXT_DAY", dayStart.plus(java.time.Duration.ofDays(1)), dayEnd.plus(java.time.Duration.ofDays(1)),
                     "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), 0L, "admin-sub-1");
 
             bookingEventHandler.handleBookingEvent(roundTrip("booking-events", bookedShiftId.toString(), bookedShift, serializer, deserializer));

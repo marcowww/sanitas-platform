@@ -15,7 +15,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -130,8 +129,8 @@ class BookingOrchestrationServiceTest {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
         String clientKey = "post-p1-token-fail-recovered";
-        LocalDateTime start = LocalDateTime.of(2027, 6, 1, 8, 0);
-        LocalDateTime end = LocalDateTime.of(2027, 6, 1, 16, 0);
+        Instant start= Instant.parse("2027-06-01T08:00:00Z");
+        Instant end= Instant.parse("2027-06-01T16:00:00Z");
 
         when(bookingServiceClient.getBooking(bookingId))
                 .thenReturn(new BookingSummary(bookingId, start, end, "BOOKED", carerId));

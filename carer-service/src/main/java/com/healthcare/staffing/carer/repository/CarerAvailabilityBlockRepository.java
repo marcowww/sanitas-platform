@@ -6,7 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,13 +22,13 @@ public interface CarerAvailabilityBlockRepository extends JpaRepository<CarerAva
            "AND ((cab.startTime < :endTime) AND (cab.endTime > :startTime))")
     List<CarerAvailabilityBlock> findOverlappingBlocks(
         @Param("carerId") UUID carerId,
-        @Param("startTime") LocalDateTime startTime,
-        @Param("endTime") LocalDateTime endTime
+        @Param("startTime") Instant startTime,
+        @Param("endTime") Instant endTime
     );
     
     void deleteByCarerIdAndBookingId(UUID carerId, UUID bookingId);
 
     void deleteByCarerId(UUID carerId);
 
-    boolean existsByCarerIdAndEndTimeAfter(UUID carerId, LocalDateTime cutoff);
+    boolean existsByCarerIdAndEndTimeAfter(UUID carerId, Instant cutoff);
 }

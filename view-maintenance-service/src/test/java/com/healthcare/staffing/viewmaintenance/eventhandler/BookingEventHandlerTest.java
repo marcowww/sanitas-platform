@@ -16,7 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -34,8 +34,8 @@ class BookingEventHandlerTest {
         UUID bookingId = UUID.randomUUID();
         var event = new BookingCreated(
                 bookingId, ORG_A, UUID.randomUUID(), "SHIFT_PRIVATE_MARKER",
-                LocalDateTime.of(2026, 12, 10, 9, 0),
-                LocalDateTime.of(2026, 12, 10, 17, 0),
+                Instant.parse("2026-12-10T09:00:00Z"),
+                Instant.parse("2026-12-10T17:00:00Z"),
                 "GRADE_PRIVATE_MARKER", new BigDecimal("25"),
                 "LOCATION_PRIVATE_MARKER", "REQUIREMENTS_PRIVATE_MARKER",
                 List.of("QUALIFICATION_PRIVATE_MARKER"), 0L, "admin-sub-1");
@@ -62,7 +62,7 @@ class BookingEventHandlerTest {
         var projection = new EligibilityRulesEngine.BookingProjection(
                 bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("25"),
                 List.of("BLS"), "London", "Old notes",
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         var shift = new EligibleShiftDto(
                 bookingId, ORG_A, projection.getFacilityId(), null, "DAY",
                 projection.getStartTime(), projection.getEndTime(), "RN",
@@ -104,7 +104,7 @@ class BookingEventHandlerTest {
         var projection = new EligibilityRulesEngine.BookingProjection(
                 bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("25"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         var service = mock(ViewProjectionService.class);
         when(service.getBookingData(bookingId)).thenReturn(projection);
         when(service.getEligibleCarerIdsForShift(bookingId)).thenReturn(Set.of(oldCarerId));
@@ -133,7 +133,7 @@ class BookingEventHandlerTest {
         var bookedProjection = new EligibilityRulesEngine.BookingProjection(
                 bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         bookedProjection.setStatus("BOOKED");
         bookedProjection.setAssignedCarerId(assignedCarerId);
 
@@ -175,8 +175,8 @@ class BookingEventHandlerTest {
         var openBooking = new EligibilityRulesEngine.BookingProjection(
                 openBookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0),
-                LocalDateTime.of(2027, 5, 1, 12, 0));
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T12:00:00Z"));
 
         var overlappingCarer = new EligibilityRulesEngine.CarerProjection(
                 overlappingCarerId, ORG_A, "Overlap", "Nurse",
@@ -187,14 +187,14 @@ class BookingEventHandlerTest {
 
         var overlappingBookedShift = new EligibleShiftDto(
                 bookedBookingId, ORG_A, UUID.randomUUID(), null, "AFTERNOON",
-                LocalDateTime.of(2027, 5, 1, 12, 0),
-                LocalDateTime.of(2027, 5, 1, 20, 0),
+                Instant.parse("2027-05-01T12:00:00Z"),
+                Instant.parse("2027-05-01T20:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 0.0);
 
         var backToBackBookedShift = new EligibleShiftDto(
                 UUID.randomUUID(), ORG_A, UUID.randomUUID(), null, "LATE",
-                LocalDateTime.of(2027, 5, 1, 14, 0),
-                LocalDateTime.of(2027, 5, 1, 22, 0),
+                Instant.parse("2027-05-01T14:00:00Z"),
+                Instant.parse("2027-05-01T22:00:00Z"),
                 "RN", new BigDecimal("35.00"), "London", null, List.of("BLS"), "BOOKED", 0.0);
 
         var service = mock(ViewProjectionService.class);
@@ -207,8 +207,8 @@ class BookingEventHandlerTest {
         when(service.getAvailableShiftsForCarer(backToBackCarerId)).thenReturn(List.of(backToBackBookedShift));
 
         BookingChanges changes = new BookingChanges();
-        changes.setStartTime(LocalDateTime.of(2027, 5, 1, 10, 0));
-        changes.setEndTime(LocalDateTime.of(2027, 5, 1, 14, 0));
+        changes.setStartTime(Instant.parse("2027-05-01T10:00:00Z"));
+        changes.setEndTime(Instant.parse("2027-05-01T14:00:00Z"));
         var timeMove = new BookingModified(openBookingId, changes, "Moved shift", 1L, "admin-sub-1");
 
         new BookingEventHandler(service, new EligibilityRulesEngine())
@@ -231,20 +231,20 @@ class BookingEventHandlerTest {
         var pulledOut = new EligibilityRulesEngine.BookingProjection(
                 pulledOutBookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0), LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
         pulledOut.setStatus("BOOKED");
         pulledOut.setAssignedCarerId(carerId);
 
         var openWithZeroCarers = new EligibilityRulesEngine.BookingProjection(
                 openZeroCarerBookingId, ORG_A, UUID.randomUUID(), "DAY_OVERLAP", "RN", new BigDecimal("36.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 10, 0), LocalDateTime.of(2027, 5, 1, 18, 0));
+                Instant.parse("2027-05-01T10:00:00Z"), Instant.parse("2027-05-01T18:00:00Z"));
         openWithZeroCarers.setStatus("OPEN");
 
         var bookedToSomeoneElse = new EligibilityRulesEngine.BookingProjection(
                 bookedOtherBookingId, ORG_A, UUID.randomUUID(), "DAY_BOOKED", "RN", new BigDecimal("37.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 10, 0), LocalDateTime.of(2027, 5, 1, 18, 0));
+                Instant.parse("2027-05-01T10:00:00Z"), Instant.parse("2027-05-01T18:00:00Z"));
         bookedToSomeoneElse.setStatus("BOOKED");
         bookedToSomeoneElse.setAssignedCarerId(UUID.randomUUID());
 
@@ -300,8 +300,8 @@ class BookingEventHandlerTest {
         var booking = new EligibilityRulesEngine.BookingProjection(
                 bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
                 List.of("BLS"), "London", null,
-                LocalDateTime.of(2027, 5, 1, 8, 0),
-                LocalDateTime.of(2027, 5, 1, 16, 0));
+                Instant.parse("2027-05-01T08:00:00Z"),
+                Instant.parse("2027-05-01T16:00:00Z"));
         var foreignCarer = new EligibilityRulesEngine.CarerProjection(
                 carerId, ORG_B, "Foreign", "Nurse",
                 "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);

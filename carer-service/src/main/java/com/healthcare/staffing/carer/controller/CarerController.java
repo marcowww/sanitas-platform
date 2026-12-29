@@ -8,6 +8,7 @@ import com.healthcare.staffing.carer.service.CarerService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import com.healthcare.staffing.shared.util.IdempotencyKeys;
+import com.healthcare.staffing.shared.util.StrictInstantDeserializer;
 import com.healthcare.staffing.shared.util.StrictIntegerDeserializer;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
@@ -25,7 +26,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.annotation.JsonDeserialize;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -275,10 +276,12 @@ public class CarerController {
         private UUID bookingId;
 
         @NotNull(message = "startTime is required")
-        private LocalDateTime startTime;
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant startTime;
 
         @NotNull(message = "endTime is required")
-        private LocalDateTime endTime;
+        @JsonDeserialize(using = StrictInstantDeserializer.class)
+        private Instant endTime;
 
         /**
          * Optional legacy field kept for backwards compatibility; ignored in favor of the
@@ -298,11 +301,11 @@ public class CarerController {
         public UUID getBookingId() { return bookingId; }
         public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
 
-        public LocalDateTime getStartTime() { return startTime; }
-        public void setStartTime(LocalDateTime startTime) { this.startTime = startTime; }
+        public Instant getStartTime() { return startTime; }
+        public void setStartTime(Instant startTime) { this.startTime = startTime; }
 
-        public LocalDateTime getEndTime() { return endTime; }
-        public void setEndTime(LocalDateTime endTime) { this.endTime = endTime; }
+        public Instant getEndTime() { return endTime; }
+        public void setEndTime(Instant endTime) { this.endTime = endTime; }
 
         public String getBlockedBy() { return blockedBy; }
         public void setBlockedBy(String blockedBy) { this.blockedBy = blockedBy; }

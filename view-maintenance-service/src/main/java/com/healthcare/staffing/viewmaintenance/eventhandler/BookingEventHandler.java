@@ -16,7 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -467,8 +467,8 @@ public class BookingEventHandler {
                 booking2.getStartTime(), booking2.getEndTime());
     }
 
-    private boolean hasTimeOverlap(LocalDateTime start1, LocalDateTime end1,
-                                   LocalDateTime start2, LocalDateTime end2) {
+    private boolean hasTimeOverlap(Instant start1, Instant end1,
+                                   Instant start2, Instant end2) {
         // Half-open [start, end) overlap: back-to-back shifts (end1 == start2) do not conflict
         return start1.isBefore(end2) && start2.isBefore(end1);
     }

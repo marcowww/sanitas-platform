@@ -23,7 +23,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.time.Duration;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.UUID;
 
 @Component
@@ -85,13 +85,13 @@ public class CarerServiceClient {
 
     @CircuitBreaker(name = "carer-service", fallbackMethod = "blockAvailabilityFallback")
     @Retry(name = "carer-service")
-    public void blockAvailability(UUID carerId, UUID bookingId, LocalDateTime startTime,
-                                  LocalDateTime endTime, String idempotencyKey) {
+    public void blockAvailability(UUID carerId, UUID bookingId, Instant startTime,
+                                  Instant endTime, String idempotencyKey) {
         executeBlockAvailability(carerId, bookingId, startTime, endTime, idempotencyKey);
     }
 
-    private void executeBlockAvailability(UUID carerId, UUID bookingId, LocalDateTime startTime,
-                                          LocalDateTime endTime, String idempotencyKey) {
+    private void executeBlockAvailability(UUID carerId, UUID bookingId, Instant startTime,
+                                          Instant endTime, String idempotencyKey) {
         logger.info("Calling carer service to block availability for bookingId={}", bookingId);
 
         BlockAvailabilityRequest request = new BlockAvailabilityRequest(bookingId, startTime, endTime, null);
@@ -208,8 +208,8 @@ public class CarerServiceClient {
                 ex);
     }
 
-    public void blockAvailabilityFallback(UUID carerId, UUID bookingId, LocalDateTime startTime,
-                                          LocalDateTime endTime, String idempotencyKey,
+    public void blockAvailabilityFallback(UUID carerId, UUID bookingId, Instant startTime,
+                                          Instant endTime, String idempotencyKey,
                                           CallNotPermittedException ex) {
         throwCircuitBreakerOpen(bookingId, ex);
     }

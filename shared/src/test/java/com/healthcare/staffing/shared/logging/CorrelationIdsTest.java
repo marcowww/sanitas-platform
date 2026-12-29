@@ -10,7 +10,7 @@ import org.slf4j.MDC;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -80,7 +80,7 @@ class CorrelationIdsTest {
 
         BookingCreated bookingEvent = new BookingCreated(
                 UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "DAY",
-                LocalDateTime.of(2027, 1, 1, 8, 0), LocalDateTime.of(2027, 1, 1, 16, 0),
+                Instant.parse("2027-01-01T08:00:00Z"), Instant.parse("2027-01-01T16:00:00Z"),
                 "RN", new BigDecimal("35.00"), "Private Ward", "Sensitive notes", List.of("BLS"), 0L, "admin-sub");
         String bookingRendered = bookingEvent.toString();
         assertEquals("BookingCreated[eventId=" + bookingEvent.getEventId() + ", v1]", bookingRendered);
