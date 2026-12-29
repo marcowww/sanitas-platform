@@ -190,7 +190,7 @@ agency or calling for a manual phone override. The carer receives a notification
 
 | ID | Status | Feature | Description | Persona | Depends on |
 |---|---|---|---|---|---|
-| PF-29 | PARTIAL | Shift completion and timesheet-lite | Single-shift backend delivered in `#57`: carer or manager submits worked hours, facility confirms on completion (with an adjustment reason for changes), shift moves to `COMPLETED`, and recorded hours block pullout and cancel. Remaining: web screens (`#76`), a way to reject or withdraw a submission, history of adjusted values, and grouped bookings (`PF-02`). | Facility manager, carer | PF-33, RM-21 (#29 done); grouped bookings: PF-02 |
+| PF-29 | PARTIAL | Shift completion and timesheet-lite | Single-shift backend delivered in `#57`: carer or manager submits worked hours, facility confirms on completion (with an adjustment reason for changes), shift moves to `COMPLETED`, and recorded hours block pullout and cancel; the web UI (`#76`) covers both sides. Remaining: a way to reject or withdraw a submission, history of adjusted values, and grouped bookings (`PF-02`). | Facility manager, carer | PF-33, RM-21 (#29 done); grouped bookings: PF-02 |
 | PF-30 | TODO | No-show and late cancellation | Reasons, notice windows and handling for no-shows and late cancellations. | Facility manager, admin | PF-29 |
 | PF-31 | TODO | Operations views | Open and unfilled shifts by facility and date, expiring compliance, pending-invitation ageing. | Admin | PF-18, PF-21 |
 | PF-32 | TODO | Operational metrics | Time-to-fill, fill rate, invitation acceptance rate, cancellation rate. | Admin | PF-31 |
@@ -212,7 +212,7 @@ single-instance pilot and its safety gate.
 | ID | Status | Feature | Description | Depends on |
 |---|---|---|---|---|
 | PF-36 | TODO | Direct shift claim | A professional can claim an eligible shift where the provider allows it. Assignment revalidates current eligibility and availability and resolves concurrent attempts safely. | PF-07; pilot gate, RM-09 – RM-13 |
-| PF-45 | TODO | Product interfaces | Usable open-source provider and professional interfaces for the supported workflows, including errors and status. Start with a small web interface; separate mobile apps are not required for the first slice. | Pilot use: PF-33, PF-35 |
+| PF-45 | PARTIAL | Product interfaces | Usable open-source provider and professional interfaces for the supported workflows, including errors and status. The first local web interface is in `web/` (`#76`). Remaining: carers taking open shifts (`#80`), real sign-in (`#64`) and an accessibility review. Separate mobile apps are not required for the first slice. | Pilot use: PF-33, PF-35 |
 | PF-46 | TODO | Shift applications | A professional can apply where the provider allows it; a provider decides whether to accept. Acceptance revalidates and assigns safely. | PF-07, PF-33; pilot gate, RM-09 – RM-13 |
 | PF-47 | TODO | Organisation isolation | Support independent instances and multiple organisations within one instance. Enforce authorised access throughout commands, APIs, events and projections. | PF-33, PF-35, RM-14, RM-15 |
 | PF-48 | TODO | Shared professional directory | Discoverable listings within a shared instance, with organisation administration and professional control over network visibility. Keep shared profile information separate from organisation-private records. | PF-33, PF-35, PF-47 |
