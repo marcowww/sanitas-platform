@@ -3,6 +3,7 @@ package com.healthcare.staffing.orchestration.client;
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
 import com.healthcare.staffing.orchestration.dto.BookCarerRequest;
 import com.healthcare.staffing.orchestration.dto.BookingSummary;
+import com.healthcare.staffing.orchestration.dto.CancelBookingRequest;
 import com.healthcare.staffing.orchestration.dto.PulloutCarerRequest;
 import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
 import com.healthcare.staffing.orchestration.security.ServiceTokenProvider;
@@ -93,14 +94,16 @@ public class BookingServiceClient {
             logger.info("Successfully booked carer for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
             logger.error("Booking service rejected carer assignment for bookingId={} with HTTP status {}",
                     bookingId, statusCode);
             String detail = "Failed to book carer: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableBookingServiceException(detail, statusCode, e);
+                throw new RetryableBookingServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new BookingClientException(detail, statusCode, e);
+            throw new BookingClientException(detail, statusCode, reasonCode, e);
         } catch (ServiceTokenAcquisitionException e) {
             throw e;
         } catch (Exception e) {
@@ -109,14 +112,14 @@ public class BookingServiceClient {
             throw new RetryableBookingServiceException(
                     "Booking service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
     }
 
-    // Post-book authoritative read: intentionally NOT gated by the forward 'booking-service'
-    // circuit breaker because forward admission was already checked by bookCarer(), and a
-    // freshly-opened breaker must not short-circuit fetching shift times for a booking that
-    // just transitioned to BOOKED.
+    // Authoritative booking read: intentionally NOT gated by the forward 'booking-service'
+    // circuit breaker because a freshly-opened breaker must not short-circuit fetching shift
+    // times for a booking that just transitioned to BOOKED.
     @Retry(name = "booking-service")
     public BookingSummary getBooking(UUID bookingId) {
         logger.info("Calling booking service to load authoritative shift details for bookingId={}", bookingId);
@@ -133,14 +136,16 @@ public class BookingServiceClient {
                     .block();
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
             logger.error("Booking service failed to load booking for bookingId={} with HTTP status {}",
                     bookingId, statusCode);
             String detail = "Failed to load booking: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableBookingServiceException(detail, statusCode, e);
+                throw new RetryableBookingServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new BookingClientException(detail, statusCode, e);
+            throw new BookingClientException(detail, statusCode, reasonCode, e);
         } catch (ServiceTokenAcquisitionException e) {
             throw e;
         } catch (Exception e) {
@@ -149,6 +154,7 @@ public class BookingServiceClient {
             throw new RetryableBookingServiceException(
                     "Booking service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
 
@@ -160,10 +166,54 @@ public class BookingServiceClient {
             throw new BookingServiceException(
                     "Booking service returned invalid shift time range",
                     HttpStatus.BAD_GATEWAY.value(),
+                    null,
                     null);
         }
 
         return booking;
+    }
+
+    /**
+     * Cancels a booking in {@code booking-service} using the caller's forwarded user JWT.
+     * Intentionally not auto-retried on uncertain {@code 5xx}/timeout failures because
+     * {@code POST /api/bookings/{id}/cancel} is not idempotency-keyed.
+     */
+    @CircuitBreaker(name = "booking-service", fallbackMethod = "cancelBookingFallback")
+    public void cancelBooking(UUID bookingId, String cancellationReason) {
+        logger.info("Calling booking service to cancel bookingId={}", bookingId);
+
+        try {
+            webClient.post()
+                    .uri("/api/bookings/{bookingId}/cancel", bookingId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(new CancelBookingRequest(cancellationReason))
+                    .retrieve()
+                    .toBodilessEntity()
+                    .timeout(Duration.ofMillis(serviceProperties.getBookingService().getTimeout()))
+                    .block();
+
+            logger.info("Successfully cancelled bookingId={}", bookingId);
+        } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
+            logger.error("Booking service rejected cancellation for bookingId={} with HTTP status {}",
+                    bookingId, statusCode);
+            String detail = "Failed to cancel booking: " + ApiProblemDetails.extractDownstreamDetail(
+                    responseBody, statusCode);
+            if (isRetryableStatus(statusCode)) {
+                throw new RetryableBookingServiceException(detail, statusCode, reasonCode, e);
+            }
+            throw new BookingClientException(detail, statusCode, reasonCode, e);
+        } catch (Exception e) {
+            logger.error("Error cancelling booking for bookingId={}; exception type: {}",
+                    bookingId, e.getClass().getSimpleName());
+            throw new RetryableBookingServiceException(
+                    "Booking service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
+                    e);
+        }
     }
 
     // User-initiated pullout path (Dual-JWT)
@@ -217,14 +267,16 @@ public class BookingServiceClient {
             logger.info("Successfully pulled out carer for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
             logger.error("Booking service rejected carer pullout for bookingId={} with HTTP status {}",
                     bookingId, statusCode);
             String detail = "Failed to pullout carer: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableBookingServiceException(detail, statusCode, e);
+                throw new RetryableBookingServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new BookingClientException(detail, statusCode, e);
+            throw new BookingClientException(detail, statusCode, reasonCode, e);
         } catch (ServiceTokenAcquisitionException e) {
             throw e;
         } catch (Exception e) {
@@ -233,6 +285,7 @@ public class BookingServiceClient {
             throw new RetryableBookingServiceException(
                     "Booking service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
     }
@@ -241,11 +294,16 @@ public class BookingServiceClient {
         throwCircuitBreakerOpen(bookingId, ex);
     }
 
+    public void cancelBookingFallback(UUID bookingId, String cancellationReason, CallNotPermittedException ex) {
+        throwCircuitBreakerOpen(bookingId, ex);
+    }
+
     private void throwCircuitBreakerOpen(UUID bookingId, CallNotPermittedException ex) {
         logger.error("Booking service circuit breaker activated for bookingId={}", bookingId);
         throw new BookingServiceException(
                 "Booking service is currently unavailable",
                 HttpStatus.SERVICE_UNAVAILABLE.value(),
+                null,
                 ex);
     }
 
@@ -257,17 +315,29 @@ public class BookingServiceClient {
         public BookingServiceException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
         }
+
+        public BookingServiceException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, false, reasonCode, cause);
+        }
     }
 
     public static class RetryableBookingServiceException extends BookingServiceException {
         public RetryableBookingServiceException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
         }
+
+        public RetryableBookingServiceException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, reasonCode, cause);
+        }
     }
 
     public static class BookingClientException extends BookingServiceException {
         public BookingClientException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
+        }
+
+        public BookingClientException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, reasonCode, cause);
         }
     }
 }

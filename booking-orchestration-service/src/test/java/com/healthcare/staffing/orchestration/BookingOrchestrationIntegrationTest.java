@@ -127,10 +127,44 @@ class BookingOrchestrationIntegrationTest {
                 OAuth2ServiceTokenProvider.RECONCILER_PRINCIPAL_NAME,
                 SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE);
         stubOAuth2TokenEndpoint(m2mToken, reconcilerToken);
-        // Default low-priority carer access preflight stub so individual tests only override when testing 403/404/5xx
+        // Default low-priority preflight stubs so individual tests only override when testing specific failures
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlPathMatching("/api/carers/[^/]+"))
                 .atPriority(10)
-                .willReturn(okJson("{\"status\":\"ACTIVE\"}")));
+                .willReturn(okJson("""
+                        {
+                          "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                          "organisationId": "%s",
+                          "firstName": "Synthetic",
+                          "lastName": "Carer",
+                          "location": "London",
+                          "grade": "RN",
+                          "qualifications": ["BLS"],
+                          "visaStatus": "CITIZEN",
+                          "maxTravelDistance": 50,
+                          "status": "ACTIVE"
+                        }
+                        """.formatted(ORG_A))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlPathMatching("/api/carers/[^/]+/availability/blocks"))
+                .atPriority(10)
+                .willReturn(okJson("[]")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlPathMatching("/api/bookings/[^/]+"))
+                .atPriority(10)
+                .willReturn(okJson("""
+                        {
+                          "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-01-15T08:00:00Z",
+                          "endTime": "2027-01-15T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(ORG_A, FAC_1))));
     }
 
     private static String bearer(String token) {
@@ -165,12 +199,17 @@ class BookingOrchestrationIntegrationTest {
     }
 
     private void stubBookingLookupWithState(
-            UUID bookingId, String status, UUID assignedCarerId, String startTime, String endTime) {
-        String assignedCarerJson = assignedCarerId == null ? "null" : "\"" + assignedCarerId + "\"";
+            UUID bookingId, String postBookStatus, UUID postBookAssignedCarerId, String startTime, String endTime) {
+        String scenario = "booking-lookup-" + bookingId;
+        String assignedCarerJson = postBookAssignedCarerId == null ? "null" : "\"" + postBookAssignedCarerId + "\"";
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario(scenario)
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("POST_BOOK")
                 .willReturn(okJson("""
                         {
                           "id": "%s",
+                          "organisationId": "%s",
                           "facilityId": "%s",
                           "shift": "DAY",
                           "startTime": "%s",
@@ -178,10 +217,30 @@ class BookingOrchestrationIntegrationTest {
                           "grade": "RN",
                           "hourlyRate": 35.00,
                           "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1, startTime, endTime))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario(scenario)
+                .whenScenarioStateIs("POST_BOOK")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "%s",
+                          "endTime": "%s",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
                           "status": "%s",
                           "assignedCarerId": %s
                         }
-                        """.formatted(bookingId, UUID.randomUUID(), startTime, endTime, status, assignedCarerJson))));
+                        """.formatted(bookingId, ORG_A, FAC_1, startTime, endTime, postBookStatus, assignedCarerJson))));
     }
 
     @Test
@@ -215,7 +274,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.carerId").value(carerId.toString()));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-01-15T08:00:00Z")))
@@ -252,7 +311,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.carerId").value(carerId.toString()));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-02-10T09:00:00Z")))
@@ -290,7 +349,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.success").value(true));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.startTime", equalTo("2027-03-20T07:00:00Z")))
@@ -342,7 +401,7 @@ class BookingOrchestrationIntegrationTest {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
 
-        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
                 .willReturn(aResponse()
                         .withStatus(404)
                         .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
@@ -368,7 +427,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.detail", containsString("Booking not found: " + bookingId)))
                 .andExpect(jsonPath("$.correlationId").value("corr-orch-404"));
 
-        wireMock.verify(0, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
     }
 
     @Test
@@ -379,6 +438,28 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-500-after-book")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("FAIL_POST_BOOK")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-01-15T08:00:00Z",
+                          "endTime": "2027-01-15T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-500-after-book")
+                .whenScenarioStateIs("FAIL_POST_BOOK")
                 .willReturn(serverError().withBody("Booking read failure")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(noContent()));
@@ -401,7 +482,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.detail", containsString("Failed to load booking")));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(3, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(4, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -413,7 +494,45 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
-        stubBookingLookup(bookingId, carerId, "2027-01-15T16:00:00Z", "2027-01-15T08:00:00Z");
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-invalid-range-after-book")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("INVALID_RANGE")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-01-15T08:00:00Z",
+                          "endTime": "2027-01-15T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-invalid-range-after-book")
+                .whenScenarioStateIs("INVALID_RANGE")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-01-15T16:00:00Z",
+                          "endTime": "2027-01-15T08:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "BOOKED",
+                          "assignedCarerId": "%s"
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1, carerId))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(noContent()));
 
@@ -435,7 +554,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.detail", containsString("invalid shift time range")));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -448,6 +567,28 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-and-rollback-fail")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willSetStateTo("FAIL_POST_BOOK")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-01-15T08:00:00Z",
+                          "endTime": "2027-01-15T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("lookup-and-rollback-fail")
+                .whenScenarioStateIs("FAIL_POST_BOOK")
                 .willReturn(serverError().withBody("Booking read failure")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .willReturn(serverError().withBody("Rollback unavailable")));
@@ -513,7 +654,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.correlationId").isNotEmpty());
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -629,7 +770,7 @@ class BookingOrchestrationIntegrationTest {
 
         assertEquals(CircuitBreaker.State.OPEN,
                 circuitBreakerRegistry.circuitBreaker("booking-service").getState());
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + compensatedBookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + compensatedBookingId)));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + compensatedBookingId + "/pullout")));
 
         // Next forward call hits the open circuit breaker and returns 503 Service Unavailable without hitting WireMock
@@ -689,7 +830,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo(correlationId)));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId))
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId))
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo(correlationId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo(correlationId)));
@@ -730,7 +871,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.status").value(409));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -761,7 +902,7 @@ class BookingOrchestrationIntegrationTest {
                 .andExpect(jsonPath("$.status").value(409));
 
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(0, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -820,7 +961,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.verify(3, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":book")));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(3, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":block")));
     }
@@ -1417,16 +1558,18 @@ class BookingOrchestrationIntegrationTest {
         UUID carerId = UUID.randomUUID();
         String clientKey = "single-use-after-comp";
 
-        // Attempt 1: /book commits, lookup sees BOOKED, Phase 2 /block rejects 409, rollback /pullout reverts booking to OPEN
+        // Attempt 1: preflight sees OPEN, /book commits, post-book lookup sees BOOKED, Phase 2 /block rejects 409,
+        // rollback /pullout reverts booking to OPEN.
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
                 .inScenario("reuse-key-after-comp")
                 .whenScenarioStateIs(Scenario.STARTED)
-                .willSetStateTo("AFTER_COMPENSATION")
+                .willSetStateTo("ATTEMPT1_BOOKED")
                 .willReturn(okJson("""
                         {
                           "id": "%s",
+                          "organisationId": "%s",
                           "facilityId": "%s",
                           "shift": "DAY",
                           "startTime": "2027-04-21T08:00:00Z",
@@ -1434,16 +1577,38 @@ class BookingOrchestrationIntegrationTest {
                           "grade": "RN",
                           "hourlyRate": 35.00,
                           "location": "London",
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .inScenario("reuse-key-after-comp")
+                .whenScenarioStateIs("ATTEMPT1_BOOKED")
+                .willSetStateTo("AFTER_COMPENSATION")
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-04-21T08:00:00Z",
+                          "endTime": "2027-04-21T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "requiredQualifications": ["BLS"],
                           "status": "BOOKED",
                           "assignedCarerId": "%s"
                         }
-                        """.formatted(bookingId, UUID.randomUUID(), carerId))));
+                        """.formatted(bookingId, ORG_A, FAC_1, carerId))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
                 .inScenario("reuse-key-after-comp")
                 .whenScenarioStateIs("AFTER_COMPENSATION")
                 .willReturn(okJson("""
                         {
                           "id": "%s",
+                          "organisationId": "%s",
                           "facilityId": "%s",
                           "shift": "DAY",
                           "startTime": "2027-04-21T08:00:00Z",
@@ -1451,10 +1616,11 @@ class BookingOrchestrationIntegrationTest {
                           "grade": "RN",
                           "hourlyRate": 35.00,
                           "location": "London",
+                          "requiredQualifications": ["BLS"],
                           "status": "OPEN",
                           "assignedCarerId": null
                         }
-                        """.formatted(bookingId, UUID.randomUUID()))));
+                        """.formatted(bookingId, ORG_A, FAC_1))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(aResponse().withStatus(409).withBody("Carer has overlapping availability blocks")));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
@@ -1489,7 +1655,7 @@ class BookingOrchestrationIntegrationTest {
 
         wireMock.verify(2, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":book")));
-        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
+        wireMock.verify(4, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId)));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout")));
     }
@@ -1668,7 +1834,7 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
-        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId))
+        wireMock.verify(2, getRequestedFor(urlEqualTo("/api/bookings/" + bookingId))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(facilityManagerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
         wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
@@ -1724,16 +1890,38 @@ class BookingOrchestrationIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
 
-        // Carer acting for themselves succeeds without legacy bookedBy field
+        // Direct CARER assign-carer without invitation-service M2M token is blocked with 403 Forbidden (Phase 2 / Q-09)
+        String assignPayload = """
+                {
+                  "bookingId": "%s",
+                  "carerId": "%s"
+                }
+                """.formatted(bookingId, carerId);
         mockMvc.perform(post("/api/booking-orchestration/assign-carer")
                         .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {
-                                  "bookingId": "%s",
-                                  "carerId": "%s"
-                                }
-                                """.formatted(bookingId, carerId)))
+                        .content(assignPayload))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_FORBIDDEN))
+                .andExpect(jsonPath("$.detail").value("Carers can only be assigned through an accepted invitation"));
+
+        // Wrong service scope (internal:orchestrate instead of internal:invitation-assign) is also rejected
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, bearer(m2mToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(assignPayload))
+                .andExpect(status().isForbidden());
+
+        // Forwarded by invitation-service via Dual-JWT (internal:invitation-assign) succeeds for self
+        String invitationM2mToken = jwtTestSupport.signM2mJwt(
+                "invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN);
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, bearer(invitationM2mToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(assignPayload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -1741,6 +1929,24 @@ class BookingOrchestrationIntegrationTest {
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(carerJwt)))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo(bearer(m2mToken))));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+
+        // Direct CARER self-pullout on remove-carer remains allowed (Q-08)
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
+                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
+                .willReturn(noContent()));
+        mockMvc.perform(post("/api/booking-orchestration/remove-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "pulloutReason": "Personal emergency"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
     }
 
     @Test
@@ -1963,6 +2169,148 @@ class BookingOrchestrationIntegrationTest {
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/pullout"))
                 .withHeader(IdempotencyKeys.HEADER_NAME, equalTo(clientKey + ":rollback-pullout"))
                 .withHeader(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, equalTo(clientKey + ":book")));
+    }
+
+    @Test
+    void assignCarer_HardEligibilityAndOverlapViolationsReturnReasonCodedConflictBeforeBooking() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        // Carer has wrong grade (HCA vs RN) -> 409 CARER_NOT_ELIGIBLE with zero calls to /book
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carerId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "grade": "HCA",
+                          "qualifications": ["BLS"],
+                          "location": "London",
+                          "visaStatus": "CITIZEN",
+                          "maxTravelDistance": 50,
+                          "status": "ACTIVE"
+                        }
+                        """.formatted(carerId, ORG_A))));
+        stubBookingLookup(bookingId, carerId, "2027-05-05T08:00:00Z", "2027-05-05T16:00:00Z");
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"carerId\":\"" + carerId + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.reasonCode").value("CARER_NOT_ELIGIBLE"));
+
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/book")));
+
+        // Eligible carer with overlapping availability block -> 409 CARER_UNAVAILABLE_OVERLAP before /book
+        UUID bookingId2 = UUID.randomUUID();
+        UUID carerId2 = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carerId2 + "/availability/blocks"))
+                .willReturn(okJson("""
+                        [
+                          {
+                            "id": "%s",
+                            "carerId": "%s",
+                            "bookingId": "%s",
+                            "startTime": "2027-05-06T12:00:00Z",
+                            "endTime": "2027-05-06T20:00:00Z"
+                          }
+                        ]
+                        """.formatted(UUID.randomUUID(), carerId2, UUID.randomUUID()))));
+        stubBookingLookup(bookingId2, carerId2, "2027-05-06T08:00:00Z", "2027-05-06T16:00:00Z");
+
+        mockMvc.perform(post("/api/booking-orchestration/assign-carer")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId2 + "\",\"carerId\":\"" + carerId2 + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value("CARER_UNAVAILABLE_OVERLAP"));
+
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId2 + "/book")));
+    }
+
+    @Test
+    void cancelBooking_CancelsBookedShiftAndReleasesCarerBlockAndEnforcesRoleAndTimesheetReasonCode() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        // CARER role cannot call cancel-booking -> 403 Forbidden
+        String carerJwt = jwtTestSupport.signUserJwt(
+                "synthetic-carer-sub", ORG_A, List.of(), carerId, SanitasJwtClaims.ROLE_CARER);
+        mockMvc.perform(post("/api/booking-orchestration/cancel-booking")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(carerJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"cancellationReason\":\"Not allowed\"}"))
+                .andExpect(status().isForbidden());
+
+        // BOOKED shift cancellation releases carer availability block via reconciler token
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-05-10T08:00:00Z",
+                          "endTime": "2027-05-10T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "status": "BOOKED",
+                          "assignedCarerId": "%s"
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1, carerId))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + bookingId + "/cancel"))
+                .willReturn(okJson("{\"id\":\"" + bookingId + "\",\"status\":\"CANCELLED\"}")));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
+                .willReturn(noContent()));
+
+        mockMvc.perform(post("/api/booking-orchestration/cancel-booking")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .header(IdempotencyKeys.HEADER_NAME, "cancel-key-booked")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + bookingId + "\",\"cancellationReason\":\"Ward closed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.releasedCarerId").value(carerId.toString()));
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/bookings/" + bookingId + "/cancel")));
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo(bearer(reconcilerToken)))
+                .withHeader(IdempotencyKeys.HEADER_NAME, equalTo("cancel-key-booked:cancel-unblock")));
+
+        // Downstream 409 TIMESHEET_ALREADY_SUBMITTED propagates cleanly without unblocking
+        UUID timesheetBookingId = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + timesheetBookingId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-05-11T08:00:00Z",
+                          "endTime": "2027-05-11T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 35.00,
+                          "location": "London",
+                          "status": "BOOKED",
+                          "assignedCarerId": "%s"
+                        }
+                        """.formatted(timesheetBookingId, ORG_A, FAC_1, carerId))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/bookings/" + timesheetBookingId + "/cancel"))
+                .willReturn(aResponse()
+                        .withStatus(409)
+                        .withHeader("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Worked hours already submitted\",\"reasonCode\":\"TIMESHEET_ALREADY_SUBMITTED\"}")));
+
+        mockMvc.perform(post("/api/booking-orchestration/cancel-booking")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminUserJwt))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"" + timesheetBookingId + "\",\"cancellationReason\":\"Too late\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value("TIMESHEET_ALREADY_SUBMITTED"));
+
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/carers/" + carerId + "/availability/unblock")));
     }
 
     @TestConfiguration

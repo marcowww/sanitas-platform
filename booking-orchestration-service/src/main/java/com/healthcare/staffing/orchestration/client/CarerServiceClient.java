@@ -1,7 +1,9 @@
 package com.healthcare.staffing.orchestration.client;
 
 import com.healthcare.staffing.orchestration.config.ServiceProperties;
+import com.healthcare.staffing.orchestration.dto.AvailabilityBlockSummary;
 import com.healthcare.staffing.orchestration.dto.BlockAvailabilityRequest;
+import com.healthcare.staffing.orchestration.dto.CarerSummary;
 import com.healthcare.staffing.orchestration.dto.UnblockAvailabilityRequest;
 import com.healthcare.staffing.orchestration.security.ServiceTokenAcquisitionException;
 import com.healthcare.staffing.orchestration.security.ServiceTokenProvider;
@@ -15,6 +17,7 @@ import io.github.resilience4j.retry.annotation.Retry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -24,6 +27,7 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Component
@@ -48,37 +52,86 @@ public class CarerServiceClient {
     }
 
     /**
-     * Preflight tenancy and existence check executed before Phase 1 booking so a caller cannot
-     * commit BOOKED (or emit BookingBooked) for a missing or cross-organisation carer (PF-33 / #25).
-     * Forwards the caller's user JWT via {@code WebClientConfig}; carer-service independently
-     * enforces {@code org_id}/{@code carer_id} ownership.
+     * Preflight tenancy, existence, and D-17 compliance profile lookup executed before Phase 1 booking
+     * so a caller cannot commit BOOKED (or emit BookingBooked) for a missing, cross-organisation,
+     * or hard-ineligible carer.
      */
-    @CircuitBreaker(name = "carer-service", fallbackMethod = "verifyCarerAccessFallback")
+    @CircuitBreaker(name = "carer-service", fallbackMethod = "getCarerFallback")
     @Retry(name = "carer-service")
-    public void verifyCarerAccess(UUID carerId) {
-        logger.info("Verifying carer access and tenancy with carer service");
+    public CarerSummary getCarer(UUID carerId) {
+        logger.info("Loading carer profile and verifying tenancy with carer service");
+        CarerSummary carer;
         try {
-            webClient.get()
+            carer = webClient.get()
                     .uri("/api/carers/{carerId}", carerId)
                     .retrieve()
-                    .toBodilessEntity()
+                    .bodyToMono(CarerSummary.class)
                     .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
                     .block();
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
-            logger.warn("Carer service rejected preflight carer access check with HTTP status {}", statusCode);
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
+            logger.warn("Carer service rejected preflight carer lookup with HTTP status {}", statusCode);
             String detail = "Carer access check failed: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableCarerServiceException(detail, statusCode, e);
+                throw new RetryableCarerServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new CarerClientException(detail, statusCode, e);
+            throw new CarerClientException(detail, statusCode, reasonCode, e);
         } catch (Exception e) {
-            logger.error("Error verifying carer access with carer service; exception type: {}",
+            logger.error("Error loading carer from carer service; exception type: {}",
                     e.getClass().getSimpleName());
             throw new RetryableCarerServiceException(
                     "Carer service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
+                    e);
+        }
+
+        if (carer == null) {
+            throw new CarerServiceException(
+                    "Carer service returned an empty carer profile",
+                    HttpStatus.BAD_GATEWAY.value(),
+                    null,
+                    null);
+        }
+        return carer;
+    }
+
+    /**
+     * Loads committed availability blocks for authoritative preflight overlap verification.
+     */
+    @CircuitBreaker(name = "carer-service", fallbackMethod = "getAvailabilityBlocksFallback")
+    @Retry(name = "carer-service")
+    public List<AvailabilityBlockSummary> getAvailabilityBlocks(UUID carerId) {
+        logger.info("Loading carer availability blocks from carer service");
+        try {
+            List<AvailabilityBlockSummary> blocks = webClient.get()
+                    .uri("/api/carers/{carerId}/availability/blocks", carerId)
+                    .retrieve()
+                    .bodyToMono(new ParameterizedTypeReference<List<AvailabilityBlockSummary>>() {})
+                    .timeout(Duration.ofMillis(serviceProperties.getCarerService().getTimeout()))
+                    .block();
+            return blocks == null ? List.of() : blocks;
+        } catch (WebClientResponseException e) {
+            int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
+            logger.warn("Carer service failed to load availability blocks with HTTP status {}", statusCode);
+            String detail = "Failed to load carer availability blocks: " + ApiProblemDetails.extractDownstreamDetail(
+                    responseBody, statusCode);
+            if (isRetryableStatus(statusCode)) {
+                throw new RetryableCarerServiceException(detail, statusCode, reasonCode, e);
+            }
+            throw new CarerClientException(detail, statusCode, reasonCode, e);
+        } catch (Exception e) {
+            logger.error("Error loading carer availability blocks; exception type: {}",
+                    e.getClass().getSimpleName());
+            throw new RetryableCarerServiceException(
+                    "Carer service request failed",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
     }
@@ -116,14 +169,16 @@ public class CarerServiceClient {
             logger.info("Successfully blocked availability for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
             logger.error("Carer service rejected availability block for bookingId={} with HTTP status {}",
                     bookingId, statusCode);
             String detail = "Failed to block carer availability: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableCarerServiceException(detail, statusCode, e);
+                throw new RetryableCarerServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new CarerClientException(detail, statusCode, e);
+            throw new CarerClientException(detail, statusCode, reasonCode, e);
         } catch (ServiceTokenAcquisitionException e) {
             throw e;
         } catch (Exception e) {
@@ -132,6 +187,7 @@ public class CarerServiceClient {
             throw new RetryableCarerServiceException(
                     "Carer service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
     }
@@ -180,14 +236,16 @@ public class CarerServiceClient {
             logger.info("Successfully unblocked availability for bookingId={}", bookingId);
         } catch (WebClientResponseException e) {
             int statusCode = e.getStatusCode().value();
+            String responseBody = e.getResponseBodyAsString();
+            String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(responseBody);
             logger.error("Carer service rejected availability unblock for bookingId={} with HTTP status {}",
                     bookingId, statusCode);
             String detail = "Failed to unblock carer availability: " + ApiProblemDetails.extractDownstreamDetail(
-                    e.getResponseBodyAsString(), statusCode);
+                    responseBody, statusCode);
             if (isRetryableStatus(statusCode)) {
-                throw new RetryableCarerServiceException(detail, statusCode, e);
+                throw new RetryableCarerServiceException(detail, statusCode, reasonCode, e);
             }
-            throw new CarerClientException(detail, statusCode, e);
+            throw new CarerClientException(detail, statusCode, reasonCode, e);
         } catch (ServiceTokenAcquisitionException e) {
             throw e;
         } catch (Exception e) {
@@ -196,15 +254,26 @@ public class CarerServiceClient {
             throw new RetryableCarerServiceException(
                     "Carer service request failed",
                     HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    null,
                     e);
         }
     }
 
-    public void verifyCarerAccessFallback(UUID carerId, CallNotPermittedException ex) {
-        logger.error("Carer service circuit breaker activated during preflight carer access check");
+    public CarerSummary getCarerFallback(UUID carerId, CallNotPermittedException ex) {
+        logger.error("Carer service circuit breaker activated during preflight carer lookup");
         throw new CarerServiceException(
                 "Carer service is currently unavailable",
                 HttpStatus.SERVICE_UNAVAILABLE.value(),
+                null,
+                ex);
+    }
+
+    public List<AvailabilityBlockSummary> getAvailabilityBlocksFallback(UUID carerId, CallNotPermittedException ex) {
+        logger.error("Carer service circuit breaker activated during preflight availability block lookup");
+        throw new CarerServiceException(
+                "Carer service is currently unavailable",
+                HttpStatus.SERVICE_UNAVAILABLE.value(),
+                null,
                 ex);
     }
 
@@ -219,6 +288,7 @@ public class CarerServiceClient {
         throw new CarerServiceException(
                 "Carer service is currently unavailable",
                 HttpStatus.SERVICE_UNAVAILABLE.value(),
+                null,
                 ex);
     }
 
@@ -230,17 +300,29 @@ public class CarerServiceClient {
         public CarerServiceException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
         }
+
+        public CarerServiceException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, false, reasonCode, cause);
+        }
     }
 
     public static class RetryableCarerServiceException extends CarerServiceException {
         public RetryableCarerServiceException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
         }
+
+        public RetryableCarerServiceException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, reasonCode, cause);
+        }
     }
 
     public static class CarerClientException extends CarerServiceException {
         public CarerClientException(String message, int statusCode, Throwable cause) {
             super(message, statusCode, cause);
+        }
+
+        public CarerClientException(String message, int statusCode, String reasonCode, Throwable cause) {
+            super(message, statusCode, reasonCode, cause);
         }
     }
 }
