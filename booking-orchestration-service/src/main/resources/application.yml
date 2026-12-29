@@ -44,6 +44,10 @@ services:
     base-url: ${CARER_SERVICE_URL:http://localhost:8002}
     timeout: 5000
 
+sanitas:
+  matching:
+    platform-catchment-radius-miles: ${PLATFORM_CATCHMENT_RADIUS_MILES:50}
+
 # Circuit Breaker and Retry Configuration
 resilience4j:
   circuitbreaker:

@@ -83,6 +83,31 @@ public class BookingOrchestrationController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/cancel-booking")
+    public ResponseEntity<Map<String, Object>> cancelBooking(
+            Authentication authentication,
+            @Valid @RequestBody OrchestratedCancelBookingRequest request) {
+        logger.info("Received orchestrated booking cancellation request");
+        SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
+
+        UUID releasedCarerId = orchestrationService.cancelBooking(
+                principal,
+                request.getBookingId(),
+                request.getCancellationReason());
+
+        Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
+        response.put("message", "Booking successfully cancelled");
+        response.put("bookingId", request.getBookingId());
+        if (releasedCarerId != null) {
+            response.put("releasedCarerId", releasedCarerId);
+        }
+
+        logger.info("Successfully completed orchestrated booking cancellation");
+
+        return ResponseEntity.ok(response);
+    }
+
     // Health check endpoint
     @GetMapping("/health")
     public ResponseEntity<Map<String, String>> health() {
@@ -90,6 +115,23 @@ public class BookingOrchestrationController {
         response.put("status", "UP");
         response.put("service", "booking-orchestration-service");
         return ResponseEntity.ok(response);
+    }
+
+    public static class OrchestratedCancelBookingRequest {
+        @NotNull(message = "bookingId is required")
+        private UUID bookingId;
+
+        @NotBlank(message = "cancellationReason is required")
+        @Size(max = 500, message = "cancellationReason must be at most 500 characters")
+        private String cancellationReason;
+
+        public OrchestratedCancelBookingRequest() {}
+
+        public UUID getBookingId() { return bookingId; }
+        public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
+
+        public String getCancellationReason() { return cancellationReason; }
+        public void setCancellationReason(String cancellationReason) { this.cancellationReason = cancellationReason; }
     }
 
     // Remove carer request DTO

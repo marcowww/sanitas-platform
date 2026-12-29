@@ -1,6 +1,8 @@
 # Healthcare Staffing CQRS Platform - API Test Collection
 
-This collection provides comprehensive API testing examples for the Healthcare Staffing CQRS Platform.
+> **Legacy reference notice (`#73`):** The cURL examples below predate OIDC Bearer authentication (`dev-auth-server` on `127.0.0.1:8009`), Dual-JWT orchestration guards (direct `/book` and `/pullout` now return `403` without `X-Service-Authorization`), and Phase 2 services (`invitation-service` on `127.0.0.1:8006`). For current contracts and runnable auth-aware verification against a local stack, use [API_SUMMARY.md](API_SUMMARY.md) and [TEST_DATA_GENERATION.md](TEST_DATA_GENERATION.md) (`scripts/generate-synthetic-data.py` / `scripts/verify-phase0-e2e.py`).
+
+This collection provides legacy API testing examples for the Healthcare Staffing CQRS Platform.
 
 ## Prerequisites
 
@@ -87,34 +89,6 @@ curl -X PUT http://localhost:8002/api/carers/{carerId} \\
       "maxTravelDistance": 35
     },
     "updateReason": "Contact information updated by carer"
-  }'
-```
-
-### Update Carer Availability
-```bash
-curl -X POST http://localhost:8002/api/carers/{carerId}/availability \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "availabilitySlots": [
-      {
-        "date": "2025-08-20",
-        "startTime": "08:00",
-        "endTime": "20:00",
-        "available": true
-      },
-      {
-        "date": "2025-08-21",
-        "startTime": "08:00",
-        "endTime": "16:00",
-        "available": true
-      },
-      {
-        "date": "2025-08-22",
-        "startTime": "00:00",
-        "endTime": "23:59",
-        "available": false
-      }
-    ]
   }'
 ```
 

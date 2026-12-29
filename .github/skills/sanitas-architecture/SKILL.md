@@ -14,12 +14,22 @@ Inspect the relevant implementation before deciding where a change belongs.
 
 - `booking-service` (`booking_db`) owns booking writes; `carer-service`
   (`carer_db`) owns organisation-private carer and availability writes.
-- `invitation-service` (`invitation_db`, `127.0.0.1:8006`) is scaffolded for
-  Phase 2 single-shift invitations (`#37`–`#43`; runtime endpoints and Kafka
-  publishing land in Phase 2 Track A).
-- `booking-orchestration-service` coordinates assignment/pullout with HTTP calls
-  to those services (adding `orchestration_db` in `#9` for durable saga recovery;
-  existing in-memory compensation is not yet a durable transaction).
+- `invitation-service` (`invitation_db`, `127.0.0.1:8006`) owns Phase 2
+  single-shift invitations (`POST /api/invitations` with idempotency, D-17 hard
+  eligibility + targeted soft-exclusion reasons, `Q-05`/`Q-06` rules, and direct
+  v1 `InvitationCreated` / `InvitationExpired` Kafka publishing;
+  `GET /api/invitations/{id}`, `/carer/{carerId}`, `/shift/{bookingId}`). An
+  overdue invitation is expired only when the next one for that shift is
+  created. Respond, withdraw, scheduled expiry, and `booking-events`
+  consumption land in Phase 2 Track A PR 2 (`#40`, `#41`).
+- `booking-orchestration-service` coordinates assignment (with D-17 hard
+  eligibility preflight and Dual-JWT `internal:invitation-assign` guard blocking
+  direct `ROLE_CARER` `assign-carer`), pullout (`remove-carer`), and
+  orchestrated booking cancellation (`POST /api/booking-orchestration/cancel-booking`,
+  releasing the booking's availability block by booking ID via
+  `internal:reconcile`, so it can be retried) with HTTP calls to those services
+  (adding `orchestration_db` in `#9` for durable saga recovery; existing
+  in-memory compensation is not yet a durable transaction).
 - `shared` contains shared DTOs, versioned v1 event contracts, pure stateless
   D-17 eligibility evaluation (`HardEligibilityEvaluator`), RFC 9457 error/reason
   code helpers, and vendor-neutral security/JWT helpers (never persistence or

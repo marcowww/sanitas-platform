@@ -99,8 +99,8 @@ flowchart TB
 
 Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is actively implementing **Phase 2 (usable provider and professional flow)**; it is **not yet ready for real-user pilot or production staffing decisions**:
 
-- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V8` in `booking-service`, `V1`–`V8` in `carer-service`, plus `V1`–`V2` baseline scaffold in `invitation-service`) with `ddl-auto: validate`, UTC `Instant` (`TIMESTAMPTZ` / `tstzrange`) shift and availability times (`#29`), immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (with `401`/`403` and optional machine-readable `reasonCode` including `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, and `CARER_UNAVAILABLE_OVERLAP`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), worked-hours submission and facility confirmation with a pullout/cancel lock (`#57`), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on booking/carer domain events (`#26`), **v1 versioned Kafka event envelopes** (published for booking and carer events; v1 invitation event contract classes defined in `shared` for Phase 2 Track A), **PII-minimised events/projections + `CarerDeleted` erasure** (`#61`/`#53`), **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), pure deterministic **D-17** `HardEligibilityEvaluator` in `shared` with UK-first statute-mile distance & `50`-mile platform catchment (`#54`), Read API bounded pagination / `404` vs `200` empty state / real Redis health check (`#36`), and the auth-aware synthetic data generator (`scripts/generate-synthetic-data.py`, `#114`), backed by the `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
-- **In progress / pre-pilot gate:** Phase 2 invitation endpoints, Kafka publishing, and direct-`CARER` `assign-carer` blocking (`#37`–`#43`), and local React/Vite Web UI (`#76`) are being delivered in Milestone `#14`; Keycloak cutover + TLS (`#64`), atomic transactional outbox (`#1`), durable saga state (`#9`), Kafka DLQ (`#14`), event dedup (`#4`), automated Redis rebuild (`#6`), and production infrastructure/retention hardening live in the Pre-Pilot Hardening Gate (Milestone `#22`). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
+- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V8` in `booking-service`, `V1`–`V8` in `carer-service`, plus `V1`–`V3` in `invitation-service`) with `ddl-auto: validate`, UTC `Instant` (`TIMESTAMPTZ` / `tstzrange`) shift and availability times (`#29`), immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (with `401`/`403` and optional machine-readable `reasonCode` including `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, and `CARER_UNAVAILABLE_OVERLAP`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), worked-hours submission and facility confirmation with a pullout/cancel lock (`#57`), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on booking/carer domain events (`#26`), **v1 versioned Kafka event envelopes** (published for booking and carer events; v1 invitation event contracts in `shared`, of which `invitation-service` publishes `InvitationCreated` and `InvitationExpired`), **single-shift invitation creation and carer inbox** (`#38`/`#39`), **orchestrated cancellation that releases the availability block** and blocking of direct `CARER` self-assignment, **PII-minimised events/projections + `CarerDeleted` erasure** (`#61`/`#53`), **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), pure deterministic **D-17** `HardEligibilityEvaluator` in `shared` with UK-first statute-mile distance & `50`-mile platform catchment (`#54`), Read API bounded pagination / `404` vs `200` empty state / real Redis health check (`#36`), and the auth-aware synthetic data generator (`scripts/generate-synthetic-data.py`, `#114`), backed by the `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
+- **In progress / pre-pilot gate:** Invitation accept/decline, withdrawal, scheduled expiry and booking-event handling (`#40`, `#41`), and local React/Vite Web UI (`#76`) are being delivered in Milestone `#14`; Keycloak cutover + TLS (`#64`), atomic transactional outbox (`#1`), durable saga state (`#9`), Kafka DLQ (`#14`), event dedup (`#4`), automated Redis rebuild (`#6`), and production infrastructure/retention hardening live in the Pre-Pilot Hardening Gate (Milestone `#22`). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
 
 ## 📦 Modules
 
@@ -139,6 +139,7 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
   - `DELETE /api/carers/{id}` - Delete carer and availability blocks (`ORG_ADMIN` only; emits `CarerDeleted` to purge Redis projections)
   - `PUT /api/carers/{id}/availability/block` - Block availability (`ACTIVE` carers only; half-open `[start, end)`)
   - `PUT /api/carers/{id}/availability/unblock` - Unblock availability
+  - `PUT /api/carers/availability/release` - Release every block held for a booking (`internal:reconcile` only)
 
 ### 4. **view-maintenance-service** (Event Processor)
 - **Port:** 8003
@@ -164,7 +165,8 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
 - **Purpose:** Coordinate complex booking operations across services
 - **Pattern:** Synchronous orchestration with compensation-based rollback
 - **APIs:**
-  - `POST /api/booking-orchestration/assign-carer` - Assign carer to booking with two-phase operation
+  - `POST /api/booking-orchestration/assign-carer` - Assign carer to booking with two-phase operation (not callable by a `CARER` directly)
+  - `POST /api/booking-orchestration/cancel-booking` - Cancel a booking and release its availability block
   - `POST /api/booking-orchestration/remove-carer` - Remove carer from booking with rollback
 - **Features:**
   - Circuit breakers for service resilience
@@ -177,6 +179,10 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
 - **Port:** 127.0.0.1:8006
 - **Database:** PostgreSQL (`invitation_db`, port `127.0.0.1:5434`)
 - **Purpose:** Manage shift invitation lifecycle (`PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`, `WITHDRAWN`, `SUPERSEDED`), targeted preferred-carer outreach (`PF-53`), idempotent command handling, and Dual-JWT (`internal:invitation-assign`) assignment delegation to `booking-orchestration-service`
+- **APIs (implemented):**
+  - `POST /api/invitations` - Invite a carer to an open shift
+  - `GET /api/invitations/{id}`, `GET /api/invitations/carer/{carerId}`, `GET /api/invitations/shift/{bookingId}` - Read invitations (see [API_SUMMARY.md](API_SUMMARY.md))
+- **Not yet implemented:** accept/decline, withdrawal, scheduled expiry and booking-event handling (`#40`, `#41`)
 
 ### 8. **dev-auth-server** (`local` Profile Only — Synthetic Dev IdP)
 - **Port:** 127.0.0.1:8009
@@ -324,6 +330,7 @@ curl "http://localhost:8004/api/read/carer/{carerId}/eligible-shifts?maxDistance
 ```bash
 # Assign carer to booking with orchestration
 # (authoritative shift startTime/endTime are loaded from booking-service; optional client times are ignored)
+# Use an ORG_ADMIN or FACILITY_MANAGER token; a CARER cannot assign themselves directly
 curl -X POST http://localhost:8005/api/booking-orchestration/assign-carer \
   -H "Content-Type: application/json" \
   -d '{
@@ -402,7 +409,7 @@ CARER_MAX_TRAVEL_DISTANCE_LIMIT=50
 - **Fresh databases:**
   - `booking-service` applies `V1`–`V8`: baseline tables (`V1`), constraints & indexes (`V2`), `@Version` optimistic locking (`V3`), `assignment_token` + `booking_idempotency_records` (`V4`), `organisation_id` tenancy & audit columns (`V5`), WGS84 `latitude`/`longitude` (`V6`), UTC `TIMESTAMPTZ` shift times (`V7`), and worked-hours/timesheet columns (`V8`).
   - `carer-service` applies `V1`–`V8`: baseline tables (`V1`), constraints & indexes (`V2`), `@Version` optimistic locking (`V3`), PostgreSQL-only `btree_gist` `EXCLUDE USING gist` half-open `[start_time, end_time)` availability overlap exclusion (`V4`), `carer_idempotency_records` (`V5`), `organisation_id` tenancy & audit columns (`V6`), WGS84 `latitude`/`longitude` (`V7`), and UTC `TIMESTAMPTZ` + `tstzrange` availability times (`V8`).
-  - `invitation-service` applies `V1`–`V2`: `invitations`, `invitation_soft_exclusion_reasons`, and `invitation_idempotency_records` (`V1`), plus PostgreSQL-only partial unique index enforcing at most one `PENDING` invitation per `(booking_id, carer_id)` (`V2`).
+  - `invitation-service` applies `V1`–`V3`: `invitations`, `invitation_soft_exclusion_reasons`, and `invitation_idempotency_records` (`V1`), plus PostgreSQL-only partial unique index enforcing at most one `PENDING` invitation per `(booking_id, carer_id)` (`V2`), and the offered shift snapshot columns (`V3`).
 - **Pre-existing `ddl-auto: update` databases:** With `spring.flyway.baseline-on-migrate: true` and `baseline-version: 1`, Flyway automatically baselines non-empty schemas at version `1` and applies `V2+` in place without dropping data.
 - **Operational note:** If a pre-existing database contains legacy rows violating `V2` or `V4` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate or overlapping carer availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup. `V4` also requires the `btree_gist` extension to be installed or creatable by the migration role.
 - **Mixed-version cutover & rollback (`V3`–`V6`):**
@@ -486,6 +493,7 @@ The booking orchestration service implements a **synchronous orchestration patte
 0. Preflight: Verify Carer Access & Tenancy
    - GET from carer-service /api/carers/{carerId} with the caller's user JWT
    - Rejects missing or cross-organisation carers (403/404) before booking
+   - Checks hard eligibility and committed availability (409) before booking
 
 1. Phase 1: Assign Booking
    - POST to booking-service /book (optimistically locked)
@@ -499,6 +507,7 @@ The booking orchestration service implements a **synchronous orchestration patte
 3. Phase 2: Block Carer Availability
    - PUT to carer-service /availability/block
    - Uses the authoritative half-open [startTime, endTime) window from booking-service
+   - Re-reads the booking and releases the block if it was cancelled or reassigned meanwhile
 
 4. Rollback on Failure:
    - If Phase 1b or Phase 2 fails → Attempt to pull out the carer from the booking

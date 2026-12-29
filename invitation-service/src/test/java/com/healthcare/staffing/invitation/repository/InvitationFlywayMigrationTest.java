@@ -36,8 +36,8 @@ class InvitationFlywayMigrationTest {
                     .migrate();
 
             assertTrue(result.success);
-            assertEquals(2, result.migrationsExecuted);
-            assertEquals("2", result.targetSchemaVersion);
+            assertEquals(3, result.migrationsExecuted);
+            assertEquals("3", result.targetSchemaVersion);
 
             UUID invitationId = UUID.randomUUID();
             UUID orgId = UUID.randomUUID();

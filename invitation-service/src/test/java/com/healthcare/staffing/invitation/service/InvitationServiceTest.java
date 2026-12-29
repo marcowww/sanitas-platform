@@ -1,0 +1,414 @@
+package com.healthcare.staffing.invitation.service;
+
+import com.healthcare.staffing.shared.events.invitation.InvitationExpired;
+import com.healthcare.staffing.invitation.client.BookingLookupClient;
+import com.healthcare.staffing.invitation.client.CarerLookupClient;
+import com.healthcare.staffing.invitation.domain.Invitation;
+import com.healthcare.staffing.invitation.domain.InvitationIdempotencyRecord;
+import com.healthcare.staffing.invitation.domain.InvitationStatus;
+import com.healthcare.staffing.invitation.dto.AvailabilityBlockSummary;
+import com.healthcare.staffing.invitation.dto.BookingSummary;
+import com.healthcare.staffing.invitation.dto.CarerSummary;
+import com.healthcare.staffing.invitation.dto.InvitationResponse;
+import com.healthcare.staffing.invitation.repository.InvitationIdempotencyRecordRepository;
+import com.healthcare.staffing.invitation.repository.InvitationRepository;
+import com.healthcare.staffing.shared.dto.PageResponse;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
+import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
+import com.healthcare.staffing.shared.error.DomainValidationException;
+import com.healthcare.staffing.shared.events.invitation.InvitationCreated;
+import com.healthcare.staffing.shared.security.SanitasJwtClaims;
+import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class InvitationServiceTest {
+
+    private static final UUID ORG_A = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID ORG_B = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    private static final UUID FAC_1 = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static final UUID FAC_2 = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    private static final Instant NOW = Instant.parse("2027-05-01T08:00:00Z");
+    private static final Instant SHIFT_START = NOW.plus(Duration.ofHours(48));
+    private static final Instant SHIFT_END = SHIFT_START.plus(Duration.ofHours(8));
+
+    @Mock
+    private InvitationRepository invitationRepository;
+
+    @Mock
+    private InvitationIdempotencyRecordRepository idempotencyRecordRepository;
+
+    @Mock
+    private BookingLookupClient bookingLookupClient;
+
+    @Mock
+    private CarerLookupClient carerLookupClient;
+
+    @Mock
+    private KafkaTemplate<String, Object> kafkaTemplate;
+
+    private InvitationService invitationService;
+
+    @BeforeEach
+    void setUp() {
+        Clock fixedClock = Clock.fixed(NOW, ZoneOffset.UTC);
+        invitationService = new InvitationService(
+                invitationRepository,
+                idempotencyRecordRepository,
+                bookingLookupClient,
+                carerLookupClient,
+                kafkaTemplate,
+                fixedClock,
+                50,
+                20,
+                24);
+    }
+
+    private static SanitasPrincipal facilityManager(UUID orgId, UUID... facilities) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("fm-sub-1")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .claim(SanitasJwtClaims.CLAIM_FACILITY_IDS, List.of(facilities).stream().map(UUID::toString).toList())
+                .build());
+    }
+
+    private static SanitasPrincipal orgAdmin(UUID orgId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("admin-sub-1")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .build());
+    }
+
+    private static SanitasPrincipal carerPrincipal(UUID orgId, UUID carerId) {
+        return SanitasPrincipal.fromJwt(Jwt.withTokenValue("tok")
+                .header("alg", "RS256")
+                .subject("carer-sub-1")
+                .claim(SanitasJwtClaims.CLAIM_ROLES, List.of(SanitasJwtClaims.ROLE_CARER))
+                .claim(SanitasJwtClaims.CLAIM_ORG_ID, orgId.toString())
+                .claim(SanitasJwtClaims.CLAIM_CARER_ID, carerId.toString())
+                .build());
+    }
+
+    private static BookingSummary openBooking(UUID bookingId, Instant start, Instant end) {
+        return new BookingSummary(
+                bookingId, ORG_A, FAC_1, start, end, "RN", new BigDecimal("38.50"),
+                "London", 51.5074, -0.1278, List.of("BLS"), "OPEN", null);
+    }
+
+    private static CarerSummary eligibleCarer(UUID carerId) {
+        return new CarerSummary(
+                carerId, ORG_A, "RN", List.of("BLS", "ACLS"),
+                "London", 51.5150, -0.1410, "CITIZEN", 25, "ACTIVE");
+    }
+
+    @Test
+    void createInvitationSucceedsWithDefaultExpiryCappedAtShiftStartAndEmitsV1Event() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        // Shift starts in 6 hours (< 24h default expiry) -> expiry must be capped at shift startTime
+        Instant soonStart = NOW.plus(Duration.ofHours(6));
+        Instant soonEnd = soonStart.plus(Duration.ofHours(8));
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, soonStart, soonEnd));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(false);
+        when(invitationRepository.countByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(0L);
+        when(invitationRepository.saveAndFlush(any(Invitation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Invitation created = invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, "  Preferred ward nurse  ", null, null);
+
+        assertEquals(InvitationStatus.PENDING, created.getStatus());
+        assertEquals(soonStart, created.getExpiresAt());
+        assertEquals(new BigDecimal("38.50"), created.getOfferedHourlyRate());
+        assertEquals("Preferred ward nurse", created.getMessage());
+        assertEquals("fm-sub-1", created.getInvitedBy());
+        assertTrue(created.getSoftExclusionReasons().isEmpty());
+
+        ArgumentCaptor<Object> eventCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate).send(eq(InvitationService.INVITATION_EVENTS_TOPIC), eq(created.getId().toString()), eventCaptor.capture());
+        InvitationCreated event = assertInstanceOf(InvitationCreated.class, eventCaptor.getValue());
+        assertEquals(1, event.getSchemaVersion());
+        assertEquals(soonStart, event.getExpiresAt());
+        assertEquals("fm-sub-1", event.getActorId());
+    }
+
+    @Test
+    void createInvitationAllowsTargetedInviteWithSoftTravelExclusion() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        // Reading to London (~36 miles): inside 50-mile hard catchment, exceeds 15-mile carer preference
+        CarerSummary preferredCarer = new CarerSummary(
+                carerId, ORG_A, "RN", List.of("BLS"),
+                "Reading", 51.4543, -0.9781, "CITIZEN", 15, "ACTIVE");
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(preferredCarer);
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(false);
+        when(invitationRepository.countByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(0L);
+        when(invitationRepository.saveAndFlush(any(Invitation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Invitation created = invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, "Would love you on this shift", null, null);
+
+        assertEquals(List.of("EXCEEDS_CARER_TRAVEL_RADIUS"), created.getSoftExclusionReasons());
+        assertEquals(NOW.plus(Duration.ofHours(24)), created.getExpiresAt());
+    }
+
+    @Test
+    void createInvitationRejectsAllHardConflictConditionsWithAgreedReasonCodes() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        SanitasPrincipal fm = facilityManager(ORG_A, FAC_1);
+
+        // 1. SHIFT_NOT_OPEN
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(new BookingSummary(
+                bookingId, ORG_A, FAC_1, SHIFT_START, SHIFT_END, "RN", new BigDecimal("35.00"),
+                "London", 51.5074, -0.1278, List.of("BLS"), "BOOKED", UUID.randomUUID()));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        // 2. SHIFT_ALREADY_STARTED (within 15m of start)
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(
+                openBooking(bookingId, NOW.plus(Duration.ofMinutes(15)), NOW.plus(Duration.ofHours(8))));
+        assertEquals(ConflictReasonCodes.SHIFT_ALREADY_STARTED,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        // 3. CARER_NOT_ELIGIBLE (missing required qualification)
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(new CarerSummary(
+                carerId, ORG_A, "RN", List.of(), "London", 51.5150, -0.1410, "CITIZEN", 25, "ACTIVE"));
+        assertEquals(ConflictReasonCodes.CARER_NOT_ELIGIBLE,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        // 4. CARER_UNAVAILABLE_OVERLAP
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of(
+                new AvailabilityBlockSummary(UUID.randomUUID(), carerId, UUID.randomUUID(),
+                        SHIFT_START.plus(Duration.ofHours(2)), SHIFT_END.plus(Duration.ofHours(2)))));
+        assertEquals(ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        // 5. DUPLICATE_PENDING_INVITATION
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(true);
+        assertEquals(ConflictReasonCodes.DUPLICATE_PENDING_INVITATION,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        // 6. SHIFT_INVITATION_LIMIT_REACHED
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(false);
+        when(invitationRepository.countByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(20L);
+        assertEquals(ConflictReasonCodes.SHIFT_INVITATION_LIMIT_REACHED,
+                assertThrows(DomainConflictException.class,
+                        () -> invitationService.createInvitation(fm, bookingId, carerId, null, null, null))
+                        .getReasonCode());
+
+        verify(invitationRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void createInvitationEnforcesCustomExpiryBounds() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        SanitasPrincipal fm = facilityManager(ORG_A, FAC_1);
+        Instant farStart = NOW.plus(Duration.ofDays(10));
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, farStart, farStart.plus(Duration.ofHours(8))));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+
+        // Too soon (< now + 15m) -> 400
+        assertThrows(DomainValidationException.class, () -> invitationService.createInvitation(
+                fm, bookingId, carerId, null, NOW.plus(Duration.ofMinutes(14)), null));
+
+        // Too far (> now + 7d) -> 400
+        assertThrows(DomainValidationException.class, () -> invitationService.createInvitation(
+                fm, bookingId, carerId, null, NOW.plus(Duration.ofDays(8)), null));
+
+        // After booking.startTime -> 400
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        assertThrows(DomainValidationException.class, () -> invitationService.createInvitation(
+                fm, bookingId, carerId, null, SHIFT_START.plus(Duration.ofMinutes(1)), null));
+    }
+
+    @Test
+    void createInvitationReplaysIdempotentlyAndRejectsMismatchedKeyReuse() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        SanitasPrincipal fm = facilityManager(ORG_A, FAC_1);
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(false);
+        when(invitationRepository.countByBookingIdAndStatus(bookingId, InvitationStatus.PENDING)).thenReturn(0L);
+        when(invitationRepository.saveAndFlush(any(Invitation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ArgumentCaptor<InvitationIdempotencyRecord> recordCaptor = ArgumentCaptor.forClass(InvitationIdempotencyRecord.class);
+        when(idempotencyRecordRepository.findById("inv-key-1")).thenReturn(Optional.empty());
+
+        Invitation first = invitationService.createInvitation(fm, bookingId, carerId, "Hello", null, "inv-key-1");
+        verify(idempotencyRecordRepository).saveAndFlush(recordCaptor.capture());
+        InvitationIdempotencyRecord storedRecord = recordCaptor.getValue();
+
+        // Exact replay returns stored invitation without calling booking/carer services or Kafka again
+        when(idempotencyRecordRepository.findById("inv-key-1")).thenReturn(Optional.of(storedRecord));
+        when(invitationRepository.findById(first.getId())).thenReturn(Optional.of(first));
+
+        Invitation replayed = invitationService.createInvitation(fm, bookingId, carerId, "Hello", null, "inv-key-1");
+        assertEquals(first.getId(), replayed.getId());
+        verify(invitationRepository, times(1)).saveAndFlush(any());
+        verify(kafkaTemplate, times(1)).send(any(), any(), any());
+
+        // Different payload with same key -> 409 Conflict
+        assertThrows(DomainConflictException.class, () -> invitationService.createInvitation(
+                fm, bookingId, carerId, "Different message", null, "inv-key-1"));
+    }
+
+    @Test
+    void readEndpointsEnforceTenancyFacilityScopingAndHideInvitedByFromCarers() {
+        UUID carerId = UUID.randomUUID();
+        UUID otherCarerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        Invitation inv = new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, bookingId, carerId,
+                new BigDecimal("35.00"), "Msg", List.of(), NOW.plus(Duration.ofHours(12)), "fm-sub-1", NOW);
+
+        when(invitationRepository.findById(inv.getId())).thenReturn(Optional.of(inv));
+
+        // Foreign org admin -> 403
+        assertThrows(DomainForbiddenException.class, () -> invitationService.getInvitation(orgAdmin(ORG_B), inv.getId()));
+        // Wrong facility manager -> 403
+        assertThrows(DomainForbiddenException.class, () -> invitationService.getInvitation(facilityManager(ORG_A, FAC_2), inv.getId()));
+        // Another carer -> 403
+        assertThrows(DomainForbiddenException.class, () -> invitationService.getInvitation(carerPrincipal(ORG_A, otherCarerId), inv.getId()));
+        // Invited carer succeeds and response hides invitedBy
+        Invitation fetched = invitationService.getInvitation(carerPrincipal(ORG_A, carerId), inv.getId());
+        assertNull(InvitationResponse.from(fetched, carerPrincipal(ORG_A, carerId)).invitedBy());
+        assertEquals("fm-sub-1", InvitationResponse.from(fetched, facilityManager(ORG_A, FAC_1)).invitedBy());
+
+        // Carer cannot list another carer's inbox
+        assertThrows(DomainForbiddenException.class, () -> invitationService.listCarerInvitations(
+                carerPrincipal(ORG_A, otherCarerId), carerId, null, 0, 20));
+
+        // Carer listing own inbox returns paginated response with invitedBy omitted
+        when(invitationRepository.findByCarerIdAndOrganisationIdAndStatus(
+                eq(carerId), eq(ORG_A), eq(InvitationStatus.PENDING), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(inv)));
+        PageResponse<InvitationResponse> page = invitationService.listCarerInvitations(
+                carerPrincipal(ORG_A, carerId), carerId, InvitationStatus.PENDING, 0, 20);
+        assertEquals(1, page.totalElements());
+        assertNull(page.content().getFirst().invitedBy());
+
+        // Facility manager listing shift invitations for unauthorised facility -> 403
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        assertThrows(DomainForbiddenException.class, () -> invitationService.listShiftInvitations(
+                facilityManager(ORG_A, FAC_2), bookingId, null, 0, 20));
+    }
+
+    private Invitation pendingExpiringAt(UUID bookingId, UUID carerId, Instant expiresAt) {
+        return new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, bookingId, carerId,
+                new BigDecimal("35.00"), "Msg", List.of(), expiresAt, "fm-sub-1", NOW.minus(Duration.ofDays(1)));
+    }
+
+    @Test
+    void createExpiresOverdueInvitationsFirstAndKeepsTheShiftDetailsAsOffered() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation overdue = pendingExpiringAt(bookingId, carerId, NOW);
+        Invitation live = pendingExpiringAt(bookingId, UUID.randomUUID(), NOW.plusSeconds(60));
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
+                .thenReturn(List.of(overdue, live));
+        when(invitationRepository.saveAllAndFlush(List.of(overdue))).thenReturn(List.of(overdue));
+        when(invitationRepository.saveAndFlush(any(Invitation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Invitation created = invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, null, null, null);
+
+        assertEquals(InvitationStatus.EXPIRED, overdue.getStatus());
+        assertEquals(InvitationStatus.PENDING, live.getStatus());
+        assertEquals(SHIFT_START, created.getShiftStartTime());
+        assertEquals(SHIFT_END, created.getShiftEndTime());
+        assertEquals("London", created.getShiftLocation());
+        InvitationResponse response = InvitationResponse.from(created, carerPrincipal(ORG_A, carerId));
+        assertEquals(new BigDecimal("38.50"), response.offeredHourlyRate());
+        assertEquals("London", response.shiftLocation());
+
+        ArgumentCaptor<Object> events = ArgumentCaptor.forClass(Object.class);
+        verify(kafkaTemplate, times(2)).send(eq(InvitationService.INVITATION_EVENTS_TOPIC), any(), events.capture());
+        InvitationExpired expired = assertInstanceOf(InvitationExpired.class, events.getAllValues().getFirst());
+        assertEquals(overdue.getId(), expired.getInvitationId());
+        assertInstanceOf(InvitationCreated.class, events.getAllValues().getLast());
+    }
+
+    @Test
+    void rejectedCreateDoesNotPublishAnExpiryThatWillBeRolledBack() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        Invitation overdue = pendingExpiringAt(bookingId, UUID.randomUUID(), NOW.minusSeconds(1));
+
+        when(bookingLookupClient.getBooking(bookingId)).thenReturn(openBooking(bookingId, SHIFT_START, SHIFT_END));
+        when(carerLookupClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(carerLookupClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+        when(invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING))
+                .thenReturn(List.of(overdue));
+        when(invitationRepository.saveAllAndFlush(List.of(overdue))).thenReturn(List.of(overdue));
+        when(invitationRepository.existsByBookingIdAndCarerIdAndStatus(bookingId, carerId, InvitationStatus.PENDING))
+                .thenReturn(true);
+
+        assertThrows(DomainConflictException.class, () -> invitationService.createInvitation(
+                facilityManager(ORG_A, FAC_1), bookingId, carerId, null, null, null));
+        verifyNoInteractions(kafkaTemplate);
+    }
+}

@@ -30,7 +30,8 @@ public class CarerSecurityConfig {
         PathPatternRequestMatcher.Builder mvc = PathPatternRequestMatcher.withDefaults();
         RequestMatcher internalAvailabilityMatcher = new OrRequestMatcher(
                 mvc.matcher(HttpMethod.PUT, "/api/carers/*/availability/block"),
-                mvc.matcher(HttpMethod.PUT, "/api/carers/*/availability/unblock"));
+                mvc.matcher(HttpMethod.PUT, "/api/carers/*/availability/unblock"),
+                mvc.matcher(HttpMethod.PUT, "/api/carers/availability/release"));
 
         http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -56,6 +57,8 @@ public class CarerSecurityConfig {
                                 .hasAnyRole(SanitasJwtClaims.ROLE_ORG_ADMIN, SanitasJwtClaims.ROLE_FACILITY_MANAGER)
                         .requestMatchers(HttpMethod.DELETE, "/api/carers/*")
                                 .hasRole(SanitasJwtClaims.ROLE_ORG_ADMIN)
+                        .requestMatchers(HttpMethod.PUT, "/api/carers/availability/release")
+                                .hasAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)
                         .requestMatchers(internalAvailabilityMatcher)
                                 .hasAnyAuthority(
                                         "ROLE_" + SanitasJwtClaims.ROLE_ORG_ADMIN,

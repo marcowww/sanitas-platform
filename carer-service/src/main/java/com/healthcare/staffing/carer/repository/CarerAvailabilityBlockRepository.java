@@ -17,6 +17,8 @@ public interface CarerAvailabilityBlockRepository extends JpaRepository<CarerAva
     List<CarerAvailabilityBlock> findByCarerId(UUID carerId);
     
     Optional<CarerAvailabilityBlock> findByCarerIdAndBookingId(UUID carerId, UUID bookingId);
+
+    List<CarerAvailabilityBlock> findByBookingId(UUID bookingId);
     
     @Query("SELECT cab FROM CarerAvailabilityBlock cab WHERE cab.carerId = :carerId " +
            "AND ((cab.startTime < :endTime) AND (cab.endTime > :startTime))")

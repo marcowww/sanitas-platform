@@ -548,6 +548,27 @@ public class CarerService {
         }
     }
 
+    /**
+     * Releases every block held for a booking, for system callers that know the booking has ended but
+     * not who was assigned. Releasing nothing is success, so callers can retry.
+     */
+    public List<UUID> releaseBookingBlocks(SanitasPrincipal principal, UUID bookingId) {
+        Objects.requireNonNull(principal, "principal must not be null");
+        Objects.requireNonNull(bookingId, "bookingId must not be null");
+        if (!principal.isSystemReconciler()) {
+            throw new DomainForbiddenException("Only system reconciliation may release blocks by booking");
+        }
+        List<UUID> released = new ArrayList<>();
+        for (CarerAvailabilityBlock block : availabilityBlockRepository.findByBookingId(bookingId)) {
+            // Same per-carer lock as block and unblock
+            carerRepository.findByIdForUpdate(block.getCarerId());
+            availabilityBlockRepository.delete(block);
+            released.add(block.getCarerId());
+        }
+        availabilityBlockRepository.flush();
+        return released;
+    }
+
     @Transactional(readOnly = true)
     public List<CarerAvailabilityBlock> getCarerAvailabilityBlocks(SanitasPrincipal principal, UUID carerId) {
         Objects.requireNonNull(principal, "principal must not be null");

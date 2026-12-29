@@ -11,10 +11,10 @@ This runbook documents how to run, verify, and tear down the **Phase 0 local syn
 
 ## 1. Prerequisites
 
-- **JDK 25 LTS** (Eclipse Temurin 25 recommended; enforced via the Gradle 9.9.3 toolchain).
+- **JDK 25 LTS** (Eclipse Temurin 25 recommended; enforced via the Gradle 9.9.4 toolchain).
 - **Docker** and **Docker Compose v2** (`docker compose` or `docker-compose`) for local infrastructure (not required for `./gradlew build`).
 - **Python 3** (standard library only) for `scripts/check-stack-security.py` and `scripts/verify-phase0-e2e.py`.
-- Network access on the first run to pull pinned container images, Gradle 9.9.3, and Maven dependencies.
+- Network access on the first run to pull pinned container images, Gradle 9.9.4, and Maven dependencies.
 
 ---
 
@@ -22,11 +22,11 @@ This runbook documents how to run, verify, and tear down the **Phase 0 local syn
 
 ### 2.1 Check for Existing Local Services First
 
-Never assume local ports or containers are disposable. Before starting the stack, confirm no unexpected services own the Phase 0 ports (`5432`, `5433`, `6379`, `8001`–`8005`, `9080`, `9081`, `9092`):
+Never assume local ports or containers are disposable. Before starting the stack, confirm no unexpected services own the local stack ports (`5432`–`5434`, `6379`, `8001`–`8006`, `8009`, `9080`, `9081`, `9092`):
 
 ```bash
 docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
-ss -tln | grep -E ':(5432|5433|6379|800[1-5]|908[01]|9092)\b' || true
+ss -tln | grep -E ':(543[2-4]|6379|800[1-69]|908[01]|9092)\b' || true
 ```
 
 ### 2.2 Run Automated Build & Stack Security Checks
@@ -44,14 +44,14 @@ python3 scripts/check-stack-security.py --osv
 
 ### 2.3 Start Localhost-Only Infrastructure & Services
 
-Start the pinned Compose infrastructure (`apache/kafka:4.4.0` KRaft, `redis:8.12.1-alpine`, `postgres:18.7-alpine` ×2, Kafbat Kafka UI, and Redis Insight):
+Start the pinned Compose infrastructure (`apache/kafka:4.4.0` KRaft, `redis:8.12.2-alpine`, `postgres:18.7-alpine` ×3, Kafbat Kafka UI, and Redis Insight):
 
 ```bash
 docker compose up -d --wait
 docker compose ps
 ```
 
-Then start `dev-auth-server` (local OIDC profile) and all five Spring Boot services (either via `./start.sh` or in separate terminals):
+Then start `dev-auth-server` (local OIDC profile) and all six Spring Boot services (either via `./start.sh` or in separate terminals):
 
 ```bash
 ./gradlew :dev-auth-server:bootRun --args='--spring.profiles.active=local'
@@ -60,19 +60,20 @@ Then start `dev-auth-server` (local OIDC profile) and all five Spring Boot servi
 ./gradlew :view-maintenance-service:bootRun
 ./gradlew :read-api-service:bootRun
 ./gradlew :booking-orchestration-service:bootRun
+./gradlew :invitation-service:bootRun
 ```
 
-Wait until all `/actuator/health` endpoints report `{"status":"UP"}` on `127.0.0.1:8009` and `127.0.0.1:8001`–`8005` (and `GET http://127.0.0.1:8004/api/read/health` reports `{"status":"UP","redis":"UP"}`).
+Wait until all `/actuator/health` endpoints report `{"status":"UP"}` on `127.0.0.1:8009` and `127.0.0.1:8001`–`8006` (and `GET http://127.0.0.1:8004/api/read/health` reports `{"status":"UP","redis":"UP"}`).
 
 ### 2.4 Verify Local Network Isolation
 
 Confirm that every infrastructure and application port is bound strictly to loopback (`127.0.0.1`) rather than `0.0.0.0` or `::`:
 
 ```bash
-ss -tln | grep -E ':(5432|5433|6379|800[1-5]|908[01]|9092)\b'
+ss -tln | grep -E ':(543[2-4]|6379|800[1-69]|908[01]|9092)\b'
 ```
 
-Expected: all 11 listening sockets show `127.0.0.1:<port>` (all five services default `server.address` to `${SERVER_ADDRESS:127.0.0.1}` and all `docker-compose.yml` ports are mapped to `127.0.0.1`).
+Expected: all listening sockets show `127.0.0.1:<port>` (all services default `server.address` to `${SERVER_ADDRESS:127.0.0.1}` and all `docker-compose.yml` ports are mapped to `127.0.0.1`).
 
 ### 2.5 Run the Repeatable Synthetic End-to-End Check & Synthetic Generator
 
@@ -129,12 +130,12 @@ Phase 1 (Milestone `#13`) resolved optimistic locking (`RM-09`), half-open avail
 The following items remain intentionally deferred to **Milestone #22 (Pre-Pilot Hardening Gate)** and Phases 2–9 in [ROADMAP.md](../ROADMAP.md). Do not expose the platform to real users or external networks until the Pre-Pilot Gate is cleared:
 
 ### Write-Side Revalidation & Saga Recovery
-- **Write-side compliance revalidation (`PF-20`, `PF-21`, `#47`, `#48`):** Booking assignment currently enforces `OPEN` status, `ACTIVE` carer, org/facility tenancy, and non-overlapping booked availability on the write side; full write-side revalidation of clinical grade, qualifications, work authorization, shift-time document expiry, and platform catchment lands in Phase 5 (`shared-eligibility`).
-- **Cancellation does not release the availability block (`#9`):** Cancelling a `BOOKED` shift restores the carer's overlapping `OPEN` shifts to the feeds, but the block in `carer_db` remains, so assigning one of them returns `409 Conflict`. An `ORG_ADMIN` token cannot release it (`403`), and `remove-carer` rejects a cancelled shift (`409`). Until `#9`, release it with `PUT /api/carers/{carerId}/availability/unblock` and body `{"bookingId": "<cancelled booking id>"}`, authenticated with an `internal:reconcile` service token (issued locally by `dev-auth-server`).
+- **Write-side compliance revalidation (`PF-20`, `PF-21`, `#47`, `#48`):** Booking assignment (`booking-orchestration-service`) and invitation creation (`invitation-service`) now enforce D-17 hard eligibility (`organisationId`, `OPEN` shift, `ACTIVE` carer, exact clinical grade, mandatory qualifications, derived `WorkAuthorization`, 50-mile platform catchment, and non-overlapping booked availability) authoritatively against live write-service state; Phase 5 compliance evidence, shift-time document expiry, facility blocklists, and UK Student visa/WTR caps remain in `#47`/`#48`.
+- **Direct cancellation vs. orchestrated cancellation (`#9`):** Use `POST /api/booking-orchestration/cancel-booking` (`ORG_ADMIN` / `FACILITY_MANAGER`) to cancel a `BOOKED` shift and automatically release the carer's availability block via `internal:reconcile`. Calling `POST /api/bookings/{id}/cancel` directly still leaves the block in `carer_db` until you send the same booking to `cancel-booking`, which releases the block of an already cancelled shift. Automatic recovery lands in `#9`.
 - **Best-effort in-memory saga (`RM-11` / `#9`):** Orchestration has no durable `orchestration_db` saga log or crash-recovery reconciliation job yet; uncertain cleanup outcomes surface explicitly as HTTP `500` with `outcome=UNKNOWN`.
 
 ### Events & Advisory Read Projections
-- **Dual write without outbox (`RM-01` / `#1`):** `BookingService` and `CarerService` publish to Kafka after `saveAndFlush(...)` without a transactional outbox relay.
+- **Dual write without outbox (`RM-01` / `#1`):** `BookingService`, `CarerService`, and `InvitationService` publish to Kafka after `saveAndFlush(...)` without a transactional outbox relay.
 - **No distributed deduplication, ordering, or DLQ (`RM-05` / `#4`, `RM-20` / `#14`):** Event handlers lack distributed `eventId` deduplication, out-of-order buffering, and a Kafka Dead-Letter Topic (`DefaultErrorHandler` / `ErrorHandlingDeserializer`). Multi-instance horizontal scaling of `view-maintenance-service` also requires distributed Redis coordination beyond the single-instance `ProjectionMutationLock`.
 - **Automated projection rebuild & staleness signals (`RM-08` / `#6`, `RM-23`, `RM-31`):** Source projections no longer expire after 24 hours, and `ReadProjectionService` returns `404` for missing projections and hides past `OPEN` shifts, but automated rebuild from PostgreSQL after Redis loss, `projectionAsOf` timestamps, and consumer lag metrics remain deferred.
 
