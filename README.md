@@ -248,6 +248,9 @@ docker compose ps
 
 # Terminal 5 - Booking Orchestration Service
 ./gradlew :booking-orchestration-service:bootRun
+
+# Terminal 6 - Invitation Service (Phase 2)
+./gradlew :invitation-service:bootRun
 ```
 
 > **Authentication note:** All API endpoints require an `Authorization: Bearer <jwt>` header signed by the configured OIDC issuer (`http://127.0.0.1:8009` locally). In local dev, mint a synthetic user token via `POST http://127.0.0.1:8009/dev/tokens` (see [API_SUMMARY.md](API_SUMMARY.md)). Internal coordination endpoints (`/book`, `/pullout`, `/availability/block`, `/availability/unblock`) also enforce Dual-JWT (`X-Service-Authorization`) and must be called through `booking-orchestration-service`.
@@ -256,11 +259,13 @@ docker compose ps
 
 ```bash
 # Check service health
+curl http://localhost:8009/actuator/health  # Dev Auth Server (local)
 curl http://localhost:8001/actuator/health  # Booking Service
 curl http://localhost:8002/actuator/health  # Carer Service
 curl http://localhost:8003/actuator/health  # View Maintenance
 curl http://localhost:8004/actuator/health  # Read API
 curl http://localhost:8005/actuator/health  # Booking Orchestration
+curl http://localhost:8006/actuator/health  # Invitation Service
 ```
 
 ## 📋 Usage Examples
@@ -392,9 +397,12 @@ CARER_MAX_TRAVEL_DISTANCE_LIMIT=50
 
 ### Database Schema Migrations (Flyway)
 
-`booking-service` (`booking_db`) and `carer-service` (`carer_db`) manage their isolated PostgreSQL schemas with **Flyway 12.11** (`src/main/resources/db/migration/V*.sql`, plus PostgreSQL-specific `db/vendor/postgresql/V*.sql` in `carer-service`) and run Hibernate with `spring.jpa.hibernate.ddl-auto: validate`:
+`booking-service` (`booking_db`), `carer-service` (`carer_db`), and `invitation-service` (`invitation_db`) manage their isolated PostgreSQL schemas with **Flyway 12.11** (`src/main/resources/db/migration/V*.sql`, plus PostgreSQL-specific `db/vendor/postgresql/V*.sql` in `carer-service` and `invitation-service`) and run Hibernate with `spring.jpa.hibernate.ddl-auto: validate`:
 
-- **Fresh databases:** Flyway applies `V1` (baseline tables), `V2` (`NOT NULL`, `CHECK`, `UNIQUE`, `FOREIGN KEY` constraints, and query indexes), `V3` (`version BIGINT NOT NULL DEFAULT 0` optimistic locking columns on `bookings` and `carers`), `booking-service` `V4` (`bookings.assignment_token` + `booking_idempotency_records`) & `V5` (`organisation_id` tenancy + `created_by`/`updated_by`/`booked_by`/`cancelled_by`/`completed_by` audit columns), PostgreSQL-only `carer-service` `V4` (`btree_gist` + `EXCLUDE USING gist` enforcing non-overlapping half-open `[start_time, end_time)` availability blocks per carer), `carer-service` `V5` (`carer_idempotency_records`), and `carer-service` `V6` (`organisation_id` tenancy + `created_by`/`updated_by` audit columns).
+- **Fresh databases:**
+  - `booking-service` applies `V1`–`V8`: baseline tables (`V1`), constraints & indexes (`V2`), `@Version` optimistic locking (`V3`), `assignment_token` + `booking_idempotency_records` (`V4`), `organisation_id` tenancy & audit columns (`V5`), WGS84 `latitude`/`longitude` (`V6`), UTC `TIMESTAMPTZ` shift times (`V7`), and worked-hours/timesheet columns (`V8`).
+  - `carer-service` applies `V1`–`V8`: baseline tables (`V1`), constraints & indexes (`V2`), `@Version` optimistic locking (`V3`), PostgreSQL-only `btree_gist` `EXCLUDE USING gist` half-open `[start_time, end_time)` availability overlap exclusion (`V4`), `carer_idempotency_records` (`V5`), `organisation_id` tenancy & audit columns (`V6`), WGS84 `latitude`/`longitude` (`V7`), and UTC `TIMESTAMPTZ` + `tstzrange` availability times (`V8`).
+  - `invitation-service` applies `V1`–`V2`: `invitations`, `invitation_soft_exclusion_reasons`, and `invitation_idempotency_records` (`V1`), plus PostgreSQL-only partial unique index enforcing at most one `PENDING` invitation per `(booking_id, carer_id)` (`V2`).
 - **Pre-existing `ddl-auto: update` databases:** With `spring.flyway.baseline-on-migrate: true` and `baseline-version: 1`, Flyway automatically baselines non-empty schemas at version `1` and applies `V2+` in place without dropping data.
 - **Operational note:** If a pre-existing database contains legacy rows violating `V2` or `V4` invariants (such as `end_time <= start_time`, `hourly_rate <= 0`, duplicate or overlapping carer availability blocks, or orphan `carer_availability_blocks.carer_id` rows), PostgreSQL rolls back the DDL transaction cleanly without data loss so offending records can be inspected and corrected before re-running startup. `V4` also requires the `btree_gist` extension to be installed or creatable by the migration role.
 - **Mixed-version cutover & rollback (`V3`–`V6`):**

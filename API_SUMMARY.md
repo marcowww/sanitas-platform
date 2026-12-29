@@ -505,6 +505,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 ```json
 {
   "id": "uuid",
+  "organisationId": "uuid",
   "facilityId": "uuid",
   "shift": "string",
   "startTime": "iso-utc-instant (e.g. 2027-05-01T08:00:00Z)",
@@ -512,12 +513,25 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
   "grade": "string",
   "hourlyRate": "decimal",
   "location": "string",
-  "specialRequirements": "string",
+  "latitude": "double|null (optional WGS84, paired with longitude)",
+  "longitude": "double|null (optional WGS84, paired with latitude)",
+  "specialRequirements": "string|null",
   "requiredQualifications": ["string"],
-  "status": "OPEN|BOOKED|CANCELLED|COMPLETED",
   "assignedCarerId": "uuid|null",
+  "status": "OPEN|BOOKED|CANCELLED|COMPLETED",
   "createdAt": "iso-datetime",
-  "updatedAt": "iso-datetime"
+  "updatedAt": "iso-datetime|null",
+  "timesheetStatus": "NONE|SUBMITTED|CONFIRMED",
+  "actualStartTime": "iso-utc-instant|null",
+  "actualEndTime": "iso-utc-instant|null",
+  "breakMinutes": "integer|null",
+  "workedHours": "decimal|null (scale 2, server-computed)",
+  "timesheetNotes": "string|null",
+  "timesheetAdjustmentReason": "string|null",
+  "timesheetSubmittedBy": "string|null (omitted for CARER unless self)",
+  "timesheetSubmittedAt": "iso-utc-instant|null",
+  "timesheetConfirmedBy": "string|null (omitted for CARER unless self)",
+  "timesheetConfirmedAt": "iso-utc-instant|null"
 }
 ```
 
@@ -745,8 +759,6 @@ See individual API sections above for detailed cURL examples.
 
 ---
 
-**Last Updated**: August 19, 2025  
-**API Version**: 1.0.0  
-**Documentation Version**: 1.0.0
+**API Version**: 1.0.0 (Phase 2 in progress — see [ROADMAP.md](ROADMAP.md))
 
 For technical support or integration assistance, please refer to the main repository documentation or contact the development team.

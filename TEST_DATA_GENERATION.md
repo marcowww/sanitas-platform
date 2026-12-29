@@ -23,7 +23,7 @@ Sanitas uses **synthetic data only** in local development, demos, and automated 
 ```bash
 ./start.sh
 ```
-`start.sh` launches `dev-auth-server` on `http://127.0.0.1:8009` with `--spring.profiles.active=local` before starting the 5 platform services (`8001`–`8005`).
+`start.sh` launches `dev-auth-server` on `http://127.0.0.1:8009` with `--spring.profiles.active=local` before starting the 6 platform services (`8001`–`8006`, including `invitation-service`).
 
 ### 2. Preview the deterministic plan (`--dry-run`)
 ```bash
