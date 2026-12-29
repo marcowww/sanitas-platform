@@ -40,6 +40,7 @@ MODULES = [
     "view-maintenance-service",
     "read-api-service",
     "booking-orchestration-service",
+    "invitation-service",
     "dev-auth-server",
 ]
 

@@ -185,4 +185,41 @@ class SanitasSecurityTest {
         assertFalse(root.has("properties"));
         assertFalse(res.getContentAsString().contains("secret-token-should-not-leak"));
     }
+
+    @Test
+    void invitationAssignScopeValidatesServiceTokenAndRejectsHybridUserTokens() {
+        JwtDecoder decoder = mock(JwtDecoder.class);
+
+        Jwt validInvitationJwt = Jwt.withTokenValue("inv-m2m").header("alg", "RS256")
+                .subject("invitation-service")
+                .claim("client_id", "invitation-service")
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                .build();
+        when(decoder.decode("inv-m2m")).thenReturn(validInvitationJwt);
+
+        var validReq = new MockHttpServletRequest("POST", "/api/booking-orchestration/assign-carer");
+        validReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer inv-m2m");
+        assertTrue(DualJwtServiceAuthorizationFilter.hasValidServiceToken(
+                validReq, decoder, SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN));
+        assertFalse(DualJwtServiceAuthorizationFilter.hasValidServiceToken(
+                validReq, decoder, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE));
+
+        SanitasPrincipal invPrincipal = SanitasPrincipal.fromJwt(validInvitationJwt);
+        assertTrue(invPrincipal.isSystemInvitationService());
+        assertEquals("SYSTEM:invitation-service", invPrincipal.auditActor());
+
+        Jwt hybridInvitationJwt = Jwt.withTokenValue("hybrid-inv").header("alg", "RS256")
+                .subject("carer-1")
+                .claim("roles", List.of(SanitasJwtClaims.ROLE_CARER))
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                .build();
+        when(decoder.decode("hybrid-inv")).thenReturn(hybridInvitationJwt);
+
+        var hybridReq = new MockHttpServletRequest("POST", "/api/booking-orchestration/assign-carer");
+        hybridReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer hybrid-inv");
+        assertFalse(DualJwtServiceAuthorizationFilter.hasValidServiceToken(
+                hybridReq, decoder, SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN));
+        assertThrows(com.healthcare.staffing.shared.error.DomainForbiddenException.class,
+                () -> SanitasPrincipal.fromJwt(hybridInvitationJwt));
+    }
 }

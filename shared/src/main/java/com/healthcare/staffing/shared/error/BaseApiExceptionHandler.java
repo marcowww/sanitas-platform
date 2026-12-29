@@ -70,6 +70,10 @@ public abstract class BaseApiExceptionHandler {
                 ex.getMessage(),
                 "Request conflicts with current resource state",
                 request);
+        String safeReasonCode = ApiProblemDetails.sanitizeReasonCode(ex.getReasonCode());
+        if (safeReasonCode != null) {
+            problem.setProperty("reasonCode", safeReasonCode);
+        }
         return ApiProblemDetails.response(problem);
     }
 
@@ -284,6 +288,10 @@ public abstract class BaseApiExceptionHandler {
                 ex.getMessage(),
                 fallback,
                 request);
+        String safeReasonCode = ApiProblemDetails.sanitizeReasonCode(ex.getReasonCode());
+        if (safeReasonCode != null) {
+            problem.setProperty("reasonCode", safeReasonCode);
+        }
         return ApiProblemDetails.response(problem);
     }
 

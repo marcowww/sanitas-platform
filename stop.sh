@@ -52,6 +52,7 @@ fi
 
 # Ordered list of services to stop (preferred order)
 SERVICES=(
+  "invitation-service"
   "read-api-service"
   "view-maintenance-service"
   "carer-service"

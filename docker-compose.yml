@@ -106,6 +106,27 @@ services:
       timeout: 3s
       retries: 10
 
+  # PostgreSQL 18 for write-side invitation service (Phase 2)
+  postgres-invitation:
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    hostname: postgres-invitation
+    container_name: postgres-invitation
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:5434:5432"
+    environment:
+      POSTGRES_DB: ${INVITATION_DB_NAME:-invitation_db}
+      POSTGRES_USER: ${INVITATION_DB_USERNAME:-invitation_user}
+      POSTGRES_PASSWORD: ${INVITATION_DB_PASSWORD:-invitation_pass}
+    volumes:
+      - postgres_invitation_18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Optional local dev tool: Kafbat Kafka UI (actively maintained successor to provectuslabs/kafka-ui)
   kafka-ui:
     image: ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
@@ -144,3 +165,4 @@ volumes:
   redis_8_data:
   postgres_booking_18_data:
   postgres_carer_18_data:
+  postgres_invitation_18_data:

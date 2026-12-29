@@ -34,9 +34,11 @@ public final class SanitasJwtClaims {
     // Internal M2M OAuth2 scopes
     public static final String SCOPE_INTERNAL_ORCHESTRATE = "internal:orchestrate";
     public static final String SCOPE_INTERNAL_RECONCILE = "internal:reconcile";
+    public static final String SCOPE_INTERNAL_INVITATION_ASSIGN = "internal:invitation-assign";
 
     public static final String AUTHORITY_SCOPE_ORCHESTRATE = "SCOPE_" + SCOPE_INTERNAL_ORCHESTRATE;
     public static final String AUTHORITY_SCOPE_RECONCILE = "SCOPE_" + SCOPE_INTERNAL_RECONCILE;
+    public static final String AUTHORITY_SCOPE_INVITATION_ASSIGN = "SCOPE_" + SCOPE_INTERNAL_INVITATION_ASSIGN;
 
     private SanitasJwtClaims() {
     }

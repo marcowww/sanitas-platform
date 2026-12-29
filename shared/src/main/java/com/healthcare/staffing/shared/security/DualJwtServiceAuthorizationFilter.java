@@ -37,12 +37,52 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
 
     private final JwtDecoder jwtDecoder;
     private final RequestMatcher protectedRequestMatcher;
+    private final String requiredServiceScope;
 
     public DualJwtServiceAuthorizationFilter(
             JwtDecoder jwtDecoder,
             RequestMatcher protectedRequestMatcher) {
+        this(jwtDecoder, protectedRequestMatcher, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE);
+    }
+
+    public DualJwtServiceAuthorizationFilter(
+            JwtDecoder jwtDecoder,
+            RequestMatcher protectedRequestMatcher,
+            String requiredServiceScope) {
         this.jwtDecoder = Objects.requireNonNull(jwtDecoder, "jwtDecoder must not be null");
         this.protectedRequestMatcher = Objects.requireNonNull(protectedRequestMatcher, "protectedRequestMatcher must not be null");
+        if (requiredServiceScope == null || requiredServiceScope.isBlank()) {
+            throw new IllegalArgumentException("requiredServiceScope must not be blank");
+        }
+        this.requiredServiceScope = requiredServiceScope;
+    }
+
+    /**
+     * Validates that an incoming HTTP request carries a signed {@code X-Service-Authorization: Bearer <m2m-jwt>}
+     * header containing {@code requiredScope} and zero user {@code roles}.
+     */
+    public static boolean hasValidServiceToken(
+            HttpServletRequest request,
+            JwtDecoder jwtDecoder,
+            String requiredScope) {
+        if (request == null || jwtDecoder == null || requiredScope == null || requiredScope.isBlank()) {
+            return false;
+        }
+        String rawServiceHeader = request.getHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER);
+        if (rawServiceHeader == null || !rawServiceHeader.startsWith(SanitasJwtClaims.BEARER_PREFIX)) {
+            return false;
+        }
+        String serviceToken = rawServiceHeader.substring(SanitasJwtClaims.BEARER_PREFIX.length()).trim();
+        if (serviceToken.isEmpty()) {
+            return false;
+        }
+        try {
+            Jwt serviceJwt = jwtDecoder.decode(serviceToken);
+            return SanitasJwtClaims.hasScope(serviceJwt, requiredScope)
+                    && SanitasJwtClaims.extractRoles(serviceJwt).isEmpty();
+        } catch (JwtException e) {
+            return false;
+        }
     }
 
     @Override
@@ -100,7 +140,7 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
 
         try {
             Jwt serviceJwt = jwtDecoder.decode(serviceToken);
-            if (!SanitasJwtClaims.hasScope(serviceJwt, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE)) {
+            if (!SanitasJwtClaims.hasScope(serviceJwt, requiredServiceScope)) {
                 log.warn("Rejected call to internal coordination endpoint {} {} (service token lacks required scope)",
                         request.getMethod(), request.getRequestURI());
                 SanitasSecurityProblemHandlers.writeForbidden(
