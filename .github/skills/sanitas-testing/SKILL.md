@@ -17,8 +17,9 @@ HTTP response or a mocked publish call alone.
   boundaries, database transactions, Kafka, Redis or HTTP. Verify authoritative
   state and observable projections separately.
 - Minimum test expectations by change type:
-  - **Write services (`booking-service`, `carer-service`):** domain unit tests,
-    `@DataJpaTest` persistence/query tests, and `@WebMvcTest` API tests.
+  - **Write services (`booking-service`, `carer-service`, `invitation-service`):**
+    domain unit tests, `@DataJpaTest` persistence/query tests, and `@WebMvcTest`
+    API tests.
   - **Events and projections (`shared`, `view-maintenance-service`,
     `read-api-service`):** Jackson 3 / Spring Kafka 4 serializer round-trip,
     event-handler/projection tests, and Spring Boot context wiring tests.
@@ -67,7 +68,7 @@ HTTP response or a mocked publish call alone.
 ## Running and reporting
 
 Check the actual environment and build prerequisites (Java 25 LTS and Gradle
-9.9.3 wrapper) before choosing a command; do not report an unrun command as
+9.9.4 wrapper) before choosing a command; do not report an unrun command as
 passing. Common validation commands:
 
 - Focused module tests: `./gradlew :booking-service:test --no-daemon`

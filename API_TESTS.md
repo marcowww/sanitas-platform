@@ -1,6 +1,8 @@
 # Healthcare Staffing CQRS Platform - API Test Collection
 
-This collection provides comprehensive API testing examples for the Healthcare Staffing CQRS Platform.
+> **Legacy reference notice (`#73`):** The cURL examples below predate OIDC Bearer authentication (`dev-auth-server` on `127.0.0.1:8009`), Dual-JWT orchestration guards (direct `/book` and `/pullout` now return `403` without `X-Service-Authorization`), and Phase 2 services (`invitation-service` on `127.0.0.1:8006`). For current contracts and runnable auth-aware verification against a local stack, use [API_SUMMARY.md](API_SUMMARY.md) and [TEST_DATA_GENERATION.md](TEST_DATA_GENERATION.md) (`scripts/generate-synthetic-data.py` / `scripts/verify-phase0-e2e.py`).
+
+This collection provides legacy API testing examples for the Healthcare Staffing CQRS Platform.
 
 ## Prerequisites
 
