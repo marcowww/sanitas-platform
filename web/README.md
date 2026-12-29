@@ -1,0 +1,67 @@
+# Sanitas web UI
+
+React, TypeScript and Vite. One app with two sides: shift management for care home managers (made for a desktop)
+and shifts, invitations and hours for carers (made for a phone).
+
+**Local development only.** Sign-in uses the `dev-auth-server`, where anyone can be anyone. Use synthetic data. The
+services enforce who may do what; nothing in this app is a security boundary.
+
+## Run it
+
+You need Node 22.12 or later and the backend running (`./start.sh` in the repository root).
+
+```bash
+# In the repository root: create synthetic data and keep the list of IDs
+python3 scripts/generate-synthetic-data.py --seed 42 --yes --output /tmp/sanitas-manifest.json
+
+cd web
+npm ci --ignore-scripts
+npm run dev
+```
+
+Open http://127.0.0.1:5173, choose `/tmp/sanitas-manifest.json`, then pick who to sign in as. "Switch user" in the
+header goes back to that page. Use a second browser tab to be a manager and a carer at the same time.
+
+The dev server passes `/api` and `/dev/tokens` on to the services on `127.0.0.1`, so the services need no CORS setup.
+
+```bash
+npm test        # component and unit tests, no backend needed
+npm run build   # type-check and production build
+```
+
+The production build has no sign-in yet: it needs the Keycloak work (#64).
+
+## What works
+
+| Manager | Carer |
+|---|---|
+| List shifts by status, add a shift | See booked and completed shifts |
+| See matching carers with distance, book one | Submit or correct worked hours |
+| Invite a matching carer, or anyone in the organisation | Give up a shift before it starts |
+| See invitations and their status | See invitations |
+| Approve hours, or change them with a reason | Browse open shifts by distance |
+| Remove a carer, cancel a shift | Set how far they will travel |
+
+## How it reports problems
+
+- **Unknown outcome.** If a change got no readable answer, or the service reports `outcome=UNKNOWN`, the page says it
+  doesn't know whether the change was made and reloads what the services now say.
+- **Trying again.** Booking, removing and inviting send an `Idempotency-Key`. Repeating the same request after no
+  answer reuses the key. After any answer the next attempt gets a new key.
+- **Lists of matching carers and open shifts** come from read projections, which can lag. The page says so, and the
+  services check the rules again on every booking and invitation. "Not ready yet" (404), "none" (empty) and
+  "unavailable" (503) are shown as different things.
+- **Hours.** Approving always sends the values on screen, so if the carer corrected them in the meantime the approval
+  is refused, not applied to numbers the manager never saw.
+
+## Known limitations
+
+- Accepting, declining and withdrawing invitations: waiting for the backend (#40, #41).
+- Carers can't take an open shift themselves (#80).
+- An invitation to a shift that was since filled or cancelled still counts as waiting on the carer's side, until #41.
+- A shift added without a map position is matched only to carers whose location has the same name. Looking up a
+  position from an address isn't supported.
+- Facilities have no names yet (PF-01), so the app numbers them.
+- Lists are in the order the service returns, newest added first. They can't be sorted by shift date yet.
+- "Add a shift" has no idempotency key. After an unknown outcome the page asks the manager to check the list first.
+- No formal accessibility review has been done.

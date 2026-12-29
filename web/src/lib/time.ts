@@ -1,0 +1,37 @@
+// The services speak UTC. People read and type times in their own timezone.
+
+const day = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+const shortDay = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
+
+export const formatDay = (instant: string) => day.format(new Date(instant))
+export const formatClock = (instant: string) => clock.format(new Date(instant))
+export const formatUtc = (instant: string) => `${new Date(instant).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+export const isPast = (instant: string, now = Date.now()) => new Date(instant).getTime() <= now
+
+export const timeZoneName = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/** "08:00 – 16:00", with the end day added when it differs: "20:00 – 08:00 (Sun 11 Jan)". */
+export function formatRange(start: string, end: string) {
+  const range = `${formatClock(start)} – ${formatClock(end)}`
+  return formatDay(start) === formatDay(end) ? range : `${range} (${shortDay.format(new Date(end)).replace(',', '')})`
+}
+
+/** Instant to the value of a datetime-local input. */
+export function toInput(instant: string) {
+  const date = new Date(instant)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  )
+}
+
+/**
+ * Value of a datetime-local input to a UTC instant. An untouched value returns the original instant, because
+ * the input drops seconds and sending a rounded time would count as a change.
+ */
+export function fromInput(value: string, original?: string | null) {
+  if (original && toInput(original) === value) return original
+  return new Date(value).toISOString()
+}

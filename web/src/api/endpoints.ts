@@ -1,0 +1,75 @@
+import type { Request } from './http'
+import type {
+  Booking,
+  BookingStatus,
+  Carer,
+  EligibleCarer,
+  EligibleShift,
+  Invitation,
+  InvitationStatus,
+  NewBooking,
+  Page,
+  WorkedHours,
+} from './types'
+
+export type Api = ReturnType<typeof createApi>
+
+const ORCHESTRATION = '/api/booking-orchestration'
+
+export function createApi(request: Request) {
+  const names = new Map<string, Promise<string>>()
+
+  const carer = (carerId: string) => request<Carer>('GET', `/api/carers/${carerId}`)
+
+  return {
+    bookings: (query: { status?: BookingStatus; assignedToMe?: boolean; page: number; size?: number }) =>
+      request<Page<Booking>>('GET', '/api/bookings', { query }),
+    booking: (id: string) => request<Booking>('GET', `/api/bookings/${id}`),
+    createBooking: (body: NewBooking) => request<Booking>('POST', '/api/bookings', { body }),
+    submitHours: (id: string, body: WorkedHours) =>
+      request<Booking>('POST', `/api/bookings/${id}/worked-hours`, { body }),
+    approveHours: (id: string, body: WorkedHours & { adjustmentReason?: string }) =>
+      request<Booking>('POST', `/api/bookings/${id}/complete`, { body }),
+
+    // Through the orchestrator, never booking-service directly: it also holds or releases the carer's time.
+    assignCarer: (bookingId: string, carerId: string, idempotencyKey: string) =>
+      request<unknown>('POST', `${ORCHESTRATION}/assign-carer`, { body: { bookingId, carerId }, idempotencyKey }),
+    removeCarer: (bookingId: string, carerId: string, pulloutReason: string, idempotencyKey: string) =>
+      request<unknown>('POST', `${ORCHESTRATION}/remove-carer`, {
+        body: { bookingId, carerId, pulloutReason },
+        idempotencyKey,
+      }),
+    cancelBooking: (bookingId: string, cancellationReason: string) =>
+      request<unknown>('POST', `${ORCHESTRATION}/cancel-booking`, { body: { bookingId, cancellationReason } }),
+
+    carer,
+    carers: (page: number, size = 20) => request<Page<Carer>>('GET', '/api/carers', { query: { page, size } }),
+    setTravelDistance: (carerId: string, maxTravelDistance: number) =>
+      request<Carer>('PUT', `/api/carers/${carerId}`, { body: { updates: { maxTravelDistance } } }),
+    carerName: (carerId: string) => {
+      let name = names.get(carerId)
+      if (!name) {
+        name = carer(carerId).then((found) => `${found.firstName} ${found.lastName}`)
+        name.catch(() => names.delete(carerId))
+        names.set(carerId, name)
+      }
+      return name
+    },
+
+    eligibleCarers: (bookingId: string, page: number) =>
+      request<Page<EligibleCarer>>('GET', `/api/read/shift/${bookingId}/eligible-carers`, {
+        query: { sortByDistance: true, page },
+      }),
+    eligibleShifts: (carerId: string, query: { maxDistance?: number; sortByDistance: boolean; page: number }) =>
+      request<Page<EligibleShift>>('GET', `/api/read/carer/${carerId}/eligible-shifts`, { query }),
+
+    invite: (
+      body: { bookingId: string; carerId: string; message?: string; expiresAt?: string },
+      idempotencyKey: string,
+    ) => request<Invitation>('POST', '/api/invitations', { body, idempotencyKey }),
+    shiftInvitations: (bookingId: string, page: number) =>
+      request<Page<Invitation>>('GET', `/api/invitations/shift/${bookingId}`, { query: { page } }),
+    carerInvitations: (carerId: string, query: { status?: InvitationStatus; page: number }) =>
+      request<Page<Invitation>>('GET', `/api/invitations/carer/${carerId}`, { query }),
+  }
+}
