@@ -275,12 +275,12 @@ public class BookingService {
         principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
         String actor = principal.auditActor();
 
-        rejectIfTimesheetRecorded(booking);
-
         if (!booking.canCancel()) {
             throw new DomainConflictException(
                     "Booking cannot be cancelled from status " + booking.getStatus());
         }
+
+        rejectIfTimesheetRecorded(booking);
 
         UUID previouslyAssignedCarerId = booking.getAssignedCarerId();
         booking.setAssignedCarerId(null);
@@ -386,12 +386,12 @@ public class BookingService {
             }
         }
 
-        rejectIfTimesheetRecorded(booking);
-
         if (!booking.canPullout()) {
             throw new DomainConflictException(
                     "Carer can only be pulled out from a BOOKED booking (current status: " + booking.getStatus() + ")");
         }
+
+        rejectIfTimesheetRecorded(booking);
 
         if (!carerId.equals(booking.getAssignedCarerId())) {
             throw new DomainConflictException("Carer is not assigned to this booking");

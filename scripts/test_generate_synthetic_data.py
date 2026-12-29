@@ -202,6 +202,24 @@ class GenerateSyntheticDataTest(unittest.TestCase):
         steps = [a["action"] for a in plan["actions"] if a.get("bookingKey") == "scen_lifecycle_complete"]
         self.assertEqual(steps, ["assign", "submit_worked_hours", "complete"])
 
+        # Dry-run default (completion_day=None) must stay deterministic relative to anchor, not wall-clock time
+        dry_plan = gen.build_plan(seed=42, carers=12, bookings=24, base_time=anchor)
+        dry_shift = next(b["payload"] for b in dry_plan["bookings"] if b["key"] == "scen_lifecycle_complete")
+        self.assertEqual(dry_shift["startTime"], "2027-04-01T08:00:00Z")
+        self.assertEqual(dry_shift["endTime"], "2027-04-01T16:00:00Z")
+
+        captured_completion_days: list[object] = []
+        original_build_plan = gen.build_plan
+
+        def spy_build_plan(*args, **kwargs):
+            captured_completion_days.append(kwargs.get("completion_day"))
+            return original_build_plan(*args, **kwargs)
+
+        with unittest.mock.patch.object(gen, "build_plan", side_effect=spy_build_plan):
+            exit_code = gen.main(["--seed", "42", "--dry-run", "--scenario", "lifecycle"])
+        self.assertEqual(0, exit_code)
+        self.assertEqual([None], captured_completion_days)
+
     def test_dry_run_exits_zero_and_writes_token_free_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = Path(tmpdir) / "summary.json"

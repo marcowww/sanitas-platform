@@ -1006,7 +1006,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         anchor = parse_base_time(args.base_time)
         two_days_ago = datetime.now(timezone.utc).date() - timedelta(days=2)
-        completion_day = datetime(two_days_ago.year, two_days_ago.month, two_days_ago.day, tzinfo=timezone.utc)
+        completion_day = None if args.dry_run else datetime(
+            two_days_ago.year, two_days_ago.month, two_days_ago.day, tzinfo=timezone.utc
+        )
         run_id = normalize_run_id(args.run_id, dry_run=args.dry_run)
         plan = build_plan(
             seed=args.seed,

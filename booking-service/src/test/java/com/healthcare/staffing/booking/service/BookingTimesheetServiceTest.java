@@ -218,6 +218,23 @@ class BookingTimesheetServiceTest {
     }
 
     @Test
+    void completedBookingRejectsCancelAndPulloutOnTerminalStatusRatherThanTimesheetLock() {
+        SanitasPrincipal fm = manager("fm", FACILITY);
+        service.submitWorkedHours(carer(CARER), booking.getId(), entry(START, END, 30));
+        service.completeBooking(fm, booking.getId(), TimesheetEntry.empty(), null);
+
+        DomainConflictException cancel = assertThrows(DomainConflictException.class,
+                () -> service.cancelBooking(fm, booking.getId(), "Too late"));
+        DomainConflictException pullout = assertThrows(DomainConflictException.class,
+                () -> service.pulloutCarer(carer(CARER), booking.getId(), CARER, "Too late"));
+
+        assertNull(cancel.getReasonCode());
+        assertTrue(cancel.getMessage().contains("COMPLETED"));
+        assertNull(pullout.getReasonCode());
+        assertTrue(pullout.getMessage().contains("COMPLETED"));
+    }
+
+    @Test
     void carerSeesOwnTimesheetActorButNotTheManagers() {
         service.submitWorkedHours(carer(CARER), booking.getId(), entry(START, END, 30));
         service.completeBooking(manager("fm", FACILITY), booking.getId(), TimesheetEntry.empty(), null);
