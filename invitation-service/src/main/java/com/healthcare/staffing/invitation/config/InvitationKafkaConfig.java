@@ -18,4 +18,14 @@ public class InvitationKafkaConfig {
                 .replicas(replicas)
                 .build();
     }
+
+    @Bean
+    public NewTopic bookingEventsTopic(
+            @Value("${sanitas.kafka.topics.booking-events.partitions:3}") int partitions,
+            @Value("${sanitas.kafka.topics.booking-events.replicas:1}") int replicas) {
+        return TopicBuilder.name("booking-events")
+                .partitions(partitions)
+                .replicas(replicas)
+                .build();
+    }
 }

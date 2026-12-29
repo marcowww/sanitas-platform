@@ -3,12 +3,14 @@ package com.healthcare.staffing.invitation.controller;
 import com.healthcare.staffing.invitation.config.InvitationSecurityConfig;
 import com.healthcare.staffing.invitation.domain.Invitation;
 import com.healthcare.staffing.invitation.domain.InvitationStatus;
+import com.healthcare.staffing.invitation.dto.InvitationDecision;
 import com.healthcare.staffing.invitation.dto.InvitationResponse;
 import com.healthcare.staffing.invitation.service.InvitationService;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import org.junit.jupiter.api.Test;
@@ -220,5 +222,120 @@ class InvitationControllerTest {
                                 """.formatted(bookingId, CARER_ID)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(invitationId.toString()));
+    }
+
+    @Test
+    void respondEndpointHandlesAcceptDeclineValidationErrorsUnknownOutcomeAndDeclineKeyRace() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID invitationId = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2027-05-01T08:00:00Z");
+        Instant expiresAt = Instant.parse("2027-05-02T08:00:00Z");
+
+        Invitation accepted = new Invitation(
+                invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
+                new BigDecimal("38.00"), null, List.of(), expiresAt, "fm-sub", createdAt);
+        accepted.setStatus(InvitationStatus.ACCEPTED);
+        accepted.setRespondedAt(createdAt.plusSeconds(300));
+
+        when(invitationService.respondToInvitation(
+                any(), eq(invitationId), eq(InvitationDecision.ACCEPT), isNull(), eq("resp-key-1")))
+                .thenReturn(accepted);
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .header("Idempotency-Key", "resp-key-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.invitedBy").isEmpty());
+
+        // Missing decision -> 400 validation error
+        mockMvc.perform(post("/api/invitations/{id}/respond", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        // Facility manager cannot respond -> 403
+        mockMvc.perform(post("/api/invitations/{id}/respond", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isForbidden());
+
+        // Unknown outcome from downstream orchestration -> 500 with outcome=UNKNOWN
+        when(invitationService.respondToInvitation(
+                any(), eq(invitationId), eq(InvitationDecision.ACCEPT), isNull(), eq("resp-unknown")))
+                .thenThrow(new DownstreamServiceException("Unknown assignment state", 500, true, null, null));
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .header("Idempotency-Key", "resp-unknown")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.outcome").value("UNKNOWN"));
+
+        // Decline race retries once on DataIntegrityViolationException when Idempotency-Key is present
+        Invitation declined = new Invitation(
+                invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
+                new BigDecimal("38.00"), null, List.of(), expiresAt, "fm-sub", createdAt);
+        declined.setStatus(InvitationStatus.DECLINED);
+        when(invitationService.respondToInvitation(
+                any(), eq(invitationId), eq(InvitationDecision.DECLINE), eq("Busy"), eq("dec-race")))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"))
+                .thenReturn(declined);
+
+        mockMvc.perform(post("/api/invitations/{id}/respond", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER))
+                        .header("Idempotency-Key", "dec-race")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"DECLINE\",\"reason\":\"Busy\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DECLINED"));
+    }
+
+    @Test
+    void withdrawEndpointAllowsOptionalBodyEnforcesRoleAndRetriesKeyRace() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID invitationId = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2027-05-01T08:00:00Z");
+        Instant expiresAt = Instant.parse("2027-05-02T08:00:00Z");
+
+        Invitation withdrawn = new Invitation(
+                invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
+                new BigDecimal("38.00"), null, List.of(), expiresAt, "fm-sub", createdAt);
+        withdrawn.setStatus(InvitationStatus.WITHDRAWN);
+        withdrawn.setResponseReason("Shift covered");
+
+        when(invitationService.withdrawInvitation(any(), eq(invitationId), isNull(), isNull()))
+                .thenReturn(withdrawn);
+
+        // Bodyless withdraw works
+        mockMvc.perform(post("/api/invitations/{id}/withdraw", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.invitedBy").value("fm-sub"));
+
+        // Carer cannot withdraw -> 403
+        mockMvc.perform(post("/api/invitations/{id}/withdraw", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_CARER)))
+                .andExpect(status().isForbidden());
+
+        // Key race retries once
+        when(invitationService.withdrawInvitation(any(), eq(invitationId), eq("Shift covered"), eq("wd-race")))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"))
+                .thenReturn(withdrawn);
+
+        mockMvc.perform(post("/api/invitations/{id}/withdraw", invitationId)
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
+                        .header("Idempotency-Key", "wd-race")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Shift covered\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("WITHDRAWN"));
     }
 }

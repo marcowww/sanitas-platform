@@ -15,13 +15,13 @@ Inspect the relevant implementation before deciding where a change belongs.
 - `booking-service` (`booking_db`) owns booking writes; `carer-service`
   (`carer_db`) owns organisation-private carer and availability writes.
 - `invitation-service` (`invitation_db`, `127.0.0.1:8006`) owns Phase 2
-  single-shift invitations (`POST /api/invitations` with idempotency, D-17 hard
-  eligibility + targeted soft-exclusion reasons, `Q-05`/`Q-06` rules, and direct
-  v1 `InvitationCreated` / `InvitationExpired` Kafka publishing;
-  `GET /api/invitations/{id}`, `/carer/{carerId}`, `/shift/{bookingId}`). An
-  overdue invitation is expired only when the next one for that shift is
-  created. Respond, withdraw, scheduled expiry, and `booking-events`
-  consumption land in Phase 2 Track A PR 2 (`#40`, `#41`).
+  single-shift invitations (`POST /api/invitations`, `GET /api/invitations/{id}`,
+  `/carer/{carerId}`, `/shift/{bookingId}`, `POST /api/invitations/{id}/respond`
+  delegating `ACCEPT` via Dual-JWT `internal:invitation-assign` to
+  `booking-orchestration-service`, `POST /api/invitations/{id}/withdraw`,
+  scheduled expiry, Kafka `booking-events` consumption for superseding and
+  cancellation/material-edit withdrawal, and direct v1 `Invitation*` Kafka
+  publishing until transactional outbox `#1`).
 - `booking-orchestration-service` coordinates assignment (with D-17 hard
   eligibility preflight and Dual-JWT `internal:invitation-assign` guard blocking
   direct `ROLE_CARER` `assign-carer`), pullout (`remove-carer`), and

@@ -96,11 +96,17 @@ sanitas:
   invitations:
     max-pending-per-shift: ${INVITATION_MAX_PENDING_PER_SHIFT:20}
     default-expiry-hours: ${INVITATION_DEFAULT_EXPIRY_HOURS:24}
+    expiry-poll-interval-ms: ${INVITATION_EXPIRY_POLL_INTERVAL_MS:60000}
+    expiry-job:
+      enabled: ${INVITATION_EXPIRY_JOB_ENABLED:true}
   kafka:
     topics:
       invitation-events:
         partitions: ${INVITATION_EVENTS_PARTITIONS:3}
         replicas: ${INVITATION_EVENTS_REPLICAS:1}
+      booking-events:
+        partitions: ${BOOKING_EVENTS_PARTITIONS:3}
+        replicas: ${BOOKING_EVENTS_REPLICAS:1}
 
 management:
   endpoints:
