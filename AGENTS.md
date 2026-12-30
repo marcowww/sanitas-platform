@@ -28,6 +28,24 @@ relevant skill below before acting.
 - Ask the owner about unresolved product, safety or compatibility decisions.
   Leave unrelated user changes intact.
 
+## Rules a check enforces
+
+`python3 scripts/check-project-rules.py` takes about a second. Run it before every
+push; pull requests run it too. When it fails, fix the cause. Don't change the
+check or its lists only to get past it.
+
+| Rule | Why |
+|---|---|
+| Every event type is mapped by name in each service that sends or receives it | An unknown type stops the consumer (#127) |
+| Every listener's service declares the topic and starts at `earliest` | Events were skipped (#123) |
+| Text and coordinates in events are on a reviewed list | Private details reached every consumer (#125, #127) |
+| Every service and listener carries `X-Correlation-Id` | A request couldn't be followed (#127) |
+| Every conflict `reasonCode` has everyday wording in the web app | People would see technical text |
+| Every skill can be found by each tool, and its links work | Agents miss rules they can't find |
+
+The checker reads the source text, so it can't show that behavior is right. The
+other rules on this page still depend on you and the reviewer.
+
 ## Where to look
 
 | For | Go to |
@@ -59,6 +77,7 @@ After adding a skill, add its row below and its link:
 | Personal data, credentials, local infrastructure or production access | [.github/skills/sanitas-security-operations/SKILL.md](.github/skills/sanitas-security-operations/SKILL.md) |
 | The web app in `web/` | [.github/skills/sanitas-web/SKILL.md](.github/skills/sanitas-web/SKILL.md) |
 | Starting, filling or stopping the local services | [.github/skills/sanitas-local-stack/SKILL.md](.github/skills/sanitas-local-stack/SKILL.md) |
+| Taking an issue all the way to a pull request ready for review | [.github/skills/sanitas-full-stop/SKILL.md](.github/skills/sanitas-full-stop/SKILL.md) |
 | Reviewing a branch or pull request | [.github/skills/review-pr/SKILL.md](.github/skills/review-pr/SKILL.md) |
 | Tests, reproductions or validation evidence | [.github/skills/sanitas-testing/SKILL.md](.github/skills/sanitas-testing/SKILL.md) |
 

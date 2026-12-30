@@ -66,6 +66,13 @@ invites, cancels, deletes or handles events, answer the question on each line.
 - **Personal data in events.** Exact coordinates and free text were published
   (#125, #127). *Does any consumer need this field?*
 
+`scripts/check-project-rules.py` covers the last three in part: topic setup, type
+mappings and new text fields. Nothing automatic covers the timing questions.
+
+One known problem is still open: the reasons people type when they cancel or change
+a shift, remove a carer or edit a carer are sent in events, and no consumer reads
+them. Don't add more, and don't start reading them.
+
 Reproduce timing problems with many real, overlapping requests against
 PostgreSQL and Kafka, and report the counts. A mocked conflict proves only that
 the mock was called.

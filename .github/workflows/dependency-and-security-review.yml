@@ -25,6 +25,11 @@ jobs:
       - name: Validate Gradle wrapper integrity
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
+      - name: Check project rules (events, topics, privacy, tracing, wording, skills)
+        run: |
+          python3 -m unittest scripts/test_check_project_rules.py
+          python3 scripts/check-project-rules.py
+
       - name: Set up Temurin Java 25 LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

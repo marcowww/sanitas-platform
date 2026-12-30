@@ -50,11 +50,27 @@ behavior from proposed features and unresolved decisions.
   chat or files that aren't in Git.
 - If a decision, an issue and the code disagree, say so and ask.
 
+## Claim before you build
+
+So that two agents never build the same thing:
+
+1. Look first: `gh pr list --state open` and the issue's comments. If someone has
+   it, or an open pull request changes the same files, tell the owner.
+2. When the owner has given you the issue, claim it with a **draft pull request**
+   before writing code: a branch from the latest `origin/main`, an empty commit
+   (`git commit --allow-empty -m "claim: #<issue>"`), and a title that says what a
+   person will notice, ending in `(#<issue>)`. Being given an issue to build
+   includes permission for this draft and for pushing to its branch.
+3. If two drafts claim one issue, the lower number wins. Close yours.
+4. Mark it ready only when it is. A draft that has stopped moving is a question for
+   the owner, not something to take over.
+
 ## Parallel work
 
 - Usual way of working: one agent implements in its own worktree and branch,
   another reviews the pull request with the `review-pr` skill, and the owner
-  merges. Commit, push, post and open pull requests only when the owner asks.
+  merges. Apart from the claim above, commit, push, post and open pull requests
+  only when the owner asks.
 - After another pull request is merged, update your branch from `main` and run
   the checks again before asking for a merge.
 - Assign independent units with clear file ownership, boundaries, dependencies,

@@ -41,6 +41,9 @@ else the changes on the current branch (`git diff main...HEAD`).
 - **Access:** who can call it for another organisation, home or carer, and
   whether that is checked before anything is changed.
 - **Web app:** the rules in [sanitas-web](../sanitas-web/SKILL.md).
+- **Changed tests:** compare every edited or removed expectation with the reason
+  given in the pull request. No reason is a finding. So is a new entry on a list in
+  `scripts/check-project-rules.py` that nobody explained.
 - **Tests and docs:** tests that expect the wrong result or only simulate a
   conflict with mocks, fixed sleeps, fixtures that differ from the real
   contracts, and docs or `ROADMAP.md` entries that claim more than the code does.

@@ -41,6 +41,17 @@ HTTP response or a mocked publish call alone.
   isolated resources per test, including topics and consumer groups. Bound
   asynchronous polling; do not rely on fixed sleeps for correctness.
 
+## Never change a test just to make it pass
+
+- A failing test is right until you can show otherwise. Fix the code first.
+- Don't loosen an expected value, disable a test, add a sleep or a retry, or edit
+  test data or a checker's list to get a green result.
+- When a rule really changed, say so in the pull request under **Changed tests**:
+  which expectation, the old and new value, and the decision or issue behind it.
+  Without that, the reviewer asks for the test to be put back.
+- For a bug, show the new test failing before the fix and passing after it.
+- If a test also fails on `main`, say so with the evidence. Don't hide it.
+
 ## Sanitas and Spring Boot 4 test pitfalls
 
 - **Advisory read projections & positive controls (`RM-23`):** `ReadProjectionService`
@@ -76,6 +87,7 @@ Check the actual environment and build prerequisites (Java 25 LTS and Gradle
 9.9.4 wrapper) before choosing a command; do not report an unrun command as
 passing. Common validation commands:
 
+- Project rules, about a second: `python3 scripts/check-project-rules.py`
 - Web app: `cd web && npm run typecheck && npm test && npm run build`
 - Focused module tests: `./gradlew :booking-service:test --no-daemon`
 - Full build and all module tests: `./gradlew build --no-daemon --max-workers=2`
