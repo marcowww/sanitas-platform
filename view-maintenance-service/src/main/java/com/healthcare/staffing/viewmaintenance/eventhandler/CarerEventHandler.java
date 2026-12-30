@@ -179,7 +179,8 @@ public class CarerEventHandler {
                                 s.getBookingId(), s.getStartTime(), s.getEndTime()))
                         .toList());
 
-        Set<UUID> nowEligibleOpenShiftIds = new HashSet<>();
+        Set<UUID> nowEligibleForShiftIds = new HashSet<>();
+        Set<UUID> nowOpenToCarerShiftIds = new HashSet<>();
         Set<String> allBookingIds = viewProjectionService.getAllBookingIds();
 
         for (String bookingIdStr : allBookingIds) {
@@ -194,11 +195,16 @@ public class CarerEventHandler {
                 EligibilityRulesEngine.EligibilityEvaluation evaluation =
                         eligibilityRulesEngine.evaluate(carer, schedule, booking);
                 if (evaluation.isDefaultFeedMatch()) {
-                    nowEligibleOpenShiftIds.add(bookingId);
-                    viewProjectionService.putAvailableShiftForCarer(
-                            carerId, createEligibleShiftDto(booking, evaluation.distanceMiles()));
+                    nowEligibleForShiftIds.add(bookingId);
                     viewProjectionService.putEligibleCarerForShift(
                             bookingId, createEligibleCarerDto(carer, evaluation.distanceMiles()));
+                    if (booking.isOpenToCarers()) {
+                        nowOpenToCarerShiftIds.add(bookingId);
+                        viewProjectionService.putAvailableShiftForCarer(
+                                carerId, createEligibleShiftDto(booking, evaluation.distanceMiles()));
+                    } else if (previousOpenShiftIds.contains(bookingId)) {
+                        viewProjectionService.removeAvailableShiftForCarer(carerId, bookingId);
+                    }
                     continue;
                 }
             }
@@ -208,10 +214,12 @@ public class CarerEventHandler {
             }
         }
 
-        // Clean up any previously projected OPEN shifts that are no longer indexed
+        // Clean up any previously projected OPEN shifts that are no longer indexed or no longer open to carers
         for (UUID staleShiftId : previousOpenShiftIds) {
-            if (!nowEligibleOpenShiftIds.contains(staleShiftId)) {
+            if (!nowOpenToCarerShiftIds.contains(staleShiftId)) {
                 viewProjectionService.removeAvailableShiftForCarer(carerId, staleShiftId);
+            }
+            if (!nowEligibleForShiftIds.contains(staleShiftId)) {
                 viewProjectionService.removeEligibleCarerFromShift(staleShiftId, carerId);
             }
         }

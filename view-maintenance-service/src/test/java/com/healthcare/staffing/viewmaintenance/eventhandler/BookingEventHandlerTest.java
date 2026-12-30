@@ -317,4 +317,179 @@ class BookingEventHandlerTest {
         verify(service, never()).putAvailableShiftForCarer(any(), any());
         verify(service, never()).clearEligibleCarersForShift(any());
     }
+
+    @Test
+    void openToCarersChangedFalseHidesShiftFromCarersWhileKeepingManagersEligibleList() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        var projection = new EligibilityRulesEngine.BookingProjection(
+                bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        var openShift = new EligibleShiftDto(
+                bookingId, ORG_A, projection.getFacilityId(), null, "DAY",
+                projection.getStartTime(), projection.getEndTime(), "RN",
+                new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookingId)).thenReturn(projection);
+        when(service.getEligibleCarerIdsForShift(bookingId)).thenReturn(Set.of(carerId));
+        when(service.getAllCarerIds()).thenReturn(Set.of(carerId.toString()));
+        when(service.getAvailableShiftForCarer(carerId, bookingId)).thenReturn(openShift);
+
+        var event = new BookingOpenToCarersChanged(bookingId, false, 2L, "SYSTEM:booking-service");
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0, bookingId.toString(), event));
+
+        assertFalse(projection.isOpenToCarers());
+        assertEquals(2L, projection.getOpenToCarersVersion());
+        verify(service).storeBookingData(bookingId, projection);
+        verify(service).removeAvailableShiftForCarer(carerId, bookingId);
+        verify(service, never()).clearEligibleCarersForShift(bookingId);
+        verify(service, never()).removeEligibleCarerFromShift(eq(bookingId), any());
+    }
+
+    @Test
+    void openToCarersChangedTrueRestoresShiftToCarersAndIgnoresStaleVersions() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        var projection = new EligibilityRulesEngine.BookingProjection(
+                bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        projection.setOpenToCarers(false);
+        projection.setOpenToCarersVersion(2L);
+
+        var carer = new EligibilityRulesEngine.CarerProjection(
+                carerId, ORG_A, "Synthetic", "Nurse",
+                "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookingId)).thenReturn(projection);
+        when(service.getEligibleCarerIdsForShift(bookingId)).thenReturn(Set.of(carerId));
+        when(service.getAllCarerIds()).thenReturn(Set.of(carerId.toString()));
+        when(service.getCarerData(carerId)).thenReturn(carer);
+        when(service.getAvailableShiftsForCarer(carerId)).thenReturn(List.of());
+
+        var handler = new BookingEventHandler(service, new EligibilityRulesEngine());
+        handler.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 0, bookingId.toString(),
+                new BookingOpenToCarersChanged(bookingId, true, 3L, "SYSTEM:booking-service")));
+
+        assertTrue(projection.isOpenToCarers());
+        assertEquals(3L, projection.getOpenToCarersVersion());
+        verify(service).putAvailableShiftForCarer(eq(carerId), any(EligibleShiftDto.class));
+        verify(service).putEligibleCarerForShift(eq(bookingId), any(EligibleCarerDto.class));
+
+        // Stale older version must be ignored completely
+        clearInvocations(service);
+        handler.handleBookingEvent(new ConsumerRecord<>(
+                "booking-events", 0, 1, bookingId.toString(),
+                new BookingOpenToCarersChanged(bookingId, false, 2L, "SYSTEM:booking-service")));
+
+        assertTrue(projection.isOpenToCarers());
+        assertEquals(3L, projection.getOpenToCarersVersion());
+        verify(service, never()).storeBookingData(any(), any());
+        verify(service, never()).removeAvailableShiftForCarer(any(), any());
+    }
+
+    @Test
+    void openToCarersChangedOnBookedShiftStoresMarkWithoutResurrectingCarerLists() {
+        UUID bookingId = UUID.randomUUID();
+        var booked = new EligibilityRulesEngine.BookingProjection(
+                bookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        booked.setStatus("BOOKED");
+        booked.setAssignedCarerId(UUID.randomUUID());
+        booked.setOpenToCarers(false);
+        booked.setOpenToCarersVersion(2L);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookingId)).thenReturn(booked);
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>(
+                        "booking-events", 0, 0, bookingId.toString(),
+                        new BookingOpenToCarersChanged(bookingId, true, 4L, "SYSTEM:booking-service")));
+
+        assertTrue(booked.isOpenToCarers());
+        assertEquals(4L, booked.getOpenToCarersVersion());
+        verify(service).storeBookingData(bookingId, booked);
+        verify(service, never()).putAvailableShiftForCarer(any(), any());
+        verify(service, never()).putEligibleCarerForShift(any(), any());
+        verify(service, never()).removeAvailableShiftForCarer(any(), any());
+    }
+
+    @Test
+    void pulloutPreservesClosedToCarersMarkAndFreedWindowRespectsClosedOtherShift() {
+        UUID pulledOutBookingId = UUID.randomUUID();
+        UUID closedOtherBookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        var pulledOut = new EligibilityRulesEngine.BookingProjection(
+                pulledOutBookingId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        pulledOut.setStatus("BOOKED");
+        pulledOut.setAssignedCarerId(carerId);
+        pulledOut.setOpenToCarers(false);
+        pulledOut.setOpenToCarersVersion(2L);
+
+        var closedOther = new EligibilityRulesEngine.BookingProjection(
+                closedOtherBookingId, ORG_A, UUID.randomUUID(), "DAY_OTHER", "RN", new BigDecimal("36.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T10:00:00Z"), Instant.parse("2027-05-01T18:00:00Z"));
+        closedOther.setStatus("OPEN");
+        closedOther.setOpenToCarers(false);
+        closedOther.setOpenToCarersVersion(1L);
+
+        var carer = new EligibilityRulesEngine.CarerProjection(
+                carerId, ORG_A, "Synthetic", "Nurse",
+                "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(pulledOutBookingId)).thenReturn(pulledOut);
+        when(service.getBookingData(closedOtherBookingId)).thenReturn(closedOther);
+        when(service.getCarerData(carerId)).thenReturn(carer);
+        when(service.getAllCarerIds()).thenReturn(Set.of(carerId.toString()));
+        when(service.getAllBookingIds()).thenReturn(Set.of(
+                pulledOutBookingId.toString(),
+                closedOtherBookingId.toString()));
+        when(service.getEligibleCarerIdsForShift(any())).thenReturn(Set.of());
+        when(service.getAvailableShiftsForCarer(carerId)).thenReturn(List.of());
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>(
+                        "booking-events", 0, 0, pulledOutBookingId.toString(),
+                        new BookingPullout(pulledOutBookingId, carerId, "Undo failed accept", 3L, "SYSTEM:reconciler")));
+
+        assertEquals("OPEN", pulledOut.getStatus());
+        assertFalse(pulledOut.isOpenToCarers());
+        verify(service).putEligibleCarerForShift(eq(pulledOutBookingId), any(EligibleCarerDto.class));
+        verify(service).putEligibleCarerForShift(eq(closedOtherBookingId), any(EligibleCarerDto.class));
+        verify(service, never()).putAvailableShiftForCarer(eq(carerId), any());
+    }
+
+    @Test
+    void legacyBookingProjectionJsonWithoutOpenToCarersDefaultsToTrue() {
+        String legacyJson = """
+                {
+                  "bookingId": "33333333-3333-3333-3333-333333333333",
+                  "organisationId": "11111111-1111-1111-1111-111111111111",
+                  "facilityId": "44444444-4444-4444-4444-444444444444",
+                  "shift": "DAY",
+                  "grade": "RN",
+                  "hourlyRate": 35.00,
+                  "location": "London",
+                  "startTime": "2027-05-01T08:00:00Z",
+                  "endTime": "2027-05-01T16:00:00Z",
+                  "status": "OPEN"
+                }
+                """;
+        var mapper = JsonMapper.builder().build();
+        var deserialized = mapper.readValue(legacyJson, EligibilityRulesEngine.BookingProjection.class);
+        assertTrue(deserialized.isOpenToCarers());
+        assertEquals(-1L, deserialized.getOpenToCarersVersion());
+    }
 }

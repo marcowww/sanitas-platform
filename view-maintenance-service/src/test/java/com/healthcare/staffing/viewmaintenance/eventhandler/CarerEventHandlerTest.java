@@ -173,4 +173,58 @@ class CarerEventHandlerTest {
                 new CarerEventHandler(service, new EligibilityRulesEngine())
                         .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), unsupported)));
     }
+
+    @Test
+    void carerReconciliationWritesManagerListOnlyWhenOpenShiftIsNotOpenToCarers() {
+        UUID carerId = UUID.randomUUID();
+        UUID closedToCarersShiftId = UUID.randomUUID();
+        UUID openToCarersShiftId = UUID.randomUUID();
+
+        var carer = new EligibilityRulesEngine.CarerProjection(
+                carerId, ORG_A, "Synthetic", "Nurse",
+                "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);
+
+        var closedToCarersShift = new EligibilityRulesEngine.BookingProjection(
+                closedToCarersShiftId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        closedToCarersShift.setStatus("OPEN");
+        closedToCarersShift.setOpenToCarers(false);
+
+        var openToCarersShift = new EligibilityRulesEngine.BookingProjection(
+                openToCarersShiftId, ORG_A, UUID.randomUUID(), "NIGHT", "RN", new BigDecimal("38.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-02T20:00:00Z"), Instant.parse("2027-05-03T06:00:00Z"));
+        openToCarersShift.setStatus("OPEN");
+        openToCarersShift.setOpenToCarers(true);
+
+        var staleOpenEntry = new EligibleShiftDto(
+                closedToCarersShiftId, ORG_A, closedToCarersShift.getFacilityId(), null, "DAY",
+                closedToCarersShift.getStartTime(), closedToCarersShift.getEndTime(), "RN",
+                new BigDecimal("35.00"), "London", null, List.of("BLS"), "OPEN", 0.0);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getCarerData(carerId)).thenReturn(carer);
+        when(service.getAvailableShiftsForCarer(carerId)).thenReturn(List.of(staleOpenEntry));
+        when(service.getAllBookingIds()).thenReturn(Set.of(
+                closedToCarersShiftId.toString(), openToCarersShiftId.toString()));
+        when(service.getBookingData(closedToCarersShiftId)).thenReturn(closedToCarersShift);
+        when(service.getBookingData(openToCarersShiftId)).thenReturn(openToCarersShift);
+
+        CarerChanges changes = new CarerChanges();
+        changes.setMaxTravelDistance(40);
+        var updated = new CarerUpdated(carerId, changes, "Narrowed radius", 2L, "carer-sub-1");
+
+        new CarerEventHandler(service, new EligibilityRulesEngine())
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), updated));
+
+        // Manager list receives both shifts; carer list receives only openToCarers=true and removes the stale closed one
+        verify(service).putEligibleCarerForShift(eq(closedToCarersShiftId), any(EligibleCarerDto.class));
+        verify(service).putEligibleCarerForShift(eq(openToCarersShiftId), any(EligibleCarerDto.class));
+        verify(service, never()).removeEligibleCarerFromShift(closedToCarersShiftId, carerId);
+        verify(service, atLeastOnce()).removeAvailableShiftForCarer(carerId, closedToCarersShiftId);
+        ArgumentCaptor<EligibleShiftDto> shiftCaptor = ArgumentCaptor.forClass(EligibleShiftDto.class);
+        verify(service).putAvailableShiftForCarer(eq(carerId), shiftCaptor.capture());
+        assertEquals(openToCarersShiftId, shiftCaptor.getValue().getBookingId());
+    }
 }

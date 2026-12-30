@@ -83,7 +83,8 @@ public final class SanitasPrincipal {
         Set<String> roles = SanitasJwtClaims.extractRoles(jwt);
         Set<String> scopes = SanitasJwtClaims.extractScopes(jwt);
         if ((scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE)
-                || scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN))
+                || scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                || scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK))
                 && !roles.isEmpty()) {
             throw new DomainForbiddenException("Invalid service authorization token");
         }
@@ -136,7 +137,13 @@ public final class SanitasPrincipal {
     }
 
     public boolean isSystemInvitationService() {
-        return scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN) && roles.isEmpty();
+        return (scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                || scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK))
+                && roles.isEmpty();
+    }
+
+    public boolean isSystemInvitationLocker() {
+        return scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK) && roles.isEmpty();
     }
 
     public boolean isOrgAdmin() {

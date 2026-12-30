@@ -17,7 +17,9 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Enforces ADR-0001 Dual-JWT service-to-service authorization on internal coordination
@@ -38,23 +40,55 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
     private final JwtDecoder jwtDecoder;
     private final RequestMatcher protectedRequestMatcher;
     private final String requiredServiceScope;
+    private final Set<String> allowedDirectM2mAuthorities;
 
     public DualJwtServiceAuthorizationFilter(
             JwtDecoder jwtDecoder,
             RequestMatcher protectedRequestMatcher) {
-        this(jwtDecoder, protectedRequestMatcher, SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE);
+        this(
+                jwtDecoder,
+                protectedRequestMatcher,
+                SanitasJwtClaims.SCOPE_INTERNAL_ORCHESTRATE,
+                Set.of(SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE));
     }
 
     public DualJwtServiceAuthorizationFilter(
             JwtDecoder jwtDecoder,
             RequestMatcher protectedRequestMatcher,
             String requiredServiceScope) {
+        this(
+                jwtDecoder,
+                protectedRequestMatcher,
+                requiredServiceScope,
+                Set.of(SanitasJwtClaims.SCOPE_INTERNAL_RECONCILE));
+    }
+
+    /**
+     * Configures Dual-JWT enforcement for {@code protectedRequestMatcher} requiring
+     * {@code requiredServiceScope} on {@code X-Service-Authorization} for user-initiated calls,
+     * while optionally permitting role-free direct M2M Bearer tokens carrying any scope in
+     * {@code allowedDirectM2mScopes} (pass an empty set to require a user JWT on every call).
+     */
+    public DualJwtServiceAuthorizationFilter(
+            JwtDecoder jwtDecoder,
+            RequestMatcher protectedRequestMatcher,
+            String requiredServiceScope,
+            Set<String> allowedDirectM2mScopes) {
         this.jwtDecoder = Objects.requireNonNull(jwtDecoder, "jwtDecoder must not be null");
         this.protectedRequestMatcher = Objects.requireNonNull(protectedRequestMatcher, "protectedRequestMatcher must not be null");
         if (requiredServiceScope == null || requiredServiceScope.isBlank()) {
             throw new IllegalArgumentException("requiredServiceScope must not be blank");
         }
+        Objects.requireNonNull(allowedDirectM2mScopes, "allowedDirectM2mScopes must not be null");
+        Set<String> authorities = new LinkedHashSet<>();
+        for (String scope : allowedDirectM2mScopes) {
+            if (scope == null || scope.isBlank()) {
+                throw new IllegalArgumentException("allowedDirectM2mScopes entries must not be blank");
+            }
+            authorities.add("SCOPE_" + scope.trim());
+        }
         this.requiredServiceScope = requiredServiceScope;
+        this.allowedDirectM2mAuthorities = Set.copyOf(authorities);
     }
 
     /**
@@ -104,13 +138,14 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Background/system M2M callers (e.g., durable saga reconciliation #9) carry internal:reconcile
-        // directly, and must never also carry user roles.
-        boolean hasReconcileScope = authentication.getAuthorities().stream()
-                .anyMatch(a -> SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE.equals(a.getAuthority()));
-        if (hasReconcileScope) {
+        // Background/system M2M callers carrying an allowed direct M2M scope (e.g., internal:reconcile
+        // or internal:invitation-lock) are permitted directly, and must never also carry user roles.
+        boolean hasAllowedDirectM2mScope = !allowedDirectM2mAuthorities.isEmpty()
+                && authentication.getAuthorities().stream()
+                        .anyMatch(a -> allowedDirectM2mAuthorities.contains(a.getAuthority()));
+        if (hasAllowedDirectM2mScope) {
             if (hasAnyUserRole(authentication)) {
-                log.warn("Rejected call to internal coordination endpoint {} {} (user token carries internal:reconcile scope)",
+                log.warn("Rejected call to internal coordination endpoint {} {} (user token carries direct M2M scope)",
                         request.getMethod(), request.getRequestURI());
                 SanitasSecurityProblemHandlers.writeForbidden(
                         request, response, "Invalid service authorization token");

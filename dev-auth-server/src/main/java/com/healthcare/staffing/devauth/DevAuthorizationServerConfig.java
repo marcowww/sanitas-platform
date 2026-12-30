@@ -112,6 +112,7 @@ public class DevAuthorizationServerConfig {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
                 .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
                 .scope(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
+                .scope(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK)
                 .tokenSettings(tokenSettings)
                 .build();
 

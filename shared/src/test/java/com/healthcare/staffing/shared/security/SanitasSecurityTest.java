@@ -222,4 +222,105 @@ class SanitasSecurityTest {
         assertThrows(com.healthcare.staffing.shared.error.DomainForbiddenException.class,
                 () -> SanitasPrincipal.fromJwt(hybridInvitationJwt));
     }
+
+    @Test
+    void invitationLockScopeSupportsDualJwtAndRoleFreeDirectM2mRulesIndependently() throws Exception {
+        JwtDecoder decoder = mock(JwtDecoder.class);
+
+        // Manager lock acquisition requires Dual-JWT with internal:invitation-lock (no direct M2M bypass)
+        var dualOnlyFilter = new DualJwtServiceAuthorizationFilter(
+                decoder,
+                req -> req.getRequestURI().endsWith("/invitation-locks"),
+                SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK,
+                Set.of());
+
+        Jwt lockM2mJwt = Jwt.withTokenValue("lock-m2m").header("alg", "RS256")
+                .subject("invitation-service")
+                .claim("client_id", "invitation-service")
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK)
+                .build();
+        when(decoder.decode("lock-m2m")).thenReturn(lockM2mJwt);
+
+        SanitasPrincipal lockerPrincipal = SanitasPrincipal.fromJwt(lockM2mJwt);
+        assertTrue(lockerPrincipal.isSystemInvitationService());
+        assertTrue(lockerPrincipal.isSystemInvitationLocker());
+        assertEquals("SYSTEM:invitation-service", lockerPrincipal.auditActor());
+
+        // Direct M2M token on Dual-JWT-only filter is rejected with 403
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(lockM2mJwt,
+                        List.of(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_LOCK)),
+                        "invitation-service"));
+        var directLockReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks");
+        var directLockRes = new MockHttpServletResponse();
+        FilterChain rejectedChain = mock(FilterChain.class);
+        dualOnlyFilter.doFilter(directLockReq, directLockRes, rejectedChain);
+        assertEquals(403, directLockRes.getStatus());
+        verifyNoInteractions(rejectedChain);
+
+        // Manager Dual-JWT with internal:invitation-lock is permitted
+        Jwt managerJwt = Jwt.withTokenValue("mgr-tok").header("alg", "RS256").subject("fm-1").build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(managerJwt,
+                        List.of(new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER)),
+                        "fm-1"));
+        var dualLockReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks");
+        dualLockReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer lock-m2m");
+        var dualLockRes = new MockHttpServletResponse();
+        FilterChain allowedDualChain = mock(FilterChain.class);
+        dualOnlyFilter.doFilter(dualLockReq, dualLockRes, allowedDualChain);
+        verify(allowedDualChain).doFilter(dualLockReq, dualLockRes);
+
+        // Lock release / backfill filter allows role-free direct M2M with internal:invitation-lock,
+        // rejects direct internal:reconcile, and rejects hybrid user+scope tokens
+        var directM2mFilter = new DualJwtServiceAuthorizationFilter(
+                decoder,
+                req -> req.getRequestURI().endsWith("/invitation-locks/release"),
+                SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK,
+                Set.of(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK));
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(lockM2mJwt,
+                        List.of(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_LOCK)),
+                        "invitation-service"));
+        var releaseReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks/release");
+        var releaseRes = new MockHttpServletResponse();
+        FilterChain releaseChain = mock(FilterChain.class);
+        directM2mFilter.doFilter(releaseReq, releaseRes, releaseChain);
+        verify(releaseChain).doFilter(releaseReq, releaseRes);
+
+        // Reconciler scope cannot bypass an invitation-lock-only filter
+        Jwt reconcilerJwt = Jwt.withTokenValue("rec-tok").header("alg", "RS256").subject("reconciler").build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(reconcilerJwt,
+                        List.of(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE)),
+                        "reconciler"));
+        var wrongScopeReleaseReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks/release");
+        var wrongScopeReleaseRes = new MockHttpServletResponse();
+        FilterChain wrongScopeChain = mock(FilterChain.class);
+        directM2mFilter.doFilter(wrongScopeReleaseReq, wrongScopeReleaseRes, wrongScopeChain);
+        assertEquals(403, wrongScopeReleaseRes.getStatus());
+        verifyNoInteractions(wrongScopeChain);
+
+        // Hybrid user token carrying internal:invitation-lock + role is rejected by both filter and SanitasPrincipal
+        Jwt hybridLockJwt = Jwt.withTokenValue("hybrid-lock").header("alg", "RS256")
+                .subject("mgr-hybrid")
+                .claim("roles", List.of(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                .claim("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK)
+                .build();
+        assertThrows(com.healthcare.staffing.shared.error.DomainForbiddenException.class,
+                () -> SanitasPrincipal.fromJwt(hybridLockJwt));
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(hybridLockJwt,
+                        List.of(
+                                new SimpleGrantedAuthority("ROLE_" + SanitasJwtClaims.ROLE_FACILITY_MANAGER),
+                                new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_LOCK)),
+                        "mgr-hybrid"));
+        var hybridReleaseReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks/release");
+        var hybridReleaseRes = new MockHttpServletResponse();
+        FilterChain hybridChain = mock(FilterChain.class);
+        directM2mFilter.doFilter(hybridReleaseReq, hybridReleaseRes, hybridChain);
+        assertEquals(403, hybridReleaseRes.getStatus());
+        verifyNoInteractions(hybridChain);
+    }
 }

@@ -158,6 +158,45 @@ class DevAuthServerIntegrationTest {
     }
 
     @Test
+    void mintsClientCredentialsJwtWithInvitationLockScopeOnlyForInvitationClient() throws Exception {
+        String invitationBasicAuth = "Basic " + Base64.getEncoder().encodeToString(
+                "invitation-service:local-dev-invitation-secret"
+                        .getBytes(StandardCharsets.UTF_8));
+
+        MvcResult result = mockMvc.perform(post("/oauth2/token")
+                        .header("Authorization", invitationBasicAuth)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("grant_type", "client_credentials")
+                        .param("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token_type").value("Bearer"))
+                .andExpect(jsonPath("$.access_token").isNotEmpty())
+                .andReturn();
+
+        String accessToken = objectMapper.readTree(result.getResponse().getContentAsString())
+                .get("access_token")
+                .asString();
+
+        Jwt decoded = jwtDecoder.decode(accessToken);
+        assertEquals("invitation-service", decoded.getSubject());
+        assertTrue(SanitasJwtClaims.extractScopes(decoded).contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK));
+        assertTrue(SanitasJwtClaims.extractRoles(decoded).isEmpty());
+        SanitasPrincipal principal = SanitasPrincipal.fromJwt(decoded);
+        assertTrue(principal.isSystemInvitationLocker());
+        assertEquals("SYSTEM:invitation-service", principal.auditActor());
+
+        String orchestratorBasicAuth = "Basic " + Base64.getEncoder().encodeToString(
+                "booking-orchestration-service:local-dev-orchestrator-secret"
+                        .getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(post("/oauth2/token")
+                        .header("Authorization", orchestratorBasicAuth)
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .param("grant_type", "client_credentials")
+                        .param("scope", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void mintsSignedUserJwtAndDecodesViaSanitasJwtAuthenticationConverter() throws Exception {
         UUID orgId = UUID.randomUUID();
         UUID facilityId1 = UUID.randomUUID();
@@ -209,6 +248,7 @@ class DevAuthServerIntegrationTest {
         assertFalse(authorities.contains(SanitasJwtClaims.AUTHORITY_SCOPE_ORCHESTRATE));
         assertFalse(authorities.contains(SanitasJwtClaims.AUTHORITY_SCOPE_RECONCILE));
         assertFalse(authorities.contains(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_ASSIGN));
+        assertFalse(authorities.contains(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_LOCK));
     }
 
     @Test
@@ -243,6 +283,17 @@ class DevAuthServerIntegrationTest {
         mockMvc.perform(post("/dev/tokens")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(invitationScopeAsRolePayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION));
+
+        String invitationLockScopeAsRolePayload = objectMapper.writeValueAsString(Map.of(
+                "roles", List.of(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK)
+        ));
+
+        mockMvc.perform(post("/dev/tokens")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invitationLockScopeAsRolePayload))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.type").value(ApiProblemDetails.TYPE_VALIDATION));

@@ -18,6 +18,17 @@ const REASONS: Reasons = {
   INVITATION_EXPIRED: 'This invitation has expired.',
   INVITATION_NOT_PENDING: 'This invitation has already been answered or closed.',
   TIMESHEET_ALREADY_SUBMITTED: 'Hours have already been submitted for this shift, so it can no longer be cancelled or given up.',
+  SHIFT_NOT_AVAILABLE_NOW: 'This shift is not available right now. Refresh the list to see open shifts.',
+  CARERS_WAITING: 'Carers are waiting for an answer on this shift. Answer their requests first, or decline them and invite.',
+  REQUEST_LIMIT_REACHED: 'You have reached your limit of waiting shift requests. Wait for an answer or withdraw a request first.',
+  APPLICANT_LIMIT_REACHED: 'This shift already has the maximum number of applicants. Refresh the list to see other open shifts.',
+  REQUEST_TOO_LATE: 'It is too close to the start of this shift to request it.',
+  REQUEST_DECLINED_BEFORE: 'You were declined for this shift already and cannot request it again unless the shift changes.',
+  REQUESTS_OFF: 'This care home does not accept direct shift requests right now.',
+  REQUEST_NOT_WAITING: 'This request is no longer waiting for an answer. Refresh to see its latest status.',
+  REQUEST_EXPIRED: 'This shift request has expired.',
+  SHIFT_TERMS_CHANGED: 'This shift changed while you were looking at it. Refresh to check the updated details before trying again.',
+  TRY_AGAIN_SHORTLY: 'A previous change on this shift is still finishing. Wait a moment and try again.',
 }
 
 function explain(error: ApiError, reasons?: Reasons) {
