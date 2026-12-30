@@ -24,27 +24,39 @@ behavior from proposed features and unresolved decisions.
    destructive actions. Follow the owner's instructions for commits, pushes,
    pull requests and other external writes.
 
-## Phase-appropriate scope and CI speed
+## Scope and CI speed
 
-- Match security controls and CI gates to the current roadmap phase (`ROADMAP.md`).
-  Keep pull-request pipelines fast and deterministic so development is not
-  hindered by premature production hardening.
-- In **Phase 0 (local synthetic slice)**, enforce fast PR checks (build, tests,
-  wrapper integrity, localhost-only bindings, pinned image tags/digests, Maven
-  dependency advisories, and zero real PII/secrets).
-- Do **not** add slow, flaky, or high-maintenance **production-grade security
-  gates** to Phase 0 PR workflows (for example, blocking third-party local
-  dev-container CVE gates requiring manual `.trivyignore` churn, or adversarial
-  production host-confinement scanners). Run upstream image scans on a weekly
-  advisory schedule instead.
-- When a review surfaces valid production-grade security or operational gaps
-  outside the current phase, **record them in the Phase 1 (Pilot Safety Gate) or
-  Phase 9 (Hardening) backlog** (`RM-14`–`RM-19`, `RM-32` / #65, `RM-35` / #67)
-  rather than expanding Phase 0 PR scope—while still fixing real functional
-  regressions introduced by the PR itself.
+- Look up the current phase in `README.md` and `ROADMAP.md`, and match security
+  controls and CI gates to it.
+- Keep pull-request checks fast, deterministic and free of containers: build,
+  tests, wrapper integrity, localhost-only bindings, pinned images and dependency
+  advisories. Keep test and CI setups lightweight; `dev-auth-server` stays the
+  local sign-in until the Pre-Pilot Hardening Gate.
+- Don't add slow, flaky or high-maintenance production gates to pull requests,
+  such as blocking on vulnerabilities in third-party development images. Image
+  scans run weekly as advice.
+- When a review finds a valid production gap outside the current phase, record it
+  in the Pre-Pilot Hardening Gate (milestone 22) or Phase 9 backlog instead of
+  growing the pull request. Real regressions caused by the change are still fixed
+  in it.
+
+## Where decisions live
+
+- Decided product rules: `ROADMAP.md` (`D-xx` and resolved `Q-xx`) and the ADRs.
+- Planned work: GitHub issues and milestones. Many issues hold assumptions marked
+  **TODO**; those aren't decisions until the owner confirms them.
+- When the owner decides something in a conversation, record it in the issue, with
+  the owner's agreement to post. Other agents can't read your private memory, your
+  chat or files that aren't in Git.
+- If a decision, an issue and the code disagree, say so and ask.
 
 ## Parallel work
 
+- Usual way of working: one agent implements in its own worktree and branch,
+  another reviews the pull request with the `review-pr` skill, and the owner
+  merges. Commit, push, post and open pull requests only when the owner asks.
+- After another pull request is merged, update your branch from `main` and run
+  the checks again before asking for a merge.
 - Assign independent units with clear file ownership, boundaries, dependencies,
   expected tests and handoff. The coordinator reviews each result and integrates
   it; a dispatched task is not a completed result.
@@ -52,10 +64,18 @@ behavior from proposed features and unresolved decisions.
   or a fix and its dependent validation are coordinated in sequence.
 - Use separate worktrees and isolated test resources when available. Before
   starting services, verify ports, container names, databases, topics, consumer
-  groups and cleanup scope. The current Compose file uses fixed names and host
-  ports; a different Compose project name alone is not isolation.
+  groups and cleanup scope. See
+  [sanitas-local-stack](../sanitas-local-stack/SKILL.md): only one stack can run
+  per machine.
 - Do not overwrite another agent's work, reset a shared checkout, or start a
   conflicting build or cleanup on a shared machine.
+
+## Documentation
+
+Update documentation in the same change as the behavior: `API_SUMMARY.md` for
+contracts, `web/README.md` for screens, `ROADMAP.md` for status, and the relevant
+skill. Mark an item `DONE` only when all of it works. Docs that claim more than
+the code does have been a repeated review finding.
 
 ## Evidence
 

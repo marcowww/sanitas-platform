@@ -31,6 +31,45 @@ describes them.
    projections are derived state; a TTL is safe only when the lifecycle and
    rebuild or refresh strategy support it.
 
+## Traps we have already hit
+
+Each of these reached a pull request. For any change that books, releases,
+invites, cancels, deletes or handles events, answer the question on each line.
+
+- **Old event, new record.** A new consumer group starts from the beginning and
+  replays the topic, so an old `BookingBooked` closed a newer invitation (#131).
+  *Does the handler skip events older than the record it changes?*
+- **The event arrives while the command is still running.** Accepting an
+  invitation and the consumer changed the same rows. With 8 competing
+  invitations, 39 of 40 accepts reported a failure although the carer was booked
+  (#131). *Is the main result committed by itself, before the follow-up work?*
+- **Trusting that an event was already processed.** A shift was changed and
+  accepted at once, and the carer was booked on terms they never saw (#131).
+  *Does the command check the owning service's current state?*
+- **Reading a half-finished booking.** The orchestrator books first, then blocks
+  the carer's time, and undoes the booking if that fails. A `BOOKED` shift
+  without a time block isn't settled (#131, #9). *Are both checked?*
+- **Two answers at once.** A withdrawal during an accept left the invitation
+  `WITHDRAWN` and the shift `BOOKED` (#131). *Which record wins, and do both
+  people get that answer?*
+- **Two listeners, one projection.** Carer and booking events overwrote each
+  other's results (#125). *Does the write use `ProjectionMutationLock`, and does
+  it read again inside the lock?*
+- **Deleting something others refer to.** A deleted carer stayed assigned to a
+  shift, and a late event brought them back into Redis (#123). *What else holds
+  this ID?*
+- **Topics and offsets.** A topic created with one partition and expanded later
+  can lose events for a consumer that starts at `latest` (#123). *Do all
+  consumers declare the topic and start at `earliest`?*
+- **An unmapped event type** stops the consumer at that message (#127). *Is every
+  type on the topic in `spring.json.type.mapping`, in every consumer?*
+- **Personal data in events.** Exact coordinates and free text were published
+  (#125, #127). *Does any consumer need this field?*
+
+Reproduce timing problems with many real, overlapping requests against
+PostgreSQL and Kafka, and report the counts. A mocked conflict proves only that
+the mock was called.
+
 ## Verify
 
 Use focused tests with synthetic events to exercise the contract above, including

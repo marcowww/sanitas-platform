@@ -26,6 +26,11 @@ HTTP response or a mocked publish call alone.
   - **Orchestration (`booking-orchestration-service`):** WireMock integration
     tests covering the happy path, Phase 2 failure with compensation, and
     failed-compensation error surfacing.
+  - **Web app (`web/`):** component tests for the main path, each refusal and the
+    unknown outcome. See [sanitas-web](../sanitas-web/SKILL.md).
+  - **Commands that race with events or other commands:** a test with a real
+    database and a real competitor, not only a mocked conflict. See the traps in
+    [sanitas-events-projections](../sanitas-events-projections/SKILL.md).
   - **Security, build or CI gates:** negative-fixture tests proving unsafe
     inputs fail closed.
 - For event changes, test applicable duplicate deliveries, version gaps,
@@ -71,6 +76,7 @@ Check the actual environment and build prerequisites (Java 25 LTS and Gradle
 9.9.4 wrapper) before choosing a command; do not report an unrun command as
 passing. Common validation commands:
 
+- Web app: `cd web && npm run typecheck && npm test && npm run build`
 - Focused module tests: `./gradlew :booking-service:test --no-daemon`
 - Full build and all module tests: `./gradlew build --no-daemon --max-workers=2`
 - Stack security, synthetic generator & Compose policy checks:
@@ -88,4 +94,5 @@ private logs. If a necessary tool or service is unavailable, state what could
 not be validated.
 
 Before running a local stack or touching data, follow
+[sanitas-local-stack](../sanitas-local-stack/SKILL.md) and
 [sanitas-security-operations](../sanitas-security-operations/SKILL.md).

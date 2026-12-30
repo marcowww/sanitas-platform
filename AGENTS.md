@@ -1,8 +1,9 @@
 # Sanitas: instructions for agents
 
 Sanitas is a Java/Spring Boot healthcare staffing platform with separate write
-services, Kafka events and Redis read projections. The booking orchestrator
-also calls services over HTTP. Read the relevant skill below before acting.
+services, Kafka events and Redis read projections, and a React web app in
+`web/`. The booking orchestrator also calls services over HTTP. Read the
+relevant skill below before acting.
 
 ## Rules
 
@@ -27,12 +28,28 @@ also calls services over HTTP. Read the relevant skill below before acting.
 - Ask the owner about unresolved product, safety or compatibility decisions.
   Leave unrelated user changes intact.
 
+## Where to look
+
+| For | Go to |
+|---|---|
+| Current state and decided rules | `README.md`, `ROADMAP.md`, `docs/adr/` |
+| API contracts | `API_SUMMARY.md` |
+| Next: carers taking shifts | GitHub issue #80 |
+| Carer app, care home app and platform console | GitHub milestone 23, start at #133 |
+| MCP and agents | GitHub milestone 24, start at #188 |
+| Everything required before real users | GitHub milestone 22 |
+| Assumptions waiting for the owner | GitHub issues #136 and #216 |
+
 ## Skills
 
-Repository-specific skills live in `.github/skills/`, a supported Copilot
-project location. Other agents can read the linked files directly; automatic
-discovery depends on the tool. Keep one copy of each skill and update these
-links if the layout changes.
+The only copy of each skill is in `.github/skills/`. Every tool finds it there:
+
+- **GitHub Copilot** reads `.github/skills/` directly. Don't move the files.
+- **Claude Code** uses one link per skill in `.claude/skills/`.
+- **Gemini in Antigravity** uses `.agents/skills.json`, which names the folder.
+
+After adding a skill, add its row below and its link:
+`ln -s ../../.github/skills/<name> .claude/skills/<name>`
 
 | Working on | Read |
 |---|---|
@@ -40,6 +57,9 @@ links if the layout changes.
 | An issue, change, review, handoff or parallel work | [.github/skills/sanitas-contributing/SKILL.md](.github/skills/sanitas-contributing/SKILL.md) |
 | Kafka events, projections, replay or message failures | [.github/skills/sanitas-events-projections/SKILL.md](.github/skills/sanitas-events-projections/SKILL.md) |
 | Personal data, credentials, local infrastructure or production access | [.github/skills/sanitas-security-operations/SKILL.md](.github/skills/sanitas-security-operations/SKILL.md) |
+| The web app in `web/` | [.github/skills/sanitas-web/SKILL.md](.github/skills/sanitas-web/SKILL.md) |
+| Starting, filling or stopping the local services | [.github/skills/sanitas-local-stack/SKILL.md](.github/skills/sanitas-local-stack/SKILL.md) |
+| Reviewing a branch or pull request | [.github/skills/review-pr/SKILL.md](.github/skills/review-pr/SKILL.md) |
 | Tests, reproductions or validation evidence | [.github/skills/sanitas-testing/SKILL.md](.github/skills/sanitas-testing/SKILL.md) |
 
 These are working instructions, not proof that the described protections are

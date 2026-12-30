@@ -31,26 +31,27 @@ target and authorization before any operation.
   resetting anything. Use isolated databases, Redis instances, Kafka topics
   and consumer groups for tests. Do not assume a local-looking host contains
   disposable data.
-- The current `docker-compose.yml` uses fixed container names and host ports;
-  separate Compose project names alone do not isolate concurrent agents.
+- Container names and host ports are fixed, so separate Compose project names
+  alone do not isolate concurrent agents. Follow
+  [sanitas-local-stack](../sanitas-local-stack/SKILL.md) to start and stop safely.
 - `scripts/cleanup-datastores.sh` drops database schemas and flushes Redis.
   Never run it as routine validation or against shared or unverified resources.
   A destructive reset requires explicit approval and confirmed disposable
   targets.
+- The repository is public. Issues, pull requests and comments are too.
 - Keep evidence minimal and redacted. Do not include real records or secrets in
   public artifacts, command output or agent handoffs.
 
-## Phase-appropriate security boundaries
+## What applies when
 
-- Enforce **non-negotiable baseline hygiene** in every phase: synthetic data
-  only in dev/test, no committed secrets or real PII, localhost-only bindings
-  for local stacks, and human authorization before non-local or destructive
-  actions.
-- Defer **production-grade container and deployment hardening** (blocking
-  third-party base-image CVE gates, SBOM/VEX workflows, runtime confinement,
-  hardened/managed datastores, TLS/auth/secrets managers) to the **Phase 1
-  Pilot Safety Gate** and **Phase 9 Hardening** backlog (`RM-14`–`RM-19`,
-  `RM-32` / #65, `RM-35` / #67). Do not block Phase 0 PR pipelines on upstream
-  local-dev container advisories or adversarial production threat models; log
-  follow-up items in the backlog and follow
+- **In every phase:** synthetic data only in development and tests, no committed
+  secrets or real personal data, localhost-only bindings for local stacks, access
+  checks in the owning service, and human authorization before non-local or
+  destructive actions.
+- **Before any real user:** the whole Pre-Pilot Hardening Gate (milestone 22),
+  including real sign-in, TLS, reliable events, recoverable bookings, retention
+  and erasure.
+- **Not in pull-request checks:** production container and deployment hardening,
+  such as blocking base-image vulnerability gates, SBOM/VEX workflows and runtime
+  confinement. Record these in milestone 22 or Phase 9 and follow
   [sanitas-contributing](../sanitas-contributing/SKILL.md).

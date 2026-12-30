@@ -10,7 +10,7 @@ Read [AGENTS.md](../../../AGENTS.md),
 [ADR 0001: Service Boundaries & Auth](../../../docs/adr/0001-service-boundaries-and-auth.md).
 Inspect the relevant implementation before deciding where a change belongs.
 
-## Current structure (Phase 2 in progress)
+## Current structure
 
 - `booking-service` (`booking_db`) owns booking writes; `carer-service`
   (`carer_db`) owns organisation-private carer and availability writes.
@@ -36,6 +36,8 @@ Inspect the relevant implementation before deciding where a change belongs.
   service-specific state).
 - `view-maintenance-service` consumes Kafka events and maintains advisory Redis
   projections; `read-api-service` serves read-only projection queries.
+- `web/` is the browser app for managers and carers. It holds no business rules;
+  see [sanitas-web](../sanitas-web/SKILL.md).
 
 ## Decided future service boundaries ([ADR 0001](../../../docs/adr/0001-service-boundaries-and-auth.md))
 
@@ -43,13 +45,8 @@ Inspect the relevant implementation before deciding where a change belongs.
   owns an isolated PostgreSQL database and Flyway history (`#15`). Create new
   Gradle modules **only when their roadmap phase starts**, with explicit owner
   confirmation before editing `settings.gradle.kts`:
-  - **Phase 2:** `invitation-service` (`invitation_db`) — owns single-shift
-    `Invitation` in Phase 2 (`PENDING → ACCEPTED`, `DECLINED`, `EXPIRED`,
-    `WITHDRAWN`, `SUPERSEDED`; evolving to grouped `Invitation` + per-shift
-    `InvitationItem` in Phase 4 `PF-16`); delegates assignment on `ACCEPT` to
-    `booking-orchestration-service` via Dual-JWT (`internal:invitation-assign`);
-    consumes `BookingBooked`, `BookingCancelled`, and `BookingModified` from
-    Kafka to supersede or withdraw pending invitations.
+  - **Phase 4:** the existing `invitation-service` evolves from single-shift
+    `Invitation` to grouped `Invitation` + per-shift `InvitationItem` (`PF-16`).
   - **Phase 3:** `organisation-service` (`organisation_db`) — owns
     `Organisation` + `Facility`. *(In Phases 1–2, `organisationId`/`facilityId`
     UUIDs and JWT tenancy claims enforce `#25` ownership scoping.)*
@@ -72,8 +69,8 @@ Inspect the relevant implementation before deciding where a change belongs.
   before switching `OIDC_ISSUER_URI` to **Keycloak** at the **Pre-Pilot
   Hardening Gate (`#64`)**.
 
-These boundaries express the target design, not proof that Phase 1 safeguards
-are already implemented. Inspect the specific code and tests.
+These boundaries express the target design, not proof that every safeguard is
+already implemented. Inspect the specific code and tests.
 
 ## Change procedure
 

@@ -23,6 +23,7 @@ This is a multi-module Java healthcare staffing platform with separate read and 
 - `booking-orchestration-service/`: Coordinates booking and carer operations over HTTP (Port 8005)
 - `invitation-service/`: Write-side shift invitations (Port 8006, PostgreSQL)
 - `dev-auth-server/`: Local-only synthetic identity provider (Port 8009)
+- `web/`: React and TypeScript web app for managers and carers (local use only)
 
 ## Key Technologies
 - Java 25 LTS, Spring Boot 4.2.1 (Jackson 3, Spring Kafka 4, Hibernate 7), Gradle 9.9.4
