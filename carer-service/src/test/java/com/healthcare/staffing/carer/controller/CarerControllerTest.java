@@ -272,7 +272,7 @@ class CarerControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         doThrow(new DomainConflictException("Carer has overlapping availability blocks during this time"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -391,7 +391,7 @@ class CarerControllerTest {
         UUID bookingId = UUID.randomUUID();
         doThrow(new DataIntegrityViolationException(
                 "ERROR: conflicting key value violates exclusion constraint \"excl_carer_availability_blocks_no_overlap\""))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -422,7 +422,7 @@ class CarerControllerTest {
         UUID carerId = UUID.randomUUID();
         UUID bookingId = UUID.randomUUID();
         doThrow(new org.springframework.dao.PessimisticLockingFailureException("ERROR: canceling statement due to lock timeout"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -447,7 +447,7 @@ class CarerControllerTest {
                 .andExpect(jsonPath("$.correlationId").value("corr-carer-pesslock-409"));
 
         doThrow(new jakarta.persistence.LockTimeoutException("lock timeout on carers"))
-                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull());
+                .when(carerService).blockAvailability(any(), any(), any(), any(), any(), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -489,7 +489,7 @@ class CarerControllerTest {
                                 """.formatted(bookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).blockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(start), eq(end), eq(bookingId), eq("idem-block-key-1"));
+        verify(carerService).blockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(start), eq(end), eq(bookingId), eq("idem-block-key-1"), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
@@ -504,7 +504,46 @@ class CarerControllerTest {
                                 """.formatted(bookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), eq("idem-unblock-key-1"));
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), eq("idem-unblock-key-1"), isNull());
+    }
+
+    @Test
+    void blockAndUnblockForwardTheBlockTokenAndRejectAnInvalidOne() throws Exception {
+        UUID carerId = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        String blockBody = """
+                { "bookingId": "%s", "startTime": "2027-04-02T08:00:00Z", "endTime": "2027-04-02T16:00:00Z" }
+                """.formatted(bookingId);
+        String unblockBody = """
+                { "bookingId": "%s" }
+                """.formatted(bookingId);
+
+        for (String[] call : new String[][] {{"block", blockBody}, {"unblock", unblockBody}}) {
+            mockMvc.perform(put("/api/carers/{id}/availability/" + call[0], carerId)
+                            .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                            .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                            .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "not a token")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(call[1]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        }
+        verifyNoInteractions(carerService);
+
+        for (String[] call : new String[][] {{"block", blockBody}, {"unblock", unblockBody}}) {
+            mockMvc.perform(put("/api/carers/{id}/availability/" + call[0], carerId)
+                            .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                            .header(SanitasJwtClaims.SERVICE_AUTH_HEADER, VALID_M2M_HEADER)
+                            .header(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, "request-1:1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(call[1]))
+                    .andExpect(status().isNoContent());
+        }
+        verify(carerService).blockAvailability(any(SanitasPrincipal.class), eq(carerId),
+                eq(Instant.parse("2027-04-02T08:00:00Z")), eq(Instant.parse("2027-04-02T16:00:00Z")),
+                eq(bookingId), isNull(), eq("request-1:1"));
+        verify(carerService).unblockAvailability(
+                any(SanitasPrincipal.class), eq(carerId), eq(bookingId), isNull(), eq("request-1:1"));
     }
 
     @Test
@@ -771,7 +810,7 @@ class CarerControllerTest {
                 .andExpect(status().isNoContent());
 
         ArgumentCaptor<SanitasPrincipal> fmPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
-        verify(carerService).blockAvailability(fmPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(dualBookingId), isNull());
+        verify(carerService).blockAvailability(fmPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(dualBookingId), isNull(), isNull());
         assertEquals("user-facility_manager", fmPrincipal.getValue().auditActor());
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
@@ -785,7 +824,7 @@ class CarerControllerTest {
                                 """.formatted(dualBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(dualBookingId), isNull());
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(dualBookingId), isNull(), isNull());
 
         // Background system reconciler carries SCOPE_internal:reconcile directly without X-Service-Authorization
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
@@ -802,7 +841,7 @@ class CarerControllerTest {
                 .andExpect(status().isNoContent());
 
         ArgumentCaptor<SanitasPrincipal> recPrincipal = ArgumentCaptor.forClass(SanitasPrincipal.class);
-        verify(carerService).blockAvailability(recPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(reconcileBookingId), isNull());
+        verify(carerService).blockAvailability(recPrincipal.capture(), eq(carerId), eq(start), eq(end), eq(reconcileBookingId), isNull(), isNull());
         assertEquals("SYSTEM:booking-orchestration-reconciler", recPrincipal.getValue().auditActor());
 
         mockMvc.perform(put("/api/carers/{id}/availability/unblock", carerId)
@@ -815,7 +854,7 @@ class CarerControllerTest {
                                 """.formatted(reconcileBookingId)))
                 .andExpect(status().isNoContent());
 
-        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(reconcileBookingId), isNull());
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(reconcileBookingId), isNull(), isNull());
     }
 
     @Test
@@ -900,8 +939,9 @@ class CarerControllerTest {
                 eq(Instant.parse("2027-04-03T08:00:00Z")),
                 eq(Instant.parse("2027-04-03T16:00:00Z")),
                 eq(bookingId),
+                isNull(),
                 isNull());
-        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), isNull());
+        verify(carerService).unblockAvailability(any(SanitasPrincipal.class), eq(carerId), eq(bookingId), isNull(), isNull());
     }
 
     @Test
@@ -964,7 +1004,7 @@ class CarerControllerTest {
         doThrow(DomainConflictException.withReasonCode(
                 ConflictReasonCodes.CARER_UNAVAILABLE_OVERLAP,
                 "Carer has overlapping availability blocks during this time"))
-                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
@@ -978,7 +1018,7 @@ class CarerControllerTest {
         doThrow(DomainConflictException.withReasonCode(
                 ConflictReasonCodes.CARER_NOT_ELIGIBLE,
                 "Carer is not active and cannot be assigned (current status: SUSPENDED)"))
-                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
@@ -992,7 +1032,7 @@ class CarerControllerTest {
         doThrow(new DataIntegrityViolationException(
                 "could not execute statement",
                 new java.sql.SQLException("conflicting key value violates exclusion constraint \"excl_carer_availability_blocks_no_overlap\"", "23P01")))
-                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull());
+                .when(carerService).blockAvailability(any(), eq(carerId), any(), any(), eq(bookingId), isNull(), isNull());
 
         mockMvc.perform(put("/api/carers/{id}/availability/block", carerId)
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))

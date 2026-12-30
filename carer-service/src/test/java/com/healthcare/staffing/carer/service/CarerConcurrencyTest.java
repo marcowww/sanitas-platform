@@ -5,6 +5,7 @@ import com.healthcare.staffing.carer.repository.CarerAvailabilityBlockRepository
 import com.healthcare.staffing.carer.repository.CarerIdempotencyRecordRepository;
 import com.healthcare.staffing.carer.repository.CarerRepository;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -319,6 +322,53 @@ class CarerConcurrencyTest {
 
         assertEquals(1, availabilityBlockRepository.findByCarerId(carer.getId()).size());
         assertTrue(idempotencyRecordRepository.findById(idempotencyKey).isPresent());
+    }
+
+    @Test
+    void lateReleasesRacingWithANewReservationNeverRemoveItsBlock() throws Exception {
+        CarerService carerService = newCarerService();
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        UUID carerId = createCommittedCarer(carerService, txTemplate, "token-race").getId();
+        SanitasPrincipal caller = adminPrincipal("synthetic-orchestrator");
+        int rounds = 50;
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                UUID bookingId = UUID.randomUUID();
+                Instant start = Instant.parse("2027-08-10T08:00:00Z").plus(java.time.Duration.ofDays(round));
+                Instant end = start.plus(java.time.Duration.ofHours(8));
+                CyclicBarrier together = new CyclicBarrier(3);
+
+                // Two copies of the clean-up for an earlier reservation that never got its block
+                Callable<Void> lateRelease = () -> {
+                    together.await(5, TimeUnit.SECONDS);
+                    assertThrows(ResourceNotFoundException.class, () -> txTemplate.executeWithoutResult(status ->
+                            carerService.unblockAvailability(
+                                    caller, carerId, bookingId, bookingId + ":1:unblock", bookingId + ":1")));
+                    return null;
+                };
+                Callable<Void> newReservation = () -> {
+                    together.await(5, TimeUnit.SECONDS);
+                    txTemplate.executeWithoutResult(status -> carerService.blockAvailability(
+                            caller, carerId, start, end, bookingId, bookingId + ":2:block", bookingId + ":2"));
+                    return null;
+                };
+                List<Future<Void>> results = List.of(
+                        executor.submit(lateRelease), executor.submit(newReservation), executor.submit(lateRelease));
+                for (Future<Void> result : results) {
+                    result.get(10, TimeUnit.SECONDS);
+                }
+                assertEquals(bookingId + ":2",
+                        availabilityBlockRepository.findByCarerIdAndBookingId(carerId, bookingId)
+                                .orElseThrow(() -> new AssertionError("The new reservation lost its block"))
+                                .getBlockToken());
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        assertEquals(rounds, availabilityBlockRepository.findByCarerId(carerId).size());
     }
 
     private static void awaitLatch(CountDownLatch latch, String name) {

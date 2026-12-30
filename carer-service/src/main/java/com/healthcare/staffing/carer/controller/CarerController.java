@@ -117,11 +117,14 @@ public class CarerController {
             Authentication authentication,
             @PathVariable UUID carerId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @RequestHeader(value = IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, required = false) String blockToken,
             @Valid @RequestBody BlockAvailabilityRequest request) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
+        String normalizedToken = IdempotencyKeys.normalizeOptionalAssignmentToken(blockToken);
         carerService.blockAvailability(
-                principal, carerId, request.getStartTime(), request.getEndTime(), request.getBookingId(), normalizedKey);
+                principal, carerId, request.getStartTime(), request.getEndTime(), request.getBookingId(),
+                normalizedKey, normalizedToken);
         return ResponseEntity.noContent().build();
     }
 
@@ -130,10 +133,12 @@ public class CarerController {
             Authentication authentication,
             @PathVariable UUID carerId,
             @RequestHeader(value = IdempotencyKeys.HEADER_NAME, required = false) String idempotencyKey,
+            @RequestHeader(value = IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, required = false) String blockToken,
             @Valid @RequestBody UnblockAvailabilityRequest request) {
         SanitasPrincipal principal = SanitasPrincipal.fromAuthentication(authentication);
         String normalizedKey = IdempotencyKeys.normalizeOptionalStorageKey(idempotencyKey);
-        carerService.unblockAvailability(principal, carerId, request.getBookingId(), normalizedKey);
+        String normalizedToken = IdempotencyKeys.normalizeOptionalAssignmentToken(blockToken);
+        carerService.unblockAvailability(principal, carerId, request.getBookingId(), normalizedKey, normalizedToken);
         return ResponseEntity.noContent().build();
     }
 
