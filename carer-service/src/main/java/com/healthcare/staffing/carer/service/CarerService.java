@@ -29,10 +29,14 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -440,11 +444,29 @@ public class CarerService {
             Instant endTime,
             UUID bookingId,
             String rawIdempotencyKey) {
+        blockAvailability(principal, carerId, startTime, endTime, bookingId, rawIdempotencyKey, null);
+    }
+
+    /**
+     * Blocks a carer's time for a booking.
+     *
+     * @param rawBlockToken identifies the reservation that owns this block, so that only a release
+     *                      carrying the same token (or none) can remove it; may be {@code null}
+     */
+    public void blockAvailability(
+            SanitasPrincipal principal,
+            UUID carerId,
+            Instant startTime,
+            Instant endTime,
+            UUID bookingId,
+            String rawIdempotencyKey,
+            String rawBlockToken) {
         Objects.requireNonNull(principal, "principal must not be null");
         if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
             throw new DomainValidationException("endTime must be after startTime");
         }
         String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+        String blockToken = IdempotencyKeys.normalizeOptionalAssignmentToken(rawBlockToken);
         String actor = principal.auditActor();
 
         // Fail fast before DB lock if a CARER targets another carer's ID
@@ -456,7 +478,10 @@ public class CarerService {
 
         principal.requireCanAccessCarerRecord(carerId, carer.getOrganisationId());
 
-        String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime;
+        // The token is hashed, because its full length doesn't fit in the stored fingerprint. Without a
+        // token the fingerprint keeps its earlier form, so stored keys still match
+        String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime
+                + (blockToken != null ? ":" + sha256Hex(blockToken) : "");
         // Also match the pre-#29 LocalDateTime text form (e.g. 2027-05-01T08:00) so replaying an in-flight
         // assignment key across the UTC Instant upgrade stays idempotent instead of returning 409
         String legacyUtcFingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":"
@@ -467,6 +492,9 @@ public class CarerService {
             if (existing.isPresent()) {
                 if (existing.get().matches(OPERATION_BLOCK, carerId, bookingId, fingerprint)
                         || existing.get().matches(OPERATION_BLOCK, carerId, bookingId, legacyUtcFingerprint)) {
+                    if (blockToken != null) {
+                        requireBlockStillHeld(carerId, bookingId, blockToken);
+                    }
                     return;
                 }
                 throw new DomainConflictException(IDEMPOTENCY_CONFLICT_MESSAGE);
@@ -491,7 +519,7 @@ public class CarerService {
 
         // Create new block with unspoofable authenticated actor
         CarerAvailabilityBlock block = new CarerAvailabilityBlock(
-                carerId, bookingId, startTime, endTime, actor);
+                carerId, bookingId, startTime, endTime, actor, blockToken);
 
         availabilityBlockRepository.saveAndFlush(block);
 
@@ -501,14 +529,53 @@ public class CarerService {
         }
     }
 
+    private static String sha256Hex(String input) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /**
+     * A replayed block call must not report success once its block was released: the caller would
+     * book a carer whose time is no longer reserved.
+     */
+    private void requireBlockStillHeld(UUID carerId, UUID bookingId, String blockToken) {
+        boolean held = availabilityBlockRepository.findByCarerIdAndBookingId(carerId, bookingId)
+                .filter(block -> blockToken.equals(block.getBlockToken()))
+                .isPresent();
+        if (!held) {
+            throw new DomainConflictException("The availability block of this request is no longer held");
+        }
+    }
+
     public void unblockAvailability(SanitasPrincipal principal, UUID carerId, UUID bookingId) {
         unblockAvailability(principal, carerId, bookingId, null);
     }
 
     public void unblockAvailability(
             SanitasPrincipal principal, UUID carerId, UUID bookingId, String rawIdempotencyKey) {
+        unblockAvailability(principal, carerId, bookingId, rawIdempotencyKey, null);
+    }
+
+    /**
+     * Releases a carer's time for a booking.
+     *
+     * @param rawExpectedBlockToken when set, only a block created with this token is released and any
+     *                              other block is reported as not found; {@code null} releases the
+     *                              block whatever its token
+     */
+    public void unblockAvailability(
+            SanitasPrincipal principal,
+            UUID carerId,
+            UUID bookingId,
+            String rawIdempotencyKey,
+            String rawExpectedBlockToken) {
         Objects.requireNonNull(principal, "principal must not be null");
         String idempotencyKey = IdempotencyKeys.normalizeOptionalStorageKey(rawIdempotencyKey);
+        String expectedToken = IdempotencyKeys.normalizeOptionalAssignmentToken(rawExpectedBlockToken);
         principal.auditActor();
 
         // Fail fast before DB lock if a CARER targets another carer's ID
@@ -520,7 +587,9 @@ public class CarerService {
 
         principal.requireCanAccessCarerRecord(carerId, carer.getOrganisationId());
 
-        String fingerprint = OPERATION_UNBLOCK + ":" + carerId + ":" + bookingId;
+        // Without a token the fingerprint keeps its earlier form, so stored keys still match
+        String fingerprint = OPERATION_UNBLOCK + ":" + carerId + ":" + bookingId
+                + (expectedToken != null ? ":" + expectedToken : "");
         if (idempotencyKey != null) {
             Optional<CarerIdempotencyRecord> existing = idempotencyRecordRepository.findById(idempotencyKey);
             if (existing.isPresent()) {
@@ -533,7 +602,8 @@ public class CarerService {
 
         // Find and remove the block
         Optional<CarerAvailabilityBlock> blockOpt = availabilityBlockRepository
-                .findByCarerIdAndBookingId(carerId, bookingId);
+                .findByCarerIdAndBookingId(carerId, bookingId)
+                .filter(block -> expectedToken == null || expectedToken.equals(block.getBlockToken()));
 
         if (blockOpt.isEmpty()) {
             throw new ResourceNotFoundException("No availability block found for carer " + carerId + " and booking " + bookingId);

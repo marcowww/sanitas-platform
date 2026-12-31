@@ -19,6 +19,7 @@ import com.healthcare.staffing.shared.events.carer.NewCarer;
 import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
+import com.healthcare.staffing.shared.util.IdempotencyKeys;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
@@ -485,6 +486,114 @@ class CarerServiceIntegrationTest {
         DomainConflictException differentBooking = assertThrows(DomainConflictException.class, () ->
                 carerService.unblockAvailability(admin, carer.getId(), UUID.randomUUID(), unblockKey));
         assertTrue(differentBooking.getMessage().contains("Idempotency-Key"));
+    }
+
+    @Test
+    void lateReleaseOfAnEarlierReservationLeavesTheNewerBlockInPlace() {
+        CarerService carerService = newCarerService();
+        SanitasPrincipal admin = orgAdmin("admin-token", ORG_A);
+        UUID carerId = createCarer(carerService, admin, "token.retake@example.test");
+        UUID bookingId = UUID.randomUUID();
+        Instant start = Instant.parse("2027-09-03T08:00:00Z");
+        Instant end = Instant.parse("2027-09-03T16:00:00Z");
+
+        // The first reservation never got its block, so its first clean-up finds nothing and leaves no record
+        assertThrows(ResourceNotFoundException.class, () ->
+                carerService.unblockAvailability(admin, carerId, bookingId, "request-1:1:unblock", "request-1:1"));
+
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, "request-2:1:block", "request-2:1");
+        entityManager.flush();
+        entityManager.clear();
+
+        // A second copy of the same clean-up arrives after the carer has taken the shift again
+        assertThrows(ResourceNotFoundException.class, () ->
+                carerService.unblockAvailability(admin, carerId, bookingId, "request-1:1:unblock", "request-1:1"));
+        entityManager.clear();
+        List<CarerAvailabilityBlock> blocks = availabilityBlockRepository.findByCarerId(carerId);
+        assertEquals(1, blocks.size());
+        assertEquals("request-2:1", blocks.getFirst().getBlockToken());
+
+        // The owner of the block can release it, and repeating that is harmless
+        carerService.unblockAvailability(admin, carerId, bookingId, "request-2:1:unblock", "request-2:1");
+        carerService.unblockAvailability(admin, carerId, bookingId, "request-2:1:unblock", "request-2:1");
+        entityManager.flush();
+        entityManager.clear();
+        assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
+    }
+
+    @Test
+    void repeatedBlockWithATokenIsRefusedOnceTheBlockIsNoLongerHeld() {
+        CarerService carerService = newCarerService();
+        SanitasPrincipal admin = orgAdmin("admin-token-replay", ORG_A);
+        UUID carerId = createCarer(carerService, admin, "token.replay@example.test");
+        UUID bookingId = UUID.randomUUID();
+        Instant start = Instant.parse("2027-09-04T08:00:00Z");
+        Instant end = Instant.parse("2027-09-04T16:00:00Z");
+        // The longest token the API accepts
+        String token = "t".repeat(IdempotencyKeys.MAX_STORAGE_KEY_LENGTH);
+
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block", token);
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block", token);
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(1, availabilityBlockRepository.findByCarerId(carerId).size());
+
+        // The same key can't be reused for another reservation
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block", "other"));
+
+        carerService.unblockAvailability(admin, carerId, bookingId, "attempt-1:unblock", token);
+        entityManager.flush();
+        entityManager.clear();
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block", token));
+        // Leaving the token out of the repeated call doesn't get around the check
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block"));
+        assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
+
+        // A new attempt reserves the time again
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-2:block", "attempt-2");
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(1, availabilityBlockRepository.findByCarerId(carerId).size());
+    }
+
+    @Test
+    void blocksAndReleasesWithoutATokenKeepWorkingNextToTokens() {
+        CarerService carerService = newCarerService();
+        SanitasPrincipal admin = orgAdmin("admin-token-mixed", ORG_A);
+        UUID carerId = createCarer(carerService, admin, "token.mixed@example.test");
+        UUID bookingId = UUID.randomUUID();
+        Instant start = Instant.parse("2027-09-05T08:00:00Z");
+        Instant end = Instant.parse("2027-09-05T16:00:00Z");
+
+        // A block made without a token, such as every block that exists today, is safe from a token release
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, null);
+        assertThrows(ResourceNotFoundException.class, () ->
+                carerService.unblockAvailability(admin, carerId, bookingId, null, "request-1:1"));
+        carerService.unblockAvailability(admin, carerId, bookingId, null);
+        assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
+
+        // Removing a carer from a booking sends no token and still releases a block that has one
+        carerService.blockAvailability(admin, carerId, start, end, bookingId, null, "request-1:1");
+        carerService.unblockAvailability(admin, carerId, bookingId, null);
+        entityManager.flush();
+        entityManager.clear();
+        assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
+    }
+
+    private CarerService newCarerService() {
+        @SuppressWarnings("unchecked")
+        KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
+        return new CarerService(
+                carerRepository, availabilityBlockRepository, idempotencyRecordRepository, kafkaTemplate);
+    }
+
+    private static UUID createCarer(CarerService carerService, SanitasPrincipal admin, String email) {
+        return carerService.createCarer(
+                admin, null, "Synthetic", "Token", email, "+440000000014",
+                "London", "RN", List.of("BLS"), "CITIZEN", 40).getId();
     }
 
     @Test

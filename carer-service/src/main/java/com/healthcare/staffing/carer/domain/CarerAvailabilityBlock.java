@@ -35,6 +35,10 @@ public class CarerAvailabilityBlock {
     @NotNull
     @Column(name = "blocked_by", nullable = false)
     private String blockedBy;
+
+    /** The reservation that created this block, or {@code null} if the caller sent no token. */
+    @Column(name = "block_token", length = 128)
+    private String blockToken;
     
     @NotNull
     @Column(name = "created_at", nullable = false)
@@ -45,11 +49,17 @@ public class CarerAvailabilityBlock {
 
     public CarerAvailabilityBlock(UUID carerId, UUID bookingId, Instant startTime, 
                                  Instant endTime, String blockedBy) {
+        this(carerId, bookingId, startTime, endTime, blockedBy, null);
+    }
+
+    public CarerAvailabilityBlock(UUID carerId, UUID bookingId, Instant startTime,
+                                 Instant endTime, String blockedBy, String blockToken) {
         this.carerId = carerId;
         this.bookingId = bookingId;
         this.startTime = startTime;
         this.endTime = endTime;
         this.blockedBy = blockedBy;
+        this.blockToken = blockToken;
         this.createdAt = LocalDateTime.now();
     }
 
@@ -71,6 +81,8 @@ public class CarerAvailabilityBlock {
 
     public String getBlockedBy() { return blockedBy; }
     public void setBlockedBy(String blockedBy) { this.blockedBy = blockedBy; }
+
+    public String getBlockToken() { return blockToken; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
