@@ -492,4 +492,43 @@ class BookingEventHandlerTest {
         assertTrue(deserialized.isOpenToCarers());
         assertEquals(-1L, deserialized.getOpenToCarersVersion());
     }
+
+    @Test
+    void bookingBookedRemovesCarerFromHiddenOverlappingShiftManagersList() {
+        UUID bookedShiftId = UUID.randomUUID();
+        UUID hiddenOverlappingShiftId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+
+        var bookedShift = new EligibilityRulesEngine.BookingProjection(
+                bookedShiftId, ORG_A, UUID.randomUUID(), "DAY", "RN", new BigDecimal("35.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T08:00:00Z"), Instant.parse("2027-05-01T16:00:00Z"));
+        var hiddenOverlappingShift = new EligibilityRulesEngine.BookingProjection(
+                hiddenOverlappingShiftId, ORG_A, UUID.randomUUID(), "DAY_OVERLAP", "RN", new BigDecimal("36.00"),
+                List.of("BLS"), "London", null,
+                Instant.parse("2027-05-01T10:00:00Z"), Instant.parse("2027-05-01T18:00:00Z"));
+        hiddenOverlappingShift.setStatus("OPEN");
+        hiddenOverlappingShift.setOpenToCarers(false);
+
+        var carer = new EligibilityRulesEngine.CarerProjection(
+                carerId, ORG_A, "Synthetic", "Nurse",
+                "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 50);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getBookingData(bookedShiftId)).thenReturn(bookedShift);
+        when(service.getBookingData(hiddenOverlappingShiftId)).thenReturn(hiddenOverlappingShift);
+        when(service.getCarerData(carerId)).thenReturn(carer);
+        when(service.getEligibleCarerIdsForShift(bookedShiftId)).thenReturn(Set.of(carerId));
+        when(service.getAllBookingIds()).thenReturn(Set.of(
+                bookedShiftId.toString(), hiddenOverlappingShiftId.toString()));
+        // Hidden shift is absent from AvailableShiftsPerCarer
+        when(service.getAvailableShiftForCarer(carerId, hiddenOverlappingShiftId)).thenReturn(null);
+
+        new BookingEventHandler(service, new EligibilityRulesEngine())
+                .handleBookingEvent(new ConsumerRecord<>(
+                        "booking-events", 0, 0, bookedShiftId.toString(),
+                        new BookingBooked(bookedShiftId, carerId, 2L, "fm-sub-1")));
+
+        verify(service).removeEligibleCarerFromShift(hiddenOverlappingShiftId, carerId);
+    }
 }

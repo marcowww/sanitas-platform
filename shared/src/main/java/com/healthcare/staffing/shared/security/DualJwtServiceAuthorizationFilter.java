@@ -155,6 +155,14 @@ public class DualJwtServiceAuthorizationFilter extends OncePerRequestFilter {
             return;
         }
 
+        if (!hasAnyUserRole(authentication)) {
+            log.warn("Rejected call to internal coordination endpoint {} {} (caller lacks user role for Dual-JWT endpoint)",
+                    request.getMethod(), request.getRequestURI());
+            SanitasSecurityProblemHandlers.writeForbidden(
+                    request, response, "Invalid service authorization token");
+            return;
+        }
+
         String rawServiceHeader = request.getHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER);
         if (rawServiceHeader == null || !rawServiceHeader.startsWith(SanitasJwtClaims.BEARER_PREFIX)) {
             log.warn("Rejected direct call to internal coordination endpoint {} {} (missing service token)",

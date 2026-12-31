@@ -106,7 +106,7 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
 
 ### 1. **shared** (Common Module)
 - Common DTOs (`PageResponse<T>`, `EligibleShiftDto`, `EligibleCarerDto`), RFC 9457 `ProblemDetail` error handling, `X-Correlation-Id` logging/propagation, and strict numeric utilities
-- Booking events (v1): `BookingCreated`, `BookingModified` (typed `BookingChanges`), `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`
+- Booking events (v1): `BookingCreated`, `BookingModified` (typed `BookingChanges`), `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`, `BookingOpenToCarersChanged` (mapped and consumed; not emitted until `#80` Step 2)
 - Carer events (v1, PII-minimised): `NewCarer`, `CarerUpdated` (typed `CarerChanges`), `CarerDeleted` (erasure)
 - Invitation events (v1): `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded`
 - Pure deterministic D-17 evaluator (`HardEligibilityEvaluator`) and shared `ConflictReasonCodes`
@@ -146,8 +146,8 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
 - **Storage:** Redis
 - **Purpose:** Process events and maintain projections
 - **Projections (Redis Hashes & Index Sets — no silent TTL):**
-  - `AvailableShiftsPerCarer:{carerId}` - Redis Hash (`bookingId -> EligibleShiftDto` JSON)
-  - `EligibleCarersPerShift:{bookingId}` - Redis Hash (`carerId -> EligibleCarerDto` JSON)
+  - `AvailableShiftsPerCarer:{carerId}` - Redis Hash (`bookingId -> EligibleShiftDto` JSON; hides open shifts marked `openToCarers=false`)
+  - `EligibleCarersPerShift:{bookingId}` - Redis Hash (`carerId -> EligibleCarerDto` JSON; keeps eligible carers visible to managers even while `openToCarers=false`)
   - `Index:Carers` / `Index:Bookings` - Redis Sets of active entity IDs (replaces blocking `KEYS *`)
 - **Rules Engine:** Applies prototype eligibility rules
 

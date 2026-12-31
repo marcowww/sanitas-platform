@@ -182,6 +182,7 @@ class DevAuthServerIntegrationTest {
         assertTrue(SanitasJwtClaims.extractScopes(decoded).contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK));
         assertTrue(SanitasJwtClaims.extractRoles(decoded).isEmpty());
         SanitasPrincipal principal = SanitasPrincipal.fromJwt(decoded);
+        assertFalse(principal.isSystemInvitationService());
         assertTrue(principal.isSystemInvitationLocker());
         assertEquals("SYSTEM:invitation-service", principal.auditActor());
 

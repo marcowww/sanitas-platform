@@ -227,7 +227,8 @@ public class CarerEventHandler {
 
     private void refreshDisplayFieldsInShiftProjections(UUID carerId,
                                                         EligibilityRulesEngine.CarerProjection carer) {
-        for (UUID bookingId : viewProjectionService.getAvailableShiftIdsForCarer(carerId)) {
+        for (String bookingIdStr : viewProjectionService.getAllBookingIds()) {
+            UUID bookingId = UUID.fromString(bookingIdStr);
             EligibleCarerDto existing = viewProjectionService.getEligibleCarerForShift(bookingId, carerId);
             if (existing != null) {
                 existing.setFirstName(carer.getFirstName());

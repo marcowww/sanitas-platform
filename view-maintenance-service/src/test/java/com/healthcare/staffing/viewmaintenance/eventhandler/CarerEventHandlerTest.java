@@ -67,7 +67,7 @@ class CarerEventHandlerTest {
 
         var service = mock(ViewProjectionService.class);
         when(service.getCarerData(carerId)).thenReturn(projection);
-        when(service.getAvailableShiftIdsForCarer(carerId)).thenReturn(Set.of(bookingId));
+        when(service.getAllBookingIds()).thenReturn(Set.of(bookingId.toString()));
         when(service.getEligibleCarerForShift(bookingId, carerId)).thenReturn(existingCarerDto);
 
         CarerChanges changes = new CarerChanges();
@@ -86,7 +86,7 @@ class CarerEventHandlerTest {
         verify(service).putEligibleCarerForShift(eq(bookingId), dtoCaptor.capture());
         assertEquals("NewFirst", dtoCaptor.getValue().getFirstName());
         assertEquals("NewLast", dtoCaptor.getValue().getLastName());
-        verify(service, never()).getAllBookingIds();
+        verify(service, never()).getAvailableShiftsForCarer(any());
     }
 
     @Test
@@ -226,5 +226,35 @@ class CarerEventHandlerTest {
         ArgumentCaptor<EligibleShiftDto> shiftCaptor = ArgumentCaptor.forClass(EligibleShiftDto.class);
         verify(service).putAvailableShiftForCarer(eq(carerId), shiftCaptor.capture());
         assertEquals(openToCarersShiftId, shiftCaptor.getValue().getBookingId());
+    }
+
+    @Test
+    void displayOnlyNameChangeRefreshesHiddenShiftEvenWhenAbsentFromCarersAvailableShifts() {
+        UUID carerId = UUID.randomUUID();
+        UUID hiddenShiftId = UUID.randomUUID();
+        UUID unrelatedShiftId = UUID.randomUUID();
+        var projection = new EligibilityRulesEngine.CarerProjection(
+                carerId, ORG_A, "OldFirst", "OldLast",
+                "RN", List.of("BLS"), "London", WorkAuthorization.UNRESTRICTED, 25);
+        var existingCarerDto = new EligibleCarerDto(
+                carerId, ORG_A, "OldFirst", "OldLast", "London", "RN", List.of("BLS"), 25, 0.0, true);
+
+        var service = mock(ViewProjectionService.class);
+        when(service.getCarerData(carerId)).thenReturn(projection);
+        when(service.getAllBookingIds()).thenReturn(Set.of(hiddenShiftId.toString(), unrelatedShiftId.toString()));
+        when(service.getEligibleCarerForShift(hiddenShiftId, carerId)).thenReturn(existingCarerDto);
+        when(service.getEligibleCarerForShift(unrelatedShiftId, carerId)).thenReturn(null);
+
+        CarerChanges changes = new CarerChanges();
+        changes.setFirstName("UpdatedFirst");
+        var event = new CarerUpdated(carerId, changes, "Name update", 2L, "carer-sub-1");
+
+        new CarerEventHandler(service, new EligibilityRulesEngine())
+                .handleCarerEvent(new ConsumerRecord<>("carer-events", 0, 0, carerId.toString(), event));
+
+        ArgumentCaptor<EligibleCarerDto> dtoCaptor = ArgumentCaptor.forClass(EligibleCarerDto.class);
+        verify(service).putEligibleCarerForShift(eq(hiddenShiftId), dtoCaptor.capture());
+        assertEquals("UpdatedFirst", dtoCaptor.getValue().getFirstName());
+        verify(service, never()).putEligibleCarerForShift(eq(unrelatedShiftId), any());
     }
 }

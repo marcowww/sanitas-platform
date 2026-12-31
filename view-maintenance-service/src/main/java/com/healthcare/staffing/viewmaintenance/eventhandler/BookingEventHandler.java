@@ -440,23 +440,27 @@ public class BookingEventHandler {
     }
 
     private int removeCarerFromConflictingBookings(UUID carerId, EligibilityRulesEngine.BookingProjection bookedBooking) {
-        List<EligibleShiftDto> carerShifts = viewProjectionService.getAvailableShiftsForCarer(carerId);
         int conflictsResolved = 0;
 
-        for (EligibleShiftDto shift : carerShifts) {
-            UUID otherBookingId = shift.getBookingId();
-            if (otherBookingId == null
-                    || otherBookingId.equals(bookedBooking.getBookingId())
-                    || "BOOKED".equals(shift.getStatus())) {
+        for (String bookingIdStr : viewProjectionService.getAllBookingIds()) {
+            UUID otherBookingId = UUID.fromString(bookingIdStr);
+            if (otherBookingId.equals(bookedBooking.getBookingId())) {
                 continue;
             }
 
             EligibilityRulesEngine.BookingProjection otherBooking =
                     viewProjectionService.getBookingData(otherBookingId);
 
-            if (otherBooking != null && hasTimeOverlap(bookedBooking, otherBooking)) {
+            if (otherBooking == null || !otherBooking.isOpen()) {
+                continue;
+            }
+
+            if (hasTimeOverlap(bookedBooking, otherBooking)) {
                 viewProjectionService.removeEligibleCarerFromShift(otherBookingId, carerId);
-                viewProjectionService.removeAvailableShiftForCarer(carerId, otherBookingId);
+                EligibleShiftDto existingShift = viewProjectionService.getAvailableShiftForCarer(carerId, otherBookingId);
+                if (existingShift != null && !"BOOKED".equals(existingShift.getStatus())) {
+                    viewProjectionService.removeAvailableShiftForCarer(carerId, otherBookingId);
+                }
                 conflictsResolved++;
             }
         }

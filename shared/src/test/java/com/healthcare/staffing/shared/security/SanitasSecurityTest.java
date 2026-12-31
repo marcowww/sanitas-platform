@@ -242,11 +242,11 @@ class SanitasSecurityTest {
         when(decoder.decode("lock-m2m")).thenReturn(lockM2mJwt);
 
         SanitasPrincipal lockerPrincipal = SanitasPrincipal.fromJwt(lockM2mJwt);
-        assertTrue(lockerPrincipal.isSystemInvitationService());
+        assertFalse(lockerPrincipal.isSystemInvitationService());
         assertTrue(lockerPrincipal.isSystemInvitationLocker());
         assertEquals("SYSTEM:invitation-service", lockerPrincipal.auditActor());
 
-        // Direct M2M token on Dual-JWT-only filter is rejected with 403
+        // Direct M2M token on Dual-JWT-only filter is rejected with 403 (even if sent in both headers)
         SecurityContextHolder.getContext().setAuthentication(
                 new JwtAuthenticationToken(lockM2mJwt,
                         List.of(new SimpleGrantedAuthority(SanitasJwtClaims.AUTHORITY_SCOPE_INVITATION_LOCK)),
@@ -257,6 +257,14 @@ class SanitasSecurityTest {
         dualOnlyFilter.doFilter(directLockReq, directLockRes, rejectedChain);
         assertEquals(403, directLockRes.getStatus());
         verifyNoInteractions(rejectedChain);
+
+        var bothHeadersM2mReq = new MockHttpServletRequest("POST", "/api/bookings/1/invitation-locks");
+        bothHeadersM2mReq.addHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, "Bearer lock-m2m");
+        var bothHeadersM2mRes = new MockHttpServletResponse();
+        FilterChain rejectedBothHeadersChain = mock(FilterChain.class);
+        dualOnlyFilter.doFilter(bothHeadersM2mReq, bothHeadersM2mRes, rejectedBothHeadersChain);
+        assertEquals(403, bothHeadersM2mRes.getStatus());
+        verifyNoInteractions(rejectedBothHeadersChain);
 
         // Manager Dual-JWT with internal:invitation-lock is permitted
         Jwt managerJwt = Jwt.withTokenValue("mgr-tok").header("alg", "RS256").subject("fm-1").build();

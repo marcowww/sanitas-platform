@@ -137,9 +137,7 @@ public final class SanitasPrincipal {
     }
 
     public boolean isSystemInvitationService() {
-        return (scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN)
-                || scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK))
-                && roles.isEmpty();
+        return scopes.contains(SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN) && roles.isEmpty();
     }
 
     public boolean isSystemInvitationLocker() {
@@ -184,7 +182,7 @@ public final class SanitasPrincipal {
      * {@code SYSTEM:<client_id>} for system M2M tokens, or {@code jwt.sub} for human callers.
      */
     public String auditActor() {
-        if (isSystemReconciler() || isSystemOrchestrator() || isSystemInvitationService()) {
+        if (isSystemReconciler() || isSystemOrchestrator() || isSystemInvitationService() || isSystemInvitationLocker()) {
             String serviceId = clientId != null ? clientId : subject;
             if (serviceId == null) {
                 throw new DomainForbiddenException("Service token is missing client_id and sub claims");
