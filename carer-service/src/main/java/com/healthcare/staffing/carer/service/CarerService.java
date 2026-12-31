@@ -29,10 +29,14 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -474,7 +478,10 @@ public class CarerService {
 
         principal.requireCanAccessCarerRecord(carerId, carer.getOrganisationId());
 
-        String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime;
+        // The token is hashed, because its full length doesn't fit in the stored fingerprint. Without a
+        // token the fingerprint keeps its earlier form, so stored keys still match
+        String fingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":" + startTime + ":" + endTime
+                + (blockToken != null ? ":" + sha256Hex(blockToken) : "");
         // Also match the pre-#29 LocalDateTime text form (e.g. 2027-05-01T08:00) so replaying an in-flight
         // assignment key across the UTC Instant upgrade stays idempotent instead of returning 409
         String legacyUtcFingerprint = OPERATION_BLOCK + ":" + carerId + ":" + bookingId + ":"
@@ -519,6 +526,15 @@ public class CarerService {
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
                     new CarerIdempotencyRecord(idempotencyKey, OPERATION_BLOCK, carerId, bookingId, fingerprint));
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 

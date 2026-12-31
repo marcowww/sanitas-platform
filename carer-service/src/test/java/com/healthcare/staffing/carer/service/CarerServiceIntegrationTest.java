@@ -547,6 +547,9 @@ class CarerServiceIntegrationTest {
         entityManager.clear();
         assertThrows(DomainConflictException.class, () ->
                 carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block", token));
+        // Leaving the token out of the repeated call doesn't get around the check
+        assertThrows(DomainConflictException.class, () ->
+                carerService.blockAvailability(admin, carerId, start, end, bookingId, "attempt-1:block"));
         assertTrue(availabilityBlockRepository.findByCarerId(carerId).isEmpty());
 
         // A new attempt reserves the time again
