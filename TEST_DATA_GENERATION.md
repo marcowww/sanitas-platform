@@ -36,17 +36,24 @@ python3 scripts/generate-synthetic-data.py \
   --seed 42 \
   --organisations 2 \
   --facilities-per-org 2 \
-  --carers 12 \
-  --bookings 16 \
+  --carers 40 \
+  --bookings 100 \
+  --assigned 30 \
   --verify \
   --poll-timeout-seconds 30 \
   --yes \
   --output /tmp/sanitas-manifest.json
 ```
 
+These numbers are the defaults, as totals over both organisations. Three of the 30 booked shifts come from the fixed
+scenarios. For the others the script picks a carer from the same organisation who has the grade and qualifications, lives
+close enough and has 11 hours of rest between shifts. Without `--assigned`, 30% of `--bookings` get a carer. If too few
+carers fit, it books fewer and says so; raise `--carers` then. The most it creates in one run is 200 carers and 400
+shifts. Every run adds new data and keeps what was there.
+
 ### 4. Run focused scenarios
 ```bash
-# Baseline carers and open shifts only
+# Carers and open shifts only, nobody booked
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario baseline --verify --yes
 
 # Baseline + orchestrated assignments + lifecycle (pullout, cancel OPEN/BOOKED, worked hours + complete on a past shift)
