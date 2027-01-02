@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { type Mock, vi } from 'vitest'
 import type { Api } from '../api/endpoints'
 import { ApiError, type Problem } from '../api/http'
-import type { Booking, Invitation, Page } from '../api/types'
+import type { Booking, Invitation, Page, ShiftRequest, ShiftRequestOptions } from '../api/types'
 import { App } from '../App'
 import { type Persona, SessionProvider } from '../auth/session'
 
@@ -28,7 +28,7 @@ export const shift = (changes: Partial<Booking> = {}): Booking => ({
   grade: 'RN', hourlyRate: 24.5, location: 'Synthetic Home', specialRequirements: null, requiredQualifications: ['BLS'],
   assignedCarerId: null, status: 'OPEN', timesheetStatus: 'NONE', actualStartTime: null, actualEndTime: null,
   breakMinutes: null, workedHours: null, timesheetNotes: null, timesheetAdjustmentReason: null,
-  timesheetSubmittedAt: null, timesheetConfirmedAt: null, ...changes,
+  timesheetSubmittedAt: null, timesheetConfirmedAt: null, termsVersion: 3, ...changes,
 })
 
 /** A past shift whose carer sent in hours with seconds, which a datetime-local input cannot show. */
@@ -45,6 +45,17 @@ export const invitation = (changes: Partial<Invitation> = {}): Invitation => ({
   shiftLocation: 'Synthetic Home', ...changes,
 })
 
+export const shiftRequest = (changes: Partial<ShiftRequest> = {}): ShiftRequest => ({
+  id: 'e0000000-0000-4000-8000-000000000001', bookingId: SHIFT_ID, carerId: CARER_ID, way: 'HOLD', state: 'WAITING',
+  askedAt: '2099-01-08T08:00:00Z', deadline: '2099-01-08T20:00:00Z', beingReserved: false,
+  startTime: '2099-01-10T08:00:00Z', endTime: '2099-01-10T16:00:00Z', grade: 'RN', hourlyRate: 24.5,
+  location: 'Synthetic Home', endedAt: null, declineReason: null, closeReason: null, ...changes,
+})
+
+export const options = (changes: Partial<ShiftRequestOptions> = {}): ShiftRequestOptions => ({
+  canRequest: true, reasonCode: null, way: 'HOLD', answerBy: '2099-01-08T20:00:00Z', ...changes,
+})
+
 export const refused = (status: number, problem: Problem = {}) => new ApiError(status, problem, false, true)
 export const unknownOutcome = () => new ApiError(500, { outcome: 'UNKNOWN', correlationId: 'corr-1' }, true, true)
 export const noAnswer = () => new ApiError(0, { title: 'No answer from the server' }, true, false)
@@ -57,6 +68,7 @@ export function fakeApi(answers: Partial<Api> = {}) {
     'bookings', 'booking', 'createBooking', 'submitHours', 'approveHours', 'assignCarer', 'removeCarer', 'cancelBooking',
     'carer', 'carers', 'setTravelDistance', 'carerName', 'eligibleCarers', 'eligibleShifts', 'invite', 'shiftInvitations',
     'carerInvitations', 'answerInvitation', 'withdrawInvitation', 'shiftSettings', 'saveShiftSettings',
+    'takeShift', 'withdrawRequest', 'shiftRequests', 'shiftRequestOptions',
   ]
   return Object.fromEntries(
     names.map((name) => [name, vi.fn((answers[name] ?? (() => Promise.reject(refused(500, { title: `Unexpected ${name}` })))) as never)]),

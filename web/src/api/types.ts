@@ -1,7 +1,7 @@
 // Mirrors the service DTOs. Instants are UTC ISO-8601 strings.
 
 export type Role = 'ORG_ADMIN' | 'FACILITY_MANAGER' | 'CARER'
-export type BookingStatus = 'OPEN' | 'BOOKED' | 'COMPLETED' | 'CANCELLED'
+export type BookingStatus = 'OPEN' | 'HELD' | 'BOOKED' | 'COMPLETED' | 'CANCELLED'
 export type TimesheetStatus = 'NONE' | 'SUBMITTED' | 'CONFIRMED'
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED' | 'WITHDRAWN' | 'SUPERSEDED'
 
@@ -37,6 +37,8 @@ export interface Booking {
   timesheetAdjustmentReason: string | null
   timesheetSubmittedAt: string | null
   timesheetConfirmedAt: string | null
+  /** Goes up when the time, place, role, qualifications, shift type or pay change. */
+  termsVersion: number
 }
 
 export interface NewBooking {
@@ -110,6 +112,43 @@ export interface Invitation {
   shiftStartTime: string | null
   shiftEndTime: string | null
   shiftLocation: string | null
+}
+
+export type ShiftRequestState = 'WAITING' | 'CHOSEN' | 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN' | 'EXPIRED' | 'CLOSED'
+export type ShiftRequestCloseReason =
+  'OTHER_CARER_CHOSEN' | 'TERMS_CHANGED' | 'SHIFT_CANCELLED' | 'NOT_ELIGIBLE' | 'NOT_AVAILABLE' | 'INTERRUPTED'
+
+/** What is certain after every change, also when the service couldn't read the whole request afterwards. */
+export interface ShiftRequestResult {
+  id: string
+  bookingId: string
+  carerId: string
+  way: 'HOLD' | 'APPLY'
+  state: ShiftRequestState
+  deadline: string
+  startTime: string
+  endTime: string
+  /** The carer's time isn't reserved yet, so the shift isn't held for them yet. */
+  beingReserved: boolean
+}
+
+/** A carer's request for a shift, with the shift as it was when they asked. */
+export interface ShiftRequest extends ShiftRequestResult {
+  askedAt: string
+  grade: string
+  hourlyRate: number
+  location: string
+  endedAt: string | null
+  declineReason: string | null
+  closeReason: ShiftRequestCloseReason | null
+}
+
+/** Advice for the signed-in carer. The services check again when they ask. */
+export interface ShiftRequestOptions {
+  canRequest: boolean
+  reasonCode: string | null
+  way: 'HOLD' | 'APPLY' | null
+  answerBy: string | null
 }
 
 export type WayOfTakingShifts = 'HOLD' | 'APPLY' | 'OFF'

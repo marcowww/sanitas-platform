@@ -23,6 +23,18 @@ export function formatDuration(minutes: number) {
   return minutes > 2880 && minutes % 1440 === 0 ? `${minutes / 1440} days` : `${minutes / 60} hours`
 }
 
+const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? '' : 's'}`
+
+/** "2 days 3 hours", "3 hours 12 minutes" or "less than a minute", rounded down. */
+export function formatTimeLeft(until: string, now = Date.now()) {
+  const minutes = Math.floor((new Date(until).getTime() - now) / 60_000)
+  if (minutes < 1) return 'less than a minute'
+  const [days, hours] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60)]
+  const parts = days ? [count(days, 'day'), hours && count(hours, 'hour')]
+    : [hours && count(hours, 'hour'), minutes % 60 && count(minutes % 60, 'minute')]
+  return parts.filter(Boolean).join(' ')
+}
+
 /** Instant to the value of a datetime-local input. */
 export function toInput(instant: string) {
   const date = new Date(instant)

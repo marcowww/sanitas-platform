@@ -3,6 +3,7 @@ import { Navigate, NavLink, Route, Routes } from 'react-router'
 import { useSession } from './auth/session'
 import { SignIn } from './auth/SignIn'
 import { Invitations } from './carer/Invitations'
+import { OpenShift } from './carer/OpenShift'
 import { MyShifts } from './carer/MyShifts'
 import { OpenShifts } from './carer/OpenShifts'
 import { Profile } from './carer/Profile'
@@ -18,9 +19,10 @@ export function App() {
   // The key drops everything on screen when someone else signs in.
   return persona.role === 'CARER' ? (
     <Shell key={persona.subject} kind="carer" links={[['/my-shifts', 'My shifts'], ['/invitations', 'Invitations'], ['/open-shifts', 'Open shifts'], ['/profile', 'Profile']]}>
-      <Route path="/my-shifts" element={<MyShifts />} />
+      <Route path="/my-shifts/:show?" element={<MyShifts />} />
       <Route path="/invitations" element={<Invitations />} />
       <Route path="/open-shifts" element={<OpenShifts />} />
+      <Route path="/open-shifts/:id" element={<OpenShift />} />
       <Route path="/profile" element={<Profile />} />
       <Route path="*" element={<Navigate to="/my-shifts" replace />} />
     </Shell>

@@ -5,6 +5,7 @@ import { Badge } from './ui'
 export function ShiftStatus({ booking }: { booking: Booking }) {
   switch (booking.status) {
     case 'OPEN': return isPast(booking.endTime) ? <Badge tone="off">Ended unfilled</Badge> : <Badge tone="open">Open</Badge>
+    case 'HELD': return <Badge tone="attention">Held for a carer</Badge>
     case 'BOOKED':
       return booking.timesheetStatus === 'SUBMITTED'
         ? <Badge tone="attention">Hours to approve</Badge>

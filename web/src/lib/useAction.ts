@@ -8,9 +8,10 @@ export interface Action {
   success?: string
   /**
    * Runs one change at a time and resolves to whether it succeeded. `signature` identifies what is being
-   * asked for: repeating the same request after no answer reuses its idempotency key.
+   * asked for: repeating the same request after no answer reuses its idempotency key. `success` can depend
+   * on what the service answered.
    */
-  run: (signature: string, change: (idempotencyKey: string) => Promise<unknown>, success: string) => Promise<boolean>
+  run: <T>(signature: string, change: (idempotencyKey: string) => Promise<T>, success: string | ((result: T) => string)) => Promise<boolean>
 }
 
 /** `onSettled` runs after success and failure, so the page shows what the services now say. */
@@ -29,8 +30,8 @@ export function useAction(onSettled?: () => void): Action {
     const key = unanswered.current?.signature === signature ? unanswered.current.key : crypto.randomUUID()
     unanswered.current = undefined
     try {
-      await change(key)
-      setState({ busy: false, success })
+      const result = await change(key)
+      setState({ busy: false, success: typeof success === 'function' ? success(result) : success })
       return true
     } catch (caught) {
       const error = asApiError(caught)

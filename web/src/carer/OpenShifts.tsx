@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import type { Carer } from '../api/types'
 import { useApi, usePersona } from '../auth/session'
 import { Badge, Load, miles, Pager, pounds, readable, ShiftTime } from '../components/ui'
+import { formatDay } from '../lib/time'
 import { useLoad } from '../lib/useLoad'
 
 export function OpenShifts() {
@@ -20,7 +21,7 @@ export function OpenShifts() {
     <>
       <header className="page-head"><h1>Open shifts</h1></header>
       <p className="notice">
-        These shifts fit your profile. You can't take one in the app yet: the care home invites or books you.
+        These shifts fit your profile. Open one to see if you can take it yourself or if the care home invites carers.
       </p>
       {profile && <Limits profile={profile} />}
       <div className="field-row">
@@ -61,6 +62,13 @@ export function OpenShifts() {
                     <p>{shift.location} · {miles(shift.distanceMiles)}</p>
                     <p>{readable(shift.grade)} · {pounds(shift.hourlyRate)}</p>
                     {shift.specialRequirements && <p className="quiet">{shift.specialRequirements}</p>}
+                    {shift.status !== 'BOOKED' && (
+                      <div className="card-actions">
+                        <Link className="button" to={`/open-shifts/${shift.bookingId}`}>
+                          See this shift<span className="visually-hidden">, {formatDay(shift.startTime)}</span>
+                        </Link>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
