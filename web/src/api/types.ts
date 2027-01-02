@@ -141,6 +141,8 @@ export interface ShiftRequest extends ShiftRequestResult {
   endedAt: string | null
   declineReason: string | null
   closeReason: ShiftRequestCloseReason | null
+  /** Managers only. */
+  declinedToInvite?: boolean
 }
 
 /** Advice for the signed-in carer. The services check again when they ask. */

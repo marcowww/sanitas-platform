@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ApiError } from '../api/http'
 import type { Page } from '../api/types'
 import { useApi } from '../auth/session'
-import { formatClock, formatDay, formatRange, formatUtc } from '../lib/time'
+import { formatClock, formatDay, formatRange, formatTimeLeft, formatUtc, isPast } from '../lib/time'
 import type { Action } from '../lib/useAction'
 import type { Loaded } from '../lib/useLoad'
 
@@ -127,6 +127,21 @@ export function ShiftTime({ start, end }: { start: string; end: string }) {
 
 export function Moment({ at }: { at: string }) {
   return <time dateTime={at} title={formatUtc(at)}>{formatDay(at)}, {formatClock(at)}</time>
+}
+
+/** Counts down to the service's end time. At zero it asks the service instead of guessing. */
+export function TimeLeft({ until, onEnd }: { until: string; onEnd: () => void }) {
+  const [, tick] = useState(0)
+  const ended = useRef(onEnd)
+  ended.current = onEnd
+  useEffect(() => {
+    const timer = setInterval(() => {
+      tick((n) => n + 1)
+      if (isPast(until)) ended.current()
+    }, 10_000)
+    return () => clearInterval(timer)
+  }, [until])
+  return <strong>{isPast(until) ? 'The time is up. Checking what happened…' : `${formatTimeLeft(until)} left.`}</strong>
 }
 
 export const pounds = (rate: number) =>

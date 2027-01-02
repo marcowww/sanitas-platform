@@ -11,6 +11,7 @@ import { isPast } from '../lib/time'
 import { type Action, useAction } from '../lib/useAction'
 import { useLoad } from '../lib/useLoad'
 import { Candidates } from './Candidates'
+import { ANSWER_REASONS, ShiftRequests, waitingRequests } from './ShiftRequests'
 import { ShiftInvitations } from './ShiftInvitations'
 
 export function ShiftDetail() {
@@ -23,15 +24,23 @@ function Shift({ id }: { id: string }) {
   const shift = useLoad(id, () => api.booking(id))
   const [invitationPage, setInvitationPage] = useState(0)
   const invitations = useLoad(`${id}:${invitationPage}`, () => api.shiftInvitations(id, invitationPage))
-  const action = useAction(() => {
+  const requests = useLoad(id, () => waitingRequests(api, id))
+  const [endedPage, setEndedPage] = useState(0)
+  const ended = useLoad(`${id}:${endedPage}`, () => api.shiftRequests({ bookingId: id, page: endedPage }))
+  const reloadRequests = () => {
     shift.reload()
+    requests.reload()
+    ended.reload()
+  }
+  const action = useAction(() => {
+    reloadRequests()
     invitations.reload()
   })
 
   return (
     <>
       <p><Link to="/shifts">← All shifts</Link></p>
-      <ActionNotice action={action} />
+      <ActionNotice action={action} reasons={ANSWER_REASONS} />
       <Load from={shift} missing={<p className="empty">This shift doesn't exist.</p>}>
         {(booking) => (
           <>
@@ -50,16 +59,17 @@ function Shift({ id }: { id: string }) {
                 </div>
                 {booking.specialRequirements && <div><dt>Also</dt><dd>{booking.specialRequirements}</dd></div>}
               </dl>
-              {booking.status === 'OPEN' && (
+              {(booking.status === 'OPEN' || booking.status === 'HELD') && (
                 <div className="card-actions"><CancelShift booking={booking} action={action} /></div>
               )}
             </section>
             {booking.assignedCarerId && <Assigned booking={booking} carerId={booking.assignedCarerId} action={action} />}
             {booking.status === 'CANCELLED' && <Cancelled booking={booking} action={action} />}
-            {booking.status === 'OPEN' && (isPast(booking.endTime)
+            <ShiftRequests booking={booking} waiting={requests} ended={ended} onPage={setEndedPage} action={action} onChange={reloadRequests} />
+            {(booking.status === 'OPEN' || booking.status === 'HELD') && (isPast(booking.endTime)
               ? <p className="empty">This shift has ended without a carer, so nobody can be found for it any more.</p>
-              : <Candidates booking={booking} action={action} />)}
-            <ShiftInvitations from={invitations} onPage={setInvitationPage} shiftClosed={booking.status !== 'OPEN'} action={action} />
+              : <Candidates booking={booking} waiting={requests.data?.map((request) => request.carerId) ?? []} action={action} />)}
+            <ShiftInvitations from={invitations} onPage={setInvitationPage} shiftClosed={booking.status !== 'OPEN' && booking.status !== 'HELD'} action={action} />
           </>
         )}
       </Load>

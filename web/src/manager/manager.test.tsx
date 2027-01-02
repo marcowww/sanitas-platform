@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test } from 'vitest'
 import type { EligibleCarer } from '../api/types'
-import { CARER_ID, FACILITY_ID, fakeApi, invitation, manager, noAnswer, page, refused, shift, SHIFT_ID, show, submittedShift, unknownOutcome } from '../test/support'
+import { CARER_ID, FACILITY_ID, fakeApi as plainApi, invitation, manager, noAnswer, page, refused, shift, SHIFT_ID, show, submittedShift, unknownOutcome } from '../test/support'
 
 const ada: EligibleCarer = {
   carerId: CARER_ID, firstName: 'Ada', lastName: 'Test', location: 'London', grade: 'RN', qualifications: ['BLS'], distanceMiles: 3.21,
@@ -14,6 +14,9 @@ const openShift = () => fakeApi({
   carerName: async () => 'Ada Test',
 })
 const detail = `/shifts/${SHIFT_ID}`
+
+/** Nobody has asked for the shift, unless the test says so. */
+const fakeApi: typeof plainApi = (answers) => plainApi({ shiftRequests: async () => page(), ...answers })
 
 test('books a matching carer and then shows what the service says', async () => {
   const api = openShift()

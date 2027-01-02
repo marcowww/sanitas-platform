@@ -3,11 +3,12 @@ import { Link, useParams } from 'react-router'
 import { ApiError } from '../api/http'
 import type { Booking, ShiftRequestOptions } from '../api/types'
 import { useApi, usePersona } from '../auth/session'
+import { isOngoing, RequestBadge } from '../components/status'
 import { ActionNotice, Load, Moment, pounds, readable, ShiftTime } from '../components/ui'
 import { formatDay, formatRange } from '../lib/time'
 import { type Action, useAction } from '../lib/useAction'
 import { useLoad } from '../lib/useLoad'
-import { describe, isOngoing, RequestBadge, RequestProgress, REQUEST_REASONS, WithdrawButton } from './requests'
+import { describe, RequestProgress, REQUEST_REASONS, WithdrawButton } from './requests'
 
 export function OpenShift() {
   const api = useApi()

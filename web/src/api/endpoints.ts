@@ -53,7 +53,12 @@ export function createApi(request: Request) {
       request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests`, { body: { bookingId, termsVersion }, idempotencyKey }),
     withdrawRequest: (id: string) =>
       request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests/${id}/withdraw`),
-    /** A carer's own requests, newest first. */
+    /** Books the carer. */
+    acceptRequest: (id: string) =>
+      request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests/${id}/accept`),
+    declineRequest: (id: string, reason?: string) =>
+      request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests/${id}/decline`, { body: { reason } }),
+    /** A carer's own requests, or those of a manager's care homes, newest first. */
     shiftRequests: (query: { bookingId?: string; state?: ShiftRequestState; page: number; size?: number }) =>
       request<Page<ShiftRequest>>('GET', '/api/shift-requests', { query }),
     shiftRequestOptions: (bookingId: string) =>
@@ -87,8 +92,9 @@ export function createApi(request: Request) {
     eligibleShifts: (carerId: string, query: { maxDistance?: number; sortByDistance: boolean; page: number }) =>
       request<Page<EligibleShift>>('GET', `/api/read/carer/${carerId}/eligible-shifts`, { query }),
 
+    /** `declineWaiting` declines the waiting carers in the same step. They can ask again if the shift reopens. */
     invite: (
-      body: { bookingId: string; carerId: string; message?: string; expiresAt?: string },
+      body: { bookingId: string; carerId: string; message?: string; expiresAt?: string; declineWaiting?: boolean },
       idempotencyKey: string,
     ) => request<Invitation>('POST', '/api/invitations', { body, idempotencyKey }),
     answerInvitation: (id: string, decision: 'ACCEPT' | 'DECLINE', reason: string | undefined, idempotencyKey: string) =>
