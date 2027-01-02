@@ -9,6 +9,8 @@ import type {
   InvitationStatus,
   NewBooking,
   Page,
+  ShiftRules,
+  ShiftSettings,
   WorkedHours,
 } from './types'
 
@@ -41,6 +43,13 @@ export function createApi(request: Request) {
       }),
     cancelBooking: (bookingId: string, cancellationReason: string) =>
       request<unknown>('POST', `${ORCHESTRATION}/cancel-booking`, { body: { bookingId, cancellationReason } }),
+
+    /** Without `facilityId`: the organisation's defaults. */
+    shiftSettings: (facilityId?: string) =>
+      request<ShiftSettings>('GET', '/api/shift-settings', { query: { facilityId } }),
+    /** Replaces every value. One that is left out is inherited from then on. */
+    saveShiftSettings: (facilityId: string | undefined, body: Partial<ShiftRules> & { version?: number }) =>
+      request<ShiftSettings>('PUT', '/api/shift-settings', { query: { facilityId }, body }),
 
     carer,
     carers: (page: number, size = 20) => request<Page<Carer>>('GET', '/api/carers', { query: { page, size } }),

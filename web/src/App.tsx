@@ -9,6 +9,7 @@ import { Profile } from './carer/Profile'
 import { NewShift } from './manager/NewShift'
 import { ShiftDetail } from './manager/ShiftDetail'
 import { ShiftList } from './manager/ShiftList'
+import { ShiftSettings } from './manager/ShiftSettings'
 
 export function App() {
   const { persona } = useSession()
@@ -24,10 +25,11 @@ export function App() {
       <Route path="*" element={<Navigate to="/my-shifts" replace />} />
     </Shell>
   ) : (
-    <Shell key={persona.subject} kind="manager" links={[['/shifts', 'Shifts']]}>
+    <Shell key={persona.subject} kind="manager" links={[['/shifts', 'Shifts'], ['/settings', 'Settings']]}>
       <Route path="/shifts" element={<ShiftList />} />
       <Route path="/shifts/new" element={<NewShift />} />
       <Route path="/shifts/:id" element={<ShiftDetail />} />
+      <Route path="/settings" element={<ShiftSettings />} />
       <Route path="*" element={<Navigate to="/shifts" replace />} />
     </Shell>
   )

@@ -13,6 +13,7 @@ export default defineConfig({
     proxy: {
       '^/dev/tokens$': service(8009),
       '/api/bookings': service(8001),
+      '/api/shift-settings': service(8001),
       '/api/carers': service(8002),
       '/api/read': service(8004),
       '/api/booking-orchestration': service(8005),
