@@ -161,10 +161,10 @@ public class BookingOrchestrationService {
                 }
             }
 
-            // Phase 2: Block carer availability using authoritative shift times
+            // Phase 2: Block carer availability using authoritative shift times and this booking's assignment token
             logger.info("Blocking carer availability for bookingId={}", bookingId);
             carerServiceClient.blockAvailability(
-                    carerId, bookingId, booking.startTime(), booking.endTime(), blockKey);
+                    carerId, bookingId, booking.startTime(), booking.endTime(), blockKey, bookKey);
         } catch (BookingServiceClient.BookingServiceException e) {
             // Phase 1b failed after Phase 1 succeeded - rollback phase 1 using reconciler credentials
             logger.error("Failed to load authoritative booking details for bookingId={}; initiating booking rollback", bookingId);
@@ -173,9 +173,9 @@ public class BookingOrchestrationService {
                     "Failed to load booking details: " + e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
         } catch (CarerServiceClient.RetryableCarerServiceException e) {
             // Phase 2 failed with an uncertain retryable error (5xx / timeout): carer-service may have
-            // committed right at timeout, so reconcile any possible availability block before rolling back Phase 1.
+            // committed right at timeout, so reconcile any possible availability block by token before rolling back Phase 1.
             logger.error("Carer availability update failed with uncertain outcome for bookingId={}; reconciling block before booking rollback", bookingId);
-            reconcilePossibleAvailabilityBlock(carerId, bookingId, rollbackUnblockKey);
+            reconcilePossibleAvailabilityBlock(carerId, bookingId, rollbackUnblockKey, bookKey);
             rollbackBookingAssignment(bookingId, carerId, rollbackPulloutKey, bookKey);
             throw new OrchestrationException(
                     "Carer not available: " + e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
@@ -193,16 +193,16 @@ public class BookingOrchestrationService {
             throw e;
         }
 
-        releaseBlockIfAssignmentEnded(principal, bookingId, carerId, rollbackUnblockKey);
+        releaseBlockIfAssignmentEnded(principal, bookingId, carerId, rollbackUnblockKey, bookKey);
         logger.info("Successfully completed carer assignment orchestration for bookingId={}", bookingId);
     }
 
     /**
      * A cancellation or pullout can commit between the booking check and the availability block, and
-     * would not see a block that did not exist yet. Re-read and release it in that case.
+     * would not see a block that did not exist yet. Re-read and release only this attempt's block by token.
      */
     private void releaseBlockIfAssignmentEnded(
-            SanitasPrincipal principal, UUID bookingId, UUID carerId, String rollbackUnblockKey) {
+            SanitasPrincipal principal, UUID bookingId, UUID carerId, String rollbackUnblockKey, String blockToken) {
         BookingSummary current;
         try {
             current = loadBookingForAssignment(principal, bookingId, carerId);
@@ -217,7 +217,7 @@ public class BookingOrchestrationService {
             return;
         }
         logger.warn("Booking {} stopped being assigned while availability was blocked; releasing the block", bookingId);
-        reconcilePossibleAvailabilityBlock(carerId, bookingId, rollbackUnblockKey);
+        reconcilePossibleAvailabilityBlock(carerId, bookingId, rollbackUnblockKey, blockToken);
         throw new OrchestrationException(
                 "Booking assignment is no longer active for this carer",
                 HttpStatus.CONFLICT.value(),
@@ -328,10 +328,11 @@ public class BookingOrchestrationService {
         }
     }
 
-    private void reconcilePossibleAvailabilityBlock(UUID carerId, UUID bookingId, String rollbackUnblockKey) {
+    private void reconcilePossibleAvailabilityBlock(
+            UUID carerId, UUID bookingId, String rollbackUnblockKey, String blockToken) {
         try {
-            logger.info("Attempting cleanup availability unblock after uncertain Phase 2 failure for bookingId={}", bookingId);
-            carerServiceClient.reconcileUnblockAvailability(carerId, bookingId, rollbackUnblockKey);
+            logger.info("Attempting tokenized cleanup availability unblock after uncertain Phase 2 failure for bookingId={}", bookingId);
+            carerServiceClient.reconcileUnblockAvailability(carerId, bookingId, rollbackUnblockKey, blockToken);
             logger.info("Cleanup availability unblock succeeded for bookingId={}", bookingId);
         } catch (CarerServiceClient.CarerClientException cleanupException) {
             if (cleanupException.getStatusCode() == HttpStatus.NOT_FOUND.value()) {

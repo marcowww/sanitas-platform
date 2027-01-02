@@ -47,6 +47,11 @@ services:
 sanitas:
   matching:
     platform-catchment-radius-miles: ${PLATFORM_CATCHMENT_RADIUS_MILES:50}
+  shift-requests:
+    repair-job:
+      enabled: ${SHIFT_REQUESTS_REPAIR_JOB_ENABLED:true}
+    repair-poll-interval-ms: ${SHIFT_REQUESTS_REPAIR_POLL_INTERVAL_MS:30000}
+    repair-batch-size: ${SHIFT_REQUESTS_REPAIR_BATCH_SIZE:100}
 
 # Circuit Breaker and Retry Configuration
 resilience4j:

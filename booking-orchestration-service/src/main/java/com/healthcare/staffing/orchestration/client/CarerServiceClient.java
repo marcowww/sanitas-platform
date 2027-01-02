@@ -140,11 +140,18 @@ public class CarerServiceClient {
     @Retry(name = "carer-service")
     public void blockAvailability(UUID carerId, UUID bookingId, Instant startTime,
                                   Instant endTime, String idempotencyKey) {
-        executeBlockAvailability(carerId, bookingId, startTime, endTime, idempotencyKey);
+        executeBlockAvailability(carerId, bookingId, startTime, endTime, idempotencyKey, null);
+    }
+
+    @CircuitBreaker(name = "carer-service", fallbackMethod = "blockAvailabilityWithTokenFallback")
+    @Retry(name = "carer-service")
+    public void blockAvailability(UUID carerId, UUID bookingId, Instant startTime,
+                                  Instant endTime, String idempotencyKey, String blockToken) {
+        executeBlockAvailability(carerId, bookingId, startTime, endTime, idempotencyKey, blockToken);
     }
 
     private void executeBlockAvailability(UUID carerId, UUID bookingId, Instant startTime,
-                                          Instant endTime, String idempotencyKey) {
+                                          Instant endTime, String idempotencyKey, String blockToken) {
         logger.info("Calling carer service to block availability for bookingId={}", bookingId);
 
         BlockAvailabilityRequest request = new BlockAvailabilityRequest(bookingId, startTime, endTime, null);
@@ -158,6 +165,9 @@ public class CarerServiceClient {
                         headers.set(SanitasJwtClaims.SERVICE_AUTH_HEADER, SanitasJwtClaims.BEARER_PREFIX + serviceJwt);
                         if (idempotencyKey != null) {
                             headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
+                        }
+                        if (blockToken != null) {
+                            headers.set(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, blockToken);
                         }
                     })
                     .bodyValue(request)
@@ -239,17 +249,27 @@ public class CarerServiceClient {
     // User-initiated removal unblock path (Dual-JWT, intentionally not gated by forward circuit breaker)
     @Retry(name = "carer-service")
     public void unblockAvailability(UUID carerId, UUID bookingId, String idempotencyKey) {
-        executeUnblockAvailability(carerId, bookingId, idempotencyKey, false);
+        executeUnblockAvailability(carerId, bookingId, idempotencyKey, null, false);
+    }
+
+    @Retry(name = "carer-service")
+    public void unblockAvailability(UUID carerId, UUID bookingId, String idempotencyKey, String blockToken) {
+        executeUnblockAvailability(carerId, bookingId, idempotencyKey, blockToken, false);
     }
 
     // Compensation/reconciliation unblock path (system reconciler M2M credentials: internal:reconcile)
     @Retry(name = "carer-service")
     public void reconcileUnblockAvailability(UUID carerId, UUID bookingId, String idempotencyKey) {
-        executeUnblockAvailability(carerId, bookingId, idempotencyKey, true);
+        executeUnblockAvailability(carerId, bookingId, idempotencyKey, null, true);
+    }
+
+    @Retry(name = "carer-service")
+    public void reconcileUnblockAvailability(UUID carerId, UUID bookingId, String idempotencyKey, String blockToken) {
+        executeUnblockAvailability(carerId, bookingId, idempotencyKey, blockToken, true);
     }
 
     private void executeUnblockAvailability(
-            UUID carerId, UUID bookingId, String idempotencyKey, boolean useReconcilerToken) {
+            UUID carerId, UUID bookingId, String idempotencyKey, String blockToken, boolean useReconcilerToken) {
         logger.info("Calling carer service to unblock availability for bookingId={}", bookingId);
 
         UnblockAvailabilityRequest request = new UnblockAvailabilityRequest(bookingId, null);
@@ -269,6 +289,9 @@ public class CarerServiceClient {
                         }
                         if (idempotencyKey != null) {
                             headers.set(IdempotencyKeys.HEADER_NAME, idempotencyKey);
+                        }
+                        if (blockToken != null) {
+                            headers.set(IdempotencyKeys.ASSIGNMENT_TOKEN_HEADER, blockToken);
                         }
                     })
                     .bodyValue(request)
@@ -324,6 +347,12 @@ public class CarerServiceClient {
     public void blockAvailabilityFallback(UUID carerId, UUID bookingId, Instant startTime,
                                           Instant endTime, String idempotencyKey,
                                           CallNotPermittedException ex) {
+        throwCircuitBreakerOpen(bookingId, ex);
+    }
+
+    public void blockAvailabilityWithTokenFallback(UUID carerId, UUID bookingId, Instant startTime,
+                                                   Instant endTime, String idempotencyKey, String blockToken,
+                                                   CallNotPermittedException ex) {
         throwCircuitBreakerOpen(bookingId, ex);
     }
 

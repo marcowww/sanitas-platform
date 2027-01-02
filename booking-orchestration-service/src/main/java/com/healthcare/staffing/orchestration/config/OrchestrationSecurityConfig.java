@@ -78,10 +78,17 @@ public class OrchestrationSecurityConfig {
                                 SanitasJwtClaims.ROLE_CARER)
                         .requestMatchers(
                                 HttpMethod.POST,
-                                "/api/booking-orchestration/cancel-booking")
+                                "/api/booking-orchestration/cancel-booking",
+                                "/api/booking-orchestration/shift-requests/*/accept",
+                                "/api/booking-orchestration/shift-requests/*/decline")
                         .hasAnyRole(
                                 SanitasJwtClaims.ROLE_ORG_ADMIN,
                                 SanitasJwtClaims.ROLE_FACILITY_MANAGER)
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/booking-orchestration/shift-requests",
+                                "/api/booking-orchestration/shift-requests/*/withdraw")
+                        .hasRole(SanitasJwtClaims.ROLE_CARER)
                         .anyRequest()
                         .authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2

@@ -88,6 +88,7 @@ class BookingOrchestrationIntegrationTest {
         registry.add("resilience4j.retry.instances.carer-service.waitDuration", () -> "20ms");
         registry.add("spring.security.oauth2.client.provider.sanitas-oidc.token-uri",
                 () -> wireMock.baseUrl() + "/oauth2/token");
+        registry.add("sanitas.shift-requests.repair-job.enabled", () -> "false");
     }
 
     @Autowired
