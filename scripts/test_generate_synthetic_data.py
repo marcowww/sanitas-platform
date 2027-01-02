@@ -250,13 +250,63 @@ class GenerateSyntheticDataTest(unittest.TestCase):
 
     def test_number_of_booked_shifts_can_be_chosen(self) -> None:
         self.assertEqual(50, gen.count_booked(gen.build_plan(assigned=50)["actions"]))
-        self.assertEqual(3, gen.count_booked(gen.build_plan(assigned=0)["actions"]))  # The fixed scenarios
+        self.assertEqual(6, gen.count_booked(gen.build_plan(assigned=0)["actions"]))  # The fixed scenarios
         self.assertEqual(0, gen.count_booked(gen.build_plan(scenarios=["baseline"])["actions"]))
         for bad in (-1, 101):
             with self.assertRaises(ValueError):
                 gen.build_plan(assigned=bad)
         with self.assertRaisesRegex(ValueError, "assignments"):
             gen.build_plan(assigned=10, scenarios=["baseline"])
+
+    def test_snapshot_has_suitable_free_carers_and_respects_one_waiting_request_each(self) -> None:
+        plan = gen.build_plan(scenarios=["snapshot"], completion_day=datetime(2027, 1, 3, tzinfo=timezone.utc))
+        shifts = {b["key"]: b["payload"] for b in plan["bookings"]}
+        days = [shifts[f"snap_{stage['key']}"]["startTime"][:10] for stage in gen.SNAPSHOT_STAGES]
+        self.assertEqual(len(days), len(set(days)))  # So nobody is needed twice at the same time
+        self.assertEqual(["2027-01-03", "2027-01-02", "2027-01-01"], days[:3])
+        carers = {c["key"] for c in plan["carers"]}
+        waiting: dict[str, str] = {}
+        for act in plan["actions"]:
+            carer, shift = act.get("carerKey"), act.get("bookingKey")
+            self.assertTrue(carer is None or carer in carers)
+            if act["action"] in {"take", "take_briefly"}:
+                self.assertNotIn(carer, waiting)
+                waiting[carer] = shift
+            elif act["action"] in {"decline_request", "withdraw_request"}:
+                self.assertEqual(shift, waiting.pop(carer))
+            elif act["action"] in {"accept_request", "lower_pay"}:
+                waiting = {who: where for who, where in waiting.items() if where != shift}
+        self.assertEqual(
+            {"snap_applicants": 3, "snap_held": 1, "snap_held_expires_soon": 1},
+            {shift: list(waiting.values()).count(shift) for shift in waiting.values()},
+        )
+
+    def test_snapshot_is_left_out_of_a_small_default_run_but_refused_when_asked_for(self) -> None:
+        self.assertIn("snapshot", gen.build_plan()["scenarios"])
+        self.assertNotIn("snapshot", gen.build_plan(carers=12, bookings=18)["scenarios"])
+        for small in ({"carers": 12}, {"bookings": 20}, {"facilities_per_org": 1}):
+            with self.assertRaisesRegex(ValueError, "snapshot needs"):
+                gen.build_plan(scenarios=["snapshot"], **small)
+
+    def test_snapshot_changes_only_the_setting_it_needs_and_puts_it_back(self) -> None:
+        own = {"way": "HOLD", "holdMinutes": 300, "maxApplicantsPerShift": 7, "applicationMinutes": None}
+        saved: list[dict] = []
+
+        def answer(method: str, _url: str, payload: dict | None = None, **_kwargs: object) -> tuple[int, object]:
+            if method == "POST":
+                raise RuntimeError("stopped halfway")
+            if method == "PUT":
+                saved.append(payload)
+                own.update(payload)
+            return 200, {"termsVersion": 1, "version": 4, "own": {k: v for k, v in own.items() if k != "version"}}
+
+        runner = gen.SnapshotRunner(gen.build_plan(), gen.ServiceUrls("", "", "", "", "", ""), "t", {"c": "c"}, {"b": "b"})
+        runner.carer_tokens["c"] = "t"
+        with mock.patch.object(gen, "http_json", side_effect=answer):
+            with self.assertRaisesRegex(RuntimeError, "halfway"):
+                runner.step({"action": "take_briefly", "home": 0, "bookingKey": "b", "carerKey": "c"}, "k")
+        self.assertEqual({"way": "HOLD", "holdMinutes": 16, "maxApplicantsPerShift": 7, "version": 4}, saved[0])
+        self.assertEqual({"way": "HOLD", "holdMinutes": 300, "maxApplicantsPerShift": 7, "version": 4}, saved[1])
 
     def test_verification_reads_every_page(self) -> None:
         pages = [["a", "b"], ["c"]]
