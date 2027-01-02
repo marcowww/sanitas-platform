@@ -185,6 +185,9 @@ public class ShiftRequestService {
         requireIsCarer(principal, request.getCarerId());
         requireSameOrganisation(principal, request.getOrganisationId());
         requireAttempt(request, attempt);
+        if (request.getState() == State.ACCEPTED && request.getWay() == Way.HOLD) {
+            return ShiftRequestTicket.from(request);
+        }
         if (request.getState() != State.WAITING || request.getWay() != Way.HOLD) {
             throw ended(request);
         }

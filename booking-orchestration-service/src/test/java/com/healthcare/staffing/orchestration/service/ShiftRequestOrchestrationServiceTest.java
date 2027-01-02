@@ -225,7 +225,7 @@ class ShiftRequestOrchestrationServiceTest {
         assertEquals(ConflictReasonCodes.CARER_NOT_ELIGIBLE, inelig.getReasonCode());
         verify(shiftRequestClient).endRequest(req2, "NOT_ELIGIBLE", 1, null);
 
-        // 3. Ambiguous 409 without reasonCode (carer-service lock timeout) -> does NOT close request
+        // 3. Ambiguous 409 without reasonCode (carer-service lock timeout) -> does NOT close request and maps to 503 TRY_AGAIN_SHORTLY
         when(shiftRequestClient.createRequest(bookingId, carerId, 2L, "k-lock"))
                 .thenReturn(ticket(req3, bookingId, carerId, "HOLD", "WAITING", "RESERVING", 1, null, true));
         doThrow(new CarerClientException("Carer row locked", 409, null, null))
@@ -233,7 +233,9 @@ class ShiftRequestOrchestrationServiceTest {
 
         OrchestrationException lockEx = assertThrows(OrchestrationException.class,
                 () -> service.takeShift(carerPrincipal(carerId), bookingId, carerId, 2L, "k-lock"));
-        assertEquals(409, lockEx.getStatusCode());
+        assertEquals(503, lockEx.getStatusCode());
+        assertFalse(lockEx.isUnknownOutcome());
+        assertEquals(ConflictReasonCodes.TRY_AGAIN_SHORTLY, lockEx.getReasonCode());
         verify(shiftRequestClient, never()).endRequest(eq(req3), any(), any(), any());
 
         // 4. Uncertain 500 timeout -> does NOT close request and surfaces outcome=UNKNOWN
@@ -262,7 +264,33 @@ class ShiftRequestOrchestrationServiceTest {
     }
 
     @Test
-    void takeShiftHoldRemovesTokenisedBlockWhenReserveRefusedButKeepsItOnUncertainReserveFailure() {
+    void takeShiftRejectsHigherTermsVersionButLetsBookingServiceDecideLowerVersion() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID reqId = UUID.randomUUID();
+        // booking() has termsVersion = 2L
+        when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
+        when(bookingServiceClient.getBookingAsReconciler(bookingId)).thenReturn(booking(bookingId, "OPEN"));
+        when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
+
+        // Caller requests termsVersion=3 > loaded booking termsVersion=2 -> SHIFT_TERMS_CHANGED before create
+        DomainConflictException newer = assertThrows(DomainConflictException.class,
+                () -> service.takeShift(carerPrincipal(carerId), bookingId, carerId, 3L, "k-newer"));
+        assertEquals(ConflictReasonCodes.SHIFT_TERMS_CHANGED, newer.getReasonCode());
+        verify(shiftRequestClient, never()).createRequest(any(), any(), anyLong(), any());
+
+        // Caller requests termsVersion=1 < loaded booking termsVersion=2 -> booking-service decides (e.g. waiting request after pay rise)
+        ShiftRequestTicketSummary applyTicket = ticket(reqId, bookingId, carerId, "APPLY", "WAITING", "NONE", 0, null, false);
+        when(shiftRequestClient.createRequest(bookingId, carerId, 1L, "k-older")).thenReturn(applyTicket);
+        when(shiftRequestClient.getShiftRequest(reqId)).thenReturn(view(reqId, bookingId, carerId, "APPLY", "WAITING", false, 0));
+
+        ShiftRequestView result = service.takeShift(carerPrincipal(carerId), bookingId, carerId, 1L, "k-older");
+        assertEquals("WAITING", result.state());
+        verify(shiftRequestClient).createRequest(bookingId, carerId, 1L, "k-older");
+    }
+
+    @Test
+    void takeShiftHoldChecksStateBeforeReleasingBlockOnReserveRefusalAndKeepsBlockWhenAcceptedOrUnreadable() {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
         UUID reqId = UUID.randomUUID();
@@ -273,17 +301,41 @@ class ShiftRequestOrchestrationServiceTest {
         when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
         when(shiftRequestClient.createRequest(bookingId, carerId, 2L, "k-res"))
                 .thenReturn(ticket(reqId, bookingId, carerId, "HOLD", "WAITING", "RESERVING", 1, null, true));
-
-        // 1. Reserve refused (409 REQUEST_NOT_WAITING) -> removes own block by token
         when(shiftRequestClient.reserveRequest(reqId, 1))
-                .thenThrow(new BookingClientException("Ended", 409, ConflictReasonCodes.REQUEST_NOT_WAITING, null));
+                .thenThrow(new BookingClientException("Not waiting", 409, ConflictReasonCodes.REQUEST_NOT_WAITING, null));
+
+        // 1. Late reserve refused while manager already ACCEPTED -> keep block, return ACCEPTED view!
+        when(shiftRequestClient.getShiftRequest(reqId))
+                .thenReturn(view(reqId, bookingId, carerId, "HOLD", "ACCEPTED", false, 1));
+        ShiftRequestView accepted = service.takeShift(carerPrincipal(carerId), bookingId, carerId, 2L, "k-res");
+        assertEquals("ACCEPTED", accepted.state());
+        verify(carerServiceClient, never()).reconcileUnblockAvailability(any(), any(), any(), any());
+
+        // 2. Late reserve refused while already WAITING with time RESERVED -> keep block, return WAITING view!
+        when(shiftRequestClient.getShiftRequest(reqId))
+                .thenReturn(view(reqId, bookingId, carerId, "HOLD", "WAITING", false, 1));
+        ShiftRequestView waiting = service.takeShift(carerPrincipal(carerId), bookingId, carerId, 2L, "k-res");
+        assertEquals("WAITING", waiting.state());
+        verify(carerServiceClient, never()).reconcileUnblockAvailability(any(), any(), any(), any());
+
+        // 3. Reserve refused and state lookup fails -> do NOT remove block (repair job cleans up ended requests)
+        when(shiftRequestClient.getShiftRequest(reqId))
+                .thenThrow(new RetryableBookingServiceException("Read down", 503, null, null));
+        OrchestrationException unreadable = assertThrows(OrchestrationException.class,
+                () -> service.takeShift(carerPrincipal(carerId), bookingId, carerId, 2L, "k-res"));
+        assertEquals(ConflictReasonCodes.REQUEST_NOT_WAITING, unreadable.getReasonCode());
+        verify(carerServiceClient, never()).reconcileUnblockAvailability(any(), any(), any(), any());
+
+        // 4. Reserve refused and state confirms EXPIRED -> removes own block by token
+        doReturn(view(reqId, bookingId, carerId, "HOLD", "EXPIRED", false, 1))
+                .when(shiftRequestClient).getShiftRequest(reqId);
         OrchestrationException refused = assertThrows(OrchestrationException.class,
                 () -> service.takeShift(carerPrincipal(carerId), bookingId, carerId, 2L, "k-res"));
         assertEquals(ConflictReasonCodes.REQUEST_NOT_WAITING, refused.getReasonCode());
         verify(carerServiceClient).reconcileUnblockAvailability(
                 carerId, bookingId, "sr-unblk-" + reqId + "-1", token);
 
-        // 2. Reserve returns 503 TRY_AGAIN_SHORTLY -> does NOT remove block and passes 503 TRY_AGAIN_SHORTLY through
+        // 5. Reserve returns 503 TRY_AGAIN_SHORTLY -> does NOT remove block and passes 503 TRY_AGAIN_SHORTLY through
         reset(carerServiceClient);
         when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
         when(carerServiceClient.getAvailabilityBlocks(carerId)).thenReturn(List.of());
@@ -362,6 +414,92 @@ class ShiftRequestOrchestrationServiceTest {
     }
 
     @Test
+    void acceptHoldSurfacesEndFailureHonestlyInsteadOfClaimingClosed() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID reqId = UUID.randomUUID();
+
+        when(shiftRequestClient.getShiftRequest(reqId))
+                .thenReturn(view(reqId, bookingId, carerId, "HOLD", "WAITING", false, 1));
+        when(carerServiceClient.getCarer(carerId)).thenReturn(ineligibleCarer(carerId));
+        when(bookingServiceClient.getBooking(bookingId)).thenReturn(booking(bookingId, "HELD"));
+
+        // 1. /end fails with generic 503 -> 500 outcome=UNKNOWN, no unblock
+        when(shiftRequestClient.endRequest(reqId, "NOT_ELIGIBLE", 1, null))
+                .thenThrow(new RetryableBookingServiceException("Down", 503, null, null));
+        OrchestrationException unknown = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(500, unknown.getStatusCode());
+        assertTrue(unknown.isUnknownOutcome());
+        verify(carerServiceClient, never()).unblockAvailability(any(), any(), any(), any());
+
+        // 2. /end fails with 503 TRY_AGAIN_SHORTLY -> passes 503 TRY_AGAIN_SHORTLY through
+        doThrow(new RetryableBookingServiceException("Busy", 503, ConflictReasonCodes.TRY_AGAIN_SHORTLY, null))
+                .when(shiftRequestClient).endRequest(reqId, "NOT_ELIGIBLE", 1, null);
+        OrchestrationException busy = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(503, busy.getStatusCode());
+        assertFalse(busy.isUnknownOutcome());
+        assertEquals(ConflictReasonCodes.TRY_AGAIN_SHORTLY, busy.getReasonCode());
+
+        // 3. /end fails with 409 REQUEST_NOT_WAITING -> passes 409 through instead of CARER_NOT_ELIGIBLE
+        doThrow(new BookingClientException("Not waiting", 409, ConflictReasonCodes.REQUEST_NOT_WAITING, null))
+                .when(shiftRequestClient).endRequest(reqId, "NOT_ELIGIBLE", 1, null);
+        OrchestrationException conflict = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(409, conflict.getStatusCode());
+        assertEquals(ConflictReasonCodes.REQUEST_NOT_WAITING, conflict.getReasonCode());
+        verify(carerServiceClient, never()).unblockAvailability(any(), any(), any(), any());
+    }
+
+    @Test
+    void acceptApplyDoesNotChooseWhenCarerOrBookingServiceIsUnreachableAndSurfacesEndFailureHonestly() {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        UUID reqId = UUID.randomUUID();
+
+        when(shiftRequestClient.getShiftRequest(reqId))
+                .thenReturn(view(reqId, bookingId, carerId, "APPLY", "WAITING", false, 0));
+
+        // 1. carer-service unreachable -> fails before chooseRequest is ever called
+        when(carerServiceClient.getCarer(carerId))
+                .thenThrow(new RetryableCarerServiceException("Carer service down", 503, null));
+        OrchestrationException carerDown = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(503, carerDown.getStatusCode());
+        verify(shiftRequestClient, never()).chooseRequest(any());
+
+        // 2. booking-service getBooking unreachable -> fails before chooseRequest is ever called
+        doReturn(eligibleCarer(carerId)).when(carerServiceClient).getCarer(carerId);
+        when(bookingServiceClient.getBooking(bookingId))
+                .thenThrow(new RetryableBookingServiceException("Booking read down", 503, null, null));
+        OrchestrationException bookingDown = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(503, bookingDown.getStatusCode());
+        verify(shiftRequestClient, never()).chooseRequest(any());
+
+        // 3. Ineligible applicant: choose happens first, then /end failure (503 or 409) is surfaced honestly
+        doReturn(ineligibleCarer(carerId)).when(carerServiceClient).getCarer(carerId);
+        doReturn(booking(bookingId, "OPEN")).when(bookingServiceClient).getBooking(bookingId);
+        when(shiftRequestClient.chooseRequest(reqId))
+                .thenReturn(ticket(reqId, bookingId, carerId, "APPLY", "CHOSEN", "RESERVING", 1, null, true));
+        when(shiftRequestClient.endRequest(reqId, "NOT_ELIGIBLE", 1, null))
+                .thenThrow(new RetryableBookingServiceException("End down", 503, null, null));
+
+        OrchestrationException endDown = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(500, endDown.getStatusCode());
+        assertTrue(endDown.isUnknownOutcome());
+
+        doThrow(new BookingClientException("Already ended", 409, ConflictReasonCodes.REQUEST_NOT_WAITING, null))
+                .when(shiftRequestClient).endRequest(reqId, "NOT_ELIGIBLE", 1, null);
+        OrchestrationException endConflict = assertThrows(OrchestrationException.class,
+                () -> service.acceptShiftRequest(managerPrincipal(), reqId));
+        assertEquals(409, endConflict.getStatusCode());
+        assertEquals(ConflictReasonCodes.REQUEST_NOT_WAITING, endConflict.getReasonCode());
+    }
+
+    @Test
     void acceptApplyChoosesChecksEligibilityBlocksWithTokenAndConfirmsOrCleansUp() {
         UUID bookingId = UUID.randomUUID();
         UUID carerId = UUID.randomUUID();
@@ -374,17 +512,25 @@ class ShiftRequestOrchestrationServiceTest {
         when(shiftRequestClient.chooseRequest(reqId))
                 .thenReturn(ticket(reqId, bookingId, carerId, "APPLY", "CHOSEN", "RESERVING", 1, null, true));
         when(carerServiceClient.getCarer(carerId)).thenReturn(eligibleCarer(carerId));
-        when(bookingServiceClient.getBooking(bookingId)).thenReturn(booking(bookingId, "HELD"));
+        when(bookingServiceClient.getBooking(bookingId)).thenReturn(booking(bookingId, "OPEN"));
         when(shiftRequestClient.confirmRequest(reqId, 1))
                 .thenReturn(ticket(reqId, bookingId, carerId, "APPLY", "ACCEPTED", "RESERVED", 1, null, false));
 
         ShiftRequestView accepted = service.acceptShiftRequest(managerPrincipal(), reqId);
         assertEquals("ACCEPTED", accepted.state());
-        InOrder order = inOrder(shiftRequestClient, carerServiceClient);
+        InOrder order = inOrder(carerServiceClient, bookingServiceClient, shiftRequestClient);
+        order.verify(carerServiceClient).getCarer(carerId);
+        order.verify(bookingServiceClient).getBooking(bookingId);
         order.verify(shiftRequestClient).chooseRequest(reqId);
         order.verify(carerServiceClient).blockAvailability(
                 carerId, bookingId, START, END, "sr-blk-" + reqId + "-1", token);
         order.verify(shiftRequestClient).confirmRequest(reqId, 1);
+
+        // Fallback view omits termsVersion (null, not 0) when trailing read fails
+        ShiftRequestView fallback = ShiftRequestView.fromTicketFallback(
+                ticket(reqId, bookingId, carerId, "APPLY", "ACCEPTED", "RESERVED", 1, null, false));
+        assertNull(fallback.termsVersion());
+        assertEquals("ACCEPTED", fallback.state());
     }
 
     @Test
