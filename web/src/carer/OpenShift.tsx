@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError } from '../api/http'
-import type { Booking, ShiftRequestOptions } from '../api/types'
+import type { Booking, ShiftRequest, ShiftRequestOptions } from '../api/types'
 import { useApi, usePersona } from '../auth/session'
 import { isOngoing, RequestBadge } from '../components/status'
 import { ActionNotice, Load, Moment, pounds, readable, ShiftTime } from '../components/ui'
@@ -9,6 +9,9 @@ import { formatDay, formatRange } from '../lib/time'
 import { type Action, useAction } from '../lib/useAction'
 import { useLoad } from '../lib/useLoad'
 import { describe, RequestProgress, REQUEST_REASONS, WithdrawButton } from './requests'
+
+const isFilledOrCancelled = (request?: ShiftRequest) =>
+  request?.closeReason === 'SHIFT_CANCELLED' || request?.closeReason === 'OTHER_CARER_CHOSEN'
 
 export function OpenShift() {
   const api = useApi()
@@ -41,7 +44,7 @@ export function OpenShift() {
             return action.error?.problem.reasonCode === 'SHIFT_NOT_AVAILABLE_NOW' && !request ? null : (
               <div className="empty">
                 {request && <RequestProgress request={request} onChange={shift.reload} />}
-                <p>{REQUEST_REASONS.SHIFT_NOT_AVAILABLE_NOW}</p>
+                {!isFilledOrCancelled(request) && <p>{REQUEST_REASONS.SHIFT_NOT_AVAILABLE_NOW}</p>}
               </div>
             )
           }
@@ -69,7 +72,7 @@ export function OpenShift() {
                   <div className="card-actions"><WithdrawButton request={request} action={action} /></div>
                 </>
               ) : options.canRequest ? (
-                <Take booking={booking} options={options} action={action} onCheck={shift.reload} />
+                <Take booking={booking} options={options} action={action} loading={shift.loading} onCheck={shift.reload} />
               ) : options.reasonCode === 'REQUEST_LIMIT_REACHED' ? (
                 <WaitingElsewhere />
               ) : (
@@ -88,28 +91,36 @@ export function OpenShift() {
   )
 }
 
-function Take({ booking, options, action, onCheck }: {
+function Take({ booking, options, action, loading, onCheck }: {
   booking: Booking
   options: ShiftRequestOptions
   action: Action
+  loading: boolean
   onCheck: () => void
 }) {
   const api = useApi()
-  const [checking, setChecking] = useState(false)
+  // What was on screen when the carer pressed the button. If it changes, they look again before they confirm.
+  const [checked, setChecked] = useState<string>()
+  const current = `${booking.termsVersion}:${options.way}`
   const hold = options.way === 'HOLD'
-  if (!checking) {
+  if (checked !== current) {
     return (
-      <div className="card-actions">
-        <button
-          type="button" className="primary"
-          onClick={() => {
-            setChecking(true)
-            onCheck() // The page may have been open for a while
-          }}
-        >
-          {hold ? 'Take this shift' : 'Apply for this shift'}
-        </button>
-      </div>
+      <>
+        {checked && action.error?.problem.reasonCode !== 'SHIFT_TERMS_CHANGED' && (
+          <p className="notice" role="status">This shift has just changed. Check the details above before you go on.</p>
+        )}
+        <div className="card-actions">
+          <button
+            type="button" className="primary"
+            onClick={() => {
+              setChecked(current)
+              onCheck() // The page may have been open for a while
+            }}
+          >
+            {hold ? 'Take this shift' : 'Apply for this shift'}
+          </button>
+        </div>
+      </>
     )
   }
   return (
@@ -121,14 +132,14 @@ function Take({ booking, options, action, onCheck }: {
       </p>
       <div className="buttons">
         <button
-          type="button" className="primary" disabled={action.busy}
+          type="button" className="primary" disabled={action.busy || loading}
           onClick={() => void action.run(
             `take:${booking.id}:${booking.termsVersion}`, (key) => api.takeShift(booking.id, booking.termsVersion, key), describe,
           )}
         >
           {hold ? 'Yes, ask for this shift' : 'Yes, apply'}
         </button>
-        <button type="button" onClick={() => setChecking(false)}>Back</button>
+        <button type="button" onClick={() => setChecked(undefined)}>Back</button>
       </div>
     </div>
   )

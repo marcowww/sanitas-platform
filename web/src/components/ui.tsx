@@ -129,19 +129,30 @@ export function Moment({ at }: { at: string }) {
   return <time dateTime={at} title={formatUtc(at)}>{formatDay(at)}, {formatClock(at)}</time>
 }
 
+/** The browser's clock can be a little ahead of the service, so once is not enough. */
+const CHECKS_AFTER_END = 3
+
 /** Counts down to the service's end time. At zero it asks the service instead of guessing. */
 export function TimeLeft({ until, onEnd }: { until: string; onEnd: () => void }) {
   const [, tick] = useState(0)
+  const checks = useRef(0)
   const ended = useRef(onEnd)
   ended.current = onEnd
   useEffect(() => {
+    checks.current = 0
     const timer = setInterval(() => {
+      if (isPast(until)) {
+        checks.current++
+        ended.current()
+        if (checks.current === CHECKS_AFTER_END) clearInterval(timer)
+      }
       tick((n) => n + 1)
-      if (isPast(until)) ended.current()
     }, 10_000)
     return () => clearInterval(timer)
   }, [until])
-  return <strong>{isPast(until) ? 'The time is up. Checking what happened…' : `${formatTimeLeft(until)} left.`}</strong>
+  if (!isPast(until)) return <strong>{formatTimeLeft(until)} left.</strong>
+  if (checks.current < CHECKS_AFTER_END) return <strong>The time is up. Checking what happened…</strong>
+  return <><strong>The time is up.</strong> <button type="button" className="link" onClick={onEnd}>Check again</button></>
 }
 
 export const pounds = (rate: number) =>

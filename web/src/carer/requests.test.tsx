@@ -160,6 +160,52 @@ test('when the time is up, the page asks the service what happened', async () =>
   expect(await button('Take this shift')).toBeTruthy()
 })
 
+test('when the shift changes while the carer checks it, they see the new details before they can confirm', async () => {
+  const api = openShift()
+  show(SHIFT, carer, api)
+  await button('Take this shift')
+  let answer: (value: ReturnType<typeof shift>) => void = () => {}
+  api.booking.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  await userEvent.click(screen.getByRole('button', { name: 'Take this shift' }))
+  expect((screen.getByRole('button', { name: 'Yes, ask for this shift' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => answer(shift({ termsVersion: 4, hourlyRate: 20 })))
+  expect(await screen.findByText(/has just changed\. Check the details/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Yes, ask for this shift' })).toBeNull()
+  expect(api.takeShift).not.toHaveBeenCalled()
+  api.booking.mockResolvedValue(shift({ termsVersion: 4, hourlyRate: 20 }))
+  api.takeShift.mockResolvedValue(shiftRequest())
+  await userEvent.click(screen.getByRole('button', { name: 'Take this shift' }))
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Yes, ask for this shift' }) as HTMLButtonElement).disabled).toBe(false))
+  await userEvent.click(screen.getByRole('button', { name: 'Yes, ask for this shift' }))
+  await waitFor(() => expect(api.takeShift).toHaveBeenCalledExactlyOnceWith(SHIFT_ID, 4, expect.any(String)))
+})
+
+test.each([
+  ['SHIFT_CANCELLED', 'The care home cancelled this shift.', false],
+  ['OTHER_CARER_CHOSEN', 'The care home chose someone else.', false],
+  ['TERMS_CHANGED', /The shift changed, so your request was closed/, true],
+] as const)('a hidden shift after %s only promises to come back when it can', async (closeReason, text, comesBack) => {
+  show(SHIFT, carer, openShift({
+    booking: () => Promise.reject(refused(403)), shiftRequests: async () => page(shiftRequest({ state: 'CLOSED', closeReason })),
+  }))
+  expect(await screen.findByText(text)).toBeTruthy()
+  expect(screen.queryByText(/comes back to your list/) !== null).toBe(comesBack)
+})
+
+test('after the time is up, the page asks a few times and then leaves it to the carer', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2099-01-08T19:59:55Z') })
+  const api = openShift({ shiftRequests: async () => page(shiftRequest({ state: 'CHOSEN', way: 'APPLY' })) })
+  show(SHIFT, carer, api)
+  await button('Withdraw my request')
+  await act(() => vi.advanceTimersByTimeAsync(120_000))
+  const asked = api.shiftRequests.mock.calls.length
+  expect(asked).toBe(4)
+  await act(() => vi.advanceTimersByTimeAsync(600_000))
+  expect(api.shiftRequests).toHaveBeenCalledTimes(asked)
+  await userEvent.click(await button('Check again'))
+  expect(api.shiftRequests).toHaveBeenCalledTimes(asked + 1)
+})
+
 test('requests: waiting ones first, with withdraw, then how the others ended', async () => {
   const waiting = shiftRequest()
   const ended = [
