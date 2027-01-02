@@ -41,8 +41,8 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(result.success);
-        assertEquals(8, result.migrationsExecuted);
-        assertEquals("8", result.targetSchemaVersion);
+        assertEquals(9, result.migrationsExecuted);
+        assertEquals("9", result.targetSchemaVersion);
 
         UUID bookingId = UUID.randomUUID();
         UUID orgId = UUID.randomUUID();
@@ -262,13 +262,13 @@ class BookingFlywayMigrationTest {
                 .migrate();
 
         assertTrue(migrateResult.success);
-        assertEquals(7, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V8 executed");
-        assertEquals("8", migrateResult.targetSchemaVersion);
+        assertEquals(8, migrateResult.migrationsExecuted, "Expected V1 baselined and V2-V9 executed");
+        assertEquals("9", migrateResult.targetSchemaVersion);
 
         // 3. Verify zero data loss across pre-existing bookings and qualifications (and V5 legacy backfill)
         try (Connection conn = ds.getConnection()) {
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT organisation_id, created_by, hourly_rate, location, status, version, assignment_token FROM bookings WHERE id = ?")) {
+                    "SELECT organisation_id, created_by, hourly_rate, location, status, version, assignment_token, terms_version, open_to_carers, open_mark_unsent FROM bookings WHERE id = ?")) {
                 ps.setObject(1, openBookingId);
                 try (ResultSet rs = ps.executeQuery()) {
                     assertTrue(rs.next());
@@ -279,6 +279,9 @@ class BookingFlywayMigrationTest {
                     assertEquals("OPEN", rs.getString("status"));
                     assertEquals(0L, rs.getLong("version"));
                     assertNull(rs.getString("assignment_token"));
+                    assertEquals(0L, rs.getLong("terms_version"));
+                    assertTrue(rs.getBoolean("open_to_carers"));
+                    assertFalse(rs.getBoolean("open_mark_unsent"));
                 }
             }
 

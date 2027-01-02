@@ -6,7 +6,7 @@ This document provides a comprehensive API reference for integrating with the He
 ## Service Architecture
 
 ### Write & Orchestration Services (Command Side)
-- **Booking Service**: Port 8001 - `/api/bookings`
+- **Booking Service**: Port 8001 - `/api/bookings`, `/api/shift-requests`, `/api/invitation-locks`, `/api/shift-settings`
 - **Carer Service**: Port 8002 - `/api/carers`
 - **Booking Orchestration Service**: Port 8005 - `/api/booking-orchestration`
 - **Invitation Service**: Port 8006 - `/api/invitations`
@@ -89,7 +89,8 @@ Content-Type: application/json
 
 **Response**: `200 OK` (Returns updated `BookingResponse`)
 
-- **State guard**: Only permitted while the booking is `OPEN`. Attempting to update a `BOOKED`, `CANCELLED`, or `COMPLETED` booking returns `409 Conflict`.
+- **State guard**: Only permitted while the booking is `OPEN` or `HELD`. Attempting to update a `BOOKED`, `CANCELLED`, or `COMPLETED` booking returns `409 Conflict`.
+- **Waiting carers**: changing the time, place, grade, qualifications or shift type, or lowering the pay, raises `termsVersion` and closes the requests of waiting carers. Notes and higher pay do not.
 - **Time validation**: `startTime` and `endTime` may be updated independently or together, provided the resulting `endTime` is strictly after `startTime` (`400 Bad Request` otherwise).
 - **Hourly rate**: Use a JSON number with at most two non-zero decimal places and at most 38 digits including the two decimal places (`400 Bad Request` otherwise).
 - **Consumer-first rollout**: Read projections update asynchronously and may lag or fail. When upgrading an existing deployment, deploy `view-maintenance-service` **before** `booking-service` and `carer-service` emit numeric `hourlyRate`, `startTime`/`endTime`, `BookingCompleted`, `BookingCancelled.previouslyAssignedCarerId`, or carer `status` updates; older consumers ignore status/time changes or fail to deserialize `BookingCompleted`.
@@ -105,7 +106,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content` (Only permitted when booking status is `OPEN`; returns `409 Conflict` from `BOOKED`, `CANCELLED`, or `COMPLETED`, or on concurrent optimistic-locking modification. Supports optional `Idempotency-Key` header — `1-128` chars of `[A-Za-z0-9._:-]` — for safe retry replay without duplicate events; reusing a key with different parameters returns `409 Conflict`, and the key is stored as the booking's `assignment_token`.)
+**Response**: `204 No Content` (Only permitted when booking status is `OPEN`; returns `409 Conflict` from `BOOKED`, `CANCELLED`, or `COMPLETED`, or on concurrent optimistic-locking modification. While carers wait for an answer on the shift, a manager gets `409 CARERS_WAITING` and a carer `409 SHIFT_NOT_OPEN`. Supports optional `Idempotency-Key` header — `1-128` chars of `[A-Za-z0-9._:-]` — for safe retry replay without duplicate events; reusing a key with different parameters returns `409 Conflict`, and the key is stored as the booking's `assignment_token`.)
 
 ### Cancel Booking
 ```http
@@ -118,7 +119,7 @@ Content-Type: application/json
 }
 ```
 
-**Response**: `204 No Content` (Permitted from `OPEN` or `BOOKED`; returns `409 Conflict` from `CANCELLED` or `COMPLETED`, and `409` with `reasonCode: "TIMESHEET_ALREADY_SUBMITTED"` once worked hours are recorded. Clears `assignedCarerId` on the booking record and preserves `previouslyAssignedCarerId` on the emitted `BookingCancelled` event for downstream reconciliation.)
+**Response**: `204 No Content` (Permitted from `OPEN`, `HELD` or `BOOKED`, closing the requests of waiting carers; returns `409 Conflict` from `CANCELLED` or `COMPLETED`, and `409` with `reasonCode: "TIMESHEET_ALREADY_SUBMITTED"` once worked hours are recorded. Clears `assignedCarerId` on the booking record and preserves `previouslyAssignedCarerId` on the emitted `BookingCancelled` event for downstream reconciliation.)
 
 ### Carer Pullout
 ```http
@@ -188,7 +189,7 @@ GET /api/bookings?page=0&size=20
 GET /api/bookings?status=BOOKED&assignedToMe=true
 ```
 
-Optional filters narrow the caller's existing scope, never widen it: `status` (`OPEN`, `BOOKED`, `COMPLETED`, `CANCELLED`); `assignedToMe` (needs a `carer_id` claim, otherwise `400`); `assignedCarerId` (`FACILITY_MANAGER` / `ORG_ADMIN` only, otherwise `403`).
+Optional filters narrow the caller's existing scope, never widen it: `status` (`OPEN`, `HELD`, `BOOKED`, `COMPLETED`, `CANCELLED`); `assignedToMe` (needs a `carer_id` claim, otherwise `400`); `assignedCarerId` (`FACILITY_MANAGER` / `ORG_ADMIN` only, otherwise `403`).
 
 Every booking response also carries `timesheetStatus` (`NONE`, `SUBMITTED`, `CONFIRMED`), `actualStartTime`, `actualEndTime`, `breakMinutes`, `workedHours`, `timesheetNotes`, `timesheetAdjustmentReason` and the submitted/confirmed actor and time. A `CARER` receives a timesheet actor only when it is themselves.
 
@@ -211,6 +212,89 @@ Every booking response also carries `timesheetStatus` (`NONE`, `SUBMITTED`, `CON
   "last": true
 }
 ```
+
+### Carers Taking Shifts (`#80`)
+
+`booking-service` decides who gets a shift when carers ask for it. **Switched off by default**
+(`SHIFT_REQUESTS_ENABLED=false`): new requests get `409 REQUESTS_OFF`. The orchestrator and
+`invitation-service` don't call these endpoints yet (steps 3 and 4).
+
+Each care home chooses a way:
+
+- **`HOLD`** (default): the first carer holds the shift (`HELD`) with their time reserved, until a manager answers.
+- **`APPLY`**: several carers wait, without their time being reserved, and a manager chooses one.
+- **`OFF`**: carers can't ask.
+
+Requests and invitations never wait on the same shift. A declined carer can't ask again unless the
+terms change or they were declined only to invite someone.
+
+#### Settings
+```http
+GET /api/shift-settings?facilityId=
+PUT /api/shift-settings?facilityId=
+Content-Type: application/json
+
+{ "way": "HOLD", "holdMinutes": 720, "version": 3 }
+```
+
+`ORG_ADMIN`, or `FACILITY_MANAGER` for their own care homes. Without `facilityId` it is the
+organisation's defaults (`ORG_ADMIN` only to change). `PUT` replaces all values; one that is left out
+is inherited. Send the `version` you read (leave it out the first time): `409` if someone saved in
+between. Changes only affect new requests, and a shift with waiting carers keeps its way.
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `way` | `HOLD` | `HOLD`, `APPLY`, `OFF` |
+| `holdMinutes` | 720 | 15–2880 |
+| `shortNoticeHoldMinutes` (shift starts within 24 hours) | 60 | 15–720 |
+| `applicationMinutes` | 2880 | 60–20160 |
+| `latestMinutesBeforeStart` | 15 | 15–2880 |
+| `maxApplicantsPerShift` | 20 | 1–50 |
+| `maxWaitingPerCarer` (organisation only) | 1 | 1–5 |
+
+#### Reading requests
+```http
+GET /api/shift-requests?bookingId=&facilityId=&state=&page=0&size=20
+GET /api/shift-requests/{requestId}
+GET /api/shift-requests/options?bookingId=
+```
+
+Carers see their own requests, managers those of their care homes. `state` is `WAITING`, `CHOSEN`,
+`ACCEPTED`, `DECLINED`, `WITHDRAWN`, `EXPIRED` or `CLOSED`. Only managers see `endedBy` and
+`declinedToInvite`. `options` (`CARER`) says whether this carer can ask for the shift, in which way
+and until when they would wait, or the `reasonCode` why not.
+
+#### Steps for the orchestrator
+All need the user's token and `X-Service-Authorization` with `internal:orchestrate`. They answer with
+the request's `state`, `timeState`, `attempt`, `assignmentToken` and, when time must be released,
+`releaseNotBefore`.
+
+| `POST /api/shift-requests…` | Who | What it does |
+|---|---|---|
+| (no suffix) `{ bookingId, carerId, termsVersion }` | carer | Asks for the shift. Optional `Idempotency-Key`. With `HOLD` the next step is to block the carer's time with `assignmentToken` |
+| `/{id}/reserve` `{ attempt }` | carer | The time is blocked: the hold is complete |
+| `/{id}/choose` | manager | `APPLY`: picks this carer, before blocking their time |
+| `/{id}/confirm` `{ attempt }` | manager | Books the carer and closes the other requests |
+| `/{id}/end` `{ ending, attempt?, reason? }` | carer: `WITHDRAWN`; manager: `DECLINED`; either: `NOT_AVAILABLE`, `NOT_ELIGIBLE` | Ends the request and reopens the shift. A decline gets `TRY_AGAIN_SHORTLY` while the carer's time is still being reserved |
+| `/{id}/released` `{ attempt }` | either, or the repair job | The carer's time is free again |
+
+The repair job uses `GET /api/shift-requests/unfinished` and `POST /api/shift-requests/{id}/repair`
+with its own `internal:reconcile` token. A step that was interrupted counts as unfinished after 60 seconds.
+
+#### Locks for invitations
+```http
+PUT  /api/invitation-locks/{invitationId}           { bookingId, carerId, expiresAt, termsVersion, declineWaiting? }
+POST /api/invitation-locks/{invitationId}/release   { bookingId, carerId }
+```
+
+Only for `invitation-service` (`internal:invitation-lock`): `PUT` with the manager's token as well, or
+alone for invitations from before locks existed (without `termsVersion`); `release` always alone.
+Both can be repeated safely. Locks also work while requests are switched off.
+
+**`409` reason codes:** `REQUESTS_OFF`, `SHIFT_NOT_OPEN`, `SHIFT_NOT_AVAILABLE_NOW` (held, or someone is
+invited), `SHIFT_TERMS_CHANGED`, `REQUEST_TOO_LATE`, `REQUEST_LIMIT_REACHED`, `APPLICANT_LIMIT_REACHED`,
+`REQUEST_DECLINED_BEFORE`, `REQUEST_NOT_WAITING`, `REQUEST_EXPIRED`, `CARERS_WAITING`,
+`INVITATION_NOT_PENDING`, `INVITATION_EXPIRED`, and `TRY_AGAIN_SHORTLY` (something else is being finished for this shift).
 
 ---
 
@@ -545,7 +629,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
   "specialRequirements": "string|null",
   "requiredQualifications": ["string"],
   "assignedCarerId": "uuid|null",
-  "status": "OPEN|BOOKED|CANCELLED|COMPLETED",
+  "status": "OPEN|HELD|BOOKED|CANCELLED|COMPLETED",
   "createdAt": "iso-datetime",
   "updatedAt": "iso-datetime|null",
   "timesheetStatus": "NONE|SUBMITTED|CONFIRMED",
@@ -558,7 +642,8 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
   "timesheetSubmittedBy": "string|null (omitted for CARER unless self)",
   "timesheetSubmittedAt": "iso-utc-instant|null",
   "timesheetConfirmedBy": "string|null (omitted for CARER unless self)",
-  "timesheetConfirmedAt": "iso-utc-instant|null"
+  "timesheetConfirmedAt": "iso-utc-instant|null",
+  "termsVersion": "integer (goes up when the terms change)"
 }
 ```
 
@@ -662,7 +747,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 - `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
-- `BookingOpenToCarersChanged` - Signals whether an `OPEN` shift is open for carers to see (`openToCarers` boolean, no carer ID or reason; mapped and consumed, not yet emitted until `#80` Step 2). When `openToCarers=false`, `view-maintenance-service` hides the shift from carers' `AvailableShiftsPerCarer` while keeping it on managers' `EligibleCarersPerShift`.
+- `BookingOpenToCarersChanged` - Signals whether an `OPEN` shift is open for carers to see (`openToCarers` boolean, no carer ID or reason; sent after commit and repeated until Kafka confirms it; `actorId` is always `SYSTEM:booking-service`). When `openToCarers=false`, `view-maintenance-service` hides the shift from carers' `AvailableShiftsPerCarer` while keeping it on managers' `EligibleCarersPerShift`.
 - `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded` - PII-free v1 invitation lifecycle events published by `invitation-service` to `invitation-events` (outbound contracts for future notification and projection consumers; direct publish until transactional outbox `#1`)
 
 > **Upgrade & versioning notes (v1):**
@@ -714,7 +799,7 @@ All HTTP services (`booking-service`, `carer-service`, `read-api-service`, `book
 - **Role, ownership & tenancy scoping (`#11`, `#25`):**
   - `ORG_ADMIN` requires a non-nil `org_id` claim and is strictly scoped to resources within that organisation.
   - `FACILITY_MANAGER` requires non-nil `org_id` and non-empty `facility_ids` claims across booking, carer, orchestration, and read endpoints; booking mutations/reads and shift candidate lookups are restricted to those authorised facilities within `org_id`.
-  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location/coordinate fields and narrow their `maxTravelDistance` preference within the platform catchment ceiling (`CARER_MAX_TRAVEL_DISTANCE_LIMIT` / `PLATFORM_CATCHMENT_RADIUS_MILES`, default `50` miles), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view `OPEN` or self-assigned bookings in their org (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), view their own invitations, and remove only their own `carer_id` via `booking-orchestration-service`. They cannot assign themselves directly (see Orchestrated assignment).
+  - `CARER` requires non-nil `org_id` and `carer_id` claims; carers can read/update their own contact/location/coordinate fields and narrow their `maxTravelDistance` preference within the platform catchment ceiling (`CARER_MAX_TRAVEL_DISTANCE_LIMIT` / `PLATFORM_CATCHMENT_RADIUS_MILES`, default `50` miles), while self-modifying `status`, `grade`, `qualifications`, or `visaStatus` returns `403 Forbidden`. Carers can also view their own availability blocks and eligible-shift feed, view self-assigned bookings in their org, `OPEN` ones that are open to carers, and shifts they asked for or are invited to (with audit actor IDs `createdBy`/`updatedBy`/`bookedBy`/`cancelledBy`/`completedBy` omitted from `BookingResponse`), view their own invitations, and remove only their own `carer_id` via `booking-orchestration-service`. They cannot assign themselves directly (see Orchestrated assignment).
   - Before Phase 1 booking, `booking-orchestration-service` verifies carer existence and tenancy via `GET /api/carers/{carerId}` with the caller's user JWT so cross-org or missing carers fail fast (`403`/`404`) without mutating the booking.
   - Malformed, nil (`00000000-0000-0000-0000-000000000000`), missing, or mismatched tenancy claims fail closed with `403 Forbidden` (`urn:sanitas:error:forbidden`). If Redis ownership metadata (`CarerData`/`BookingData`) is missing or expired while a projection list exists, `read-api-service` fails closed with `503 Service Unavailable` (retry after rebuild) rather than returning unscoped data or a false `403`. `EligibilityRulesEngine` and `BookingEventHandler` also enforce same-organisation matching.
 - **Unspoofable audit trail & system-credential compensation (`#26`):**
@@ -722,7 +807,7 @@ All HTTP services (`booking-service`, `carer-service`, `read-api-service`, `book
   - Legacy request fields (`bookedBy`, `cancelledBy`, `pulloutBy`, `blockedBy`, `unblockedBy`) are optional and ignored.
   - Orchestrator rollback/compensation paths authenticate with `reconciler-m2m` (`scope: internal:reconcile`) rather than forwarding the user JWT, so expired user tokens cannot block rollback and compensation mutations record `SYSTEM:<reconciler-client-id>`.
   - **Remaining pilot-gate boundaries (`#64`/`#12`/`#9`/`#1`):** `client_id`/`azp` allowlists, `aud` validation, Keycloak cutover, TLS, and actuator hardening live in `#64`/`#12`; durable saga state lives in `#9`; atomic transactional outbox delivery lives in `#1`.
-- **Dual-JWT S2S protection (blocks direct-service bypass):** Internal coordination endpoints (`POST /api/bookings/{id}/book`, `POST /api/bookings/{id}/pullout`, `PUT /api/carers/{id}/availability/block`, `PUT /api/carers/{id}/availability/unblock`) share the same `PathPatternRequestMatcher` between the Dual-JWT filter and authorization rules (blocking encoded-path bypasses) and require **both** the forwarded caller `Authorization: Bearer <user-jwt>` **and** `X-Service-Authorization: Bearer <m2m-jwt>` signed by the trusted issuer with `scope: internal:orchestrate` and zero `roles` — or, for background reconciliation, an `Authorization: Bearer <m2m-jwt>` with `scope: internal:reconcile` and zero `roles`. Direct end-user calls or hybrid user/scope tokens return `403 Forbidden` (`urn:sanitas:error:forbidden`). `PUT /api/carers/availability/release` accepts only the `internal:reconcile` token. `booking-orchestration-service` acquires and caches its M2M token automatically via OAuth2 `client_credentials` (`OAuth2AuthorizedClientManager`); Phase 1 token-acquisition outages fail fast with `503 Service Unavailable` (without `outcome=UNKNOWN`, retries, or downstream circuit-breaker failures).
+- **Dual-JWT S2S protection (blocks direct-service bypass):** Internal coordination endpoints (`POST /api/bookings/{id}/book`, `POST /api/bookings/{id}/pullout`, `PUT /api/carers/{id}/availability/block`, `PUT /api/carers/{id}/availability/unblock`) share the same `PathPatternRequestMatcher` between the Dual-JWT filter and authorization rules (blocking encoded-path bypasses) and require **both** the forwarded caller `Authorization: Bearer <user-jwt>` **and** `X-Service-Authorization: Bearer <m2m-jwt>` signed by the trusted issuer with `scope: internal:orchestrate` and zero `roles` — or, for background reconciliation, an `Authorization: Bearer <m2m-jwt>` with `scope: internal:reconcile` and zero `roles`. Direct end-user calls or hybrid user/scope tokens return `403 Forbidden` (`urn:sanitas:error:forbidden`). `PUT /api/carers/availability/release` accepts only the `internal:reconcile` token. The shift request and invitation lock endpoints have their own rules; see [Carers Taking Shifts](#carers-taking-shifts-80). `booking-orchestration-service` acquires and caches its M2M token automatically via OAuth2 `client_credentials` (`OAuth2AuthorizedClientManager`); Phase 1 token-acquisition outages fail fast with `503 Service Unavailable` (without `outcome=UNKNOWN`, retries, or downstream circuit-breaker failures).
 - **Local synthetic dev IdP (`dev-auth-server`, `127.0.0.1:8009`):** Start with `--spring.profiles.active=local` (refuses startup if `local` is inactive, if any non-local/non-test profile is active, or if `server.address` is non-loopback). Mint synthetic RS256 user tokens via `POST http://127.0.0.1:8009/dev/tokens` (never grants `internal:*` scopes) and M2M tokens via `POST http://127.0.0.1:8009/oauth2/token` (`grant_type=client_credentials`). Pilot/production deployments replace `dev-auth-server` with Keycloak or an external OIDC provider (`#64`).
 
 ### Rate Limiting

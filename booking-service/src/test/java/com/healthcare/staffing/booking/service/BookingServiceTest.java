@@ -75,8 +75,9 @@ class BookingServiceTest {
 
     @BeforeEach
     void setUp() {
+        Clock clock = Clock.fixed(Instant.parse("2027-05-01T18:00:00Z"), ZoneOffset.UTC);
         bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2027-05-01T18:00:00Z"), ZoneOffset.UTC));
+                clock, ShiftGates.mocked(bookingRepository, clock));
     }
 
     private static SanitasPrincipal orgAdmin(String sub, UUID orgId) {
@@ -361,7 +362,7 @@ class BookingServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
+    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "HELD", "CANCELLED", "COMPLETED"})
     void pulloutCarerRejectsNonBookedStatuses(Booking.BookingStatus status) {
         Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);
@@ -410,7 +411,7 @@ class BookingServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "CANCELLED", "COMPLETED"})
+    @EnumSource(value = Booking.BookingStatus.class, names = {"OPEN", "HELD", "CANCELLED", "COMPLETED"})
     void completeBookingRejectsNonBookedStatuses(Booking.BookingStatus status) {
         Booking booking = openBooking(ORG_A, FAC_1);
         booking.setStatus(status);

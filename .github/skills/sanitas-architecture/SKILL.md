@@ -14,6 +14,10 @@ Inspect the relevant implementation before deciding where a change belongs.
 
 - `booking-service` (`booking_db`) owns booking writes; `carer-service`
   (`carer_db`) owns organisation-private carer and availability writes.
+- Carers taking shifts (`#80`, switched off by `sanitas.shift-requests.enabled`):
+  `booking-service` decides who gets a shift. Every command there that can change
+  who may have a shift goes through `ShiftGate`, which locks the shift's row, and
+  ends with its `save`. Lock the carer's row before the shift's, never after.
 - `invitation-service` (`invitation_db`, `127.0.0.1:8006`) owns Phase 2
   single-shift invitations (`POST /api/invitations`, `GET /api/invitations/{id}`,
   `/carer/{carerId}`, `/shift/{bookingId}`, `POST /api/invitations/{id}/respond`

@@ -2,12 +2,14 @@ package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
+import com.healthcare.staffing.booking.domain.ShiftRequest;
 import com.healthcare.staffing.booking.domain.TimesheetStatus;
 import com.healthcare.staffing.booking.dto.BookingResponse;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.dto.TimesheetEntry;
 import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
+import com.healthcare.staffing.booking.service.ShiftGate.LockedShift;
 import com.healthcare.staffing.shared.dto.PageResponse;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
@@ -53,10 +55,11 @@ public class BookingService {
     private final BookingIdempotencyRecordRepository idempotencyRecordRepository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final Clock clock;
+    private final ShiftGate gate;
 
     /** Upper bound on one shift's recorded duration, to reject mistyped dates. */
     private static final Duration MAX_WORKED_DURATION = Duration.ofHours(24);
-    private static final String BOOKING_EVENTS_TOPIC = "booking-events";
+    static final String BOOKING_EVENTS_TOPIC = "booking-events";
     private static final String OPERATION_BOOK = "BOOK";
     private static final String OPERATION_PULLOUT = "PULLOUT";
 
@@ -64,11 +67,13 @@ public class BookingService {
     public BookingService(BookingRepository bookingRepository,
                           BookingIdempotencyRecordRepository idempotencyRecordRepository,
                           KafkaTemplate<String, Object> kafkaTemplate,
-                          Clock clock) {
+                          Clock clock,
+                          ShiftGate gate) {
         this.bookingRepository = bookingRepository;
         this.idempotencyRecordRepository = idempotencyRecordRepository;
         this.kafkaTemplate = kafkaTemplate;
         this.clock = clock;
+        this.gate = gate;
     }
 
     public Booking createBooking(
@@ -160,15 +165,15 @@ public class BookingService {
         if (updates == null) {
             throw new DomainValidationException("updates must not be null");
         }
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+        LockedShift lockedShift = gate.lock(bookingId);
+        Booking booking = lockedShift.booking();
 
         principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
         String actor = principal.auditActor();
 
         if (!booking.canEdit()) {
             throw new DomainConflictException(
-                    "Booking can only be updated while OPEN (current status: " + booking.getStatus() + ")");
+                    "Booking can only be updated while OPEN or HELD (current status: " + booking.getStatus() + ")");
         }
 
         Instant effectiveStartTime = updates.getStartTime() != null ? updates.getStartTime() : booking.getStartTime();
@@ -180,6 +185,7 @@ public class BookingService {
         }
 
         BookingChanges changes = new BookingChanges();
+        BigDecimal previousRate = booking.getHourlyRate();
 
         if (updates.getShift() != null && !updates.getShift().equals(booking.getShift())) {
             changes.setShift(updates.getShift());
@@ -250,7 +256,15 @@ public class BookingService {
 
         if (!changes.isEmpty()) {
             booking.setUpdatedBy(actor);
-            Booking savedBooking = bookingRepository.saveAndFlush(booking);
+            if (ShiftTermsPolicy.isMaterialChange(changes, previousRate)) {
+                booking.termsChanged();
+            }
+            // Compared with the pay each carer asked for, like invitations: a smaller rise isn't a cut
+            gate.end(lockedShift,
+                    request -> ShiftTermsPolicy.isMaterialChange(changes, request.getHourlyRate()),
+                    request -> request.close(ShiftRequest.CloseReason.TERMS_CHANGED,
+                            booking.getTermsVersion(), actor, lockedShift.now()));
+            Booking savedBooking = gate.save(lockedShift);
 
             // Emit v1 BookingModified event with typed changes, aggregate version, and authenticated actor
             BookingModified event = new BookingModified(
@@ -269,8 +283,8 @@ public class BookingService {
 
     public void cancelBooking(SanitasPrincipal principal, UUID bookingId, String cancellationReason) {
         Objects.requireNonNull(principal, "principal must not be null");
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+        LockedShift lockedShift = gate.lock(bookingId);
+        Booking booking = lockedShift.booking();
 
         principal.requireCanManageFacility(booking.getOrganisationId(), booking.getFacilityId());
         String actor = principal.auditActor();
@@ -288,8 +302,10 @@ public class BookingService {
         booking.setBookedBy(null);
         booking.setCancelledBy(actor);
         booking.setUpdatedBy(actor);
+        gate.end(lockedShift, request -> true, request -> request.close(
+                ShiftRequest.CloseReason.SHIFT_CANCELLED, booking.getTermsVersion(), actor, lockedShift.now()));
         booking.setStatus(Booking.BookingStatus.CANCELLED);
-        Booking savedBooking = bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = gate.save(lockedShift);
 
         // Emit v1 BookingCancelled event (preserving former carerId for reconciliation/unblocking)
         BookingCancelled event = new BookingCancelled(
@@ -309,8 +325,8 @@ public class BookingService {
         // Fail fast before any DB lookup if a CARER targets another carer's ID
         principal.requireCanInitiateCarerOperation(carerId);
 
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+        LockedShift lockedShift = gate.lock(bookingId);
+        Booking booking = lockedShift.booking();
 
         principal.requireCanOrchestrateBookingForCarer(booking.getOrganisationId(), booking.getFacilityId(), carerId);
 
@@ -326,10 +342,22 @@ public class BookingService {
             }
         }
 
-        if (!booking.canBook()) {
+        if (!lockedShift.active().isEmpty() && !principal.isCarer()) {
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.CARERS_WAITING,
+                    "Carers are waiting for an answer on this shift");
+        }
+        if (!booking.canBook() || !lockedShift.active().isEmpty()) {
             throw DomainConflictException.withReasonCode(
                     ConflictReasonCodes.SHIFT_NOT_OPEN,
                     "Booking is not available for assignment");
+        }
+
+        // A late release of this carer's earlier hold could otherwise remove the time block of this booking
+        if (gate.isTimeNotReleased(lockedShift, carerId)) {
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.TRY_AGAIN_SHORTLY,
+                    "This carer's earlier request for this shift is still finishing; try again shortly");
         }
 
         booking.setAssignedCarerId(carerId);
@@ -337,7 +365,7 @@ public class BookingService {
         booking.setAssignmentToken(idempotencyKey);
         booking.setBookedBy(actor);
         booking.setUpdatedBy(actor);
-        Booking savedBooking = bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = gate.save(lockedShift);
 
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
@@ -368,8 +396,8 @@ public class BookingService {
         // Fail fast before any DB lookup if a CARER targets another carer's ID
         principal.requireCanInitiateCarerOperation(carerId);
 
-        Booking booking = bookingRepository.findById(bookingId)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+        LockedShift lockedShift = gate.lock(bookingId);
+        Booking booking = lockedShift.booking();
 
         principal.requireCanOrchestrateBookingForCarer(booking.getOrganisationId(), booking.getFacilityId(), carerId);
 
@@ -406,7 +434,7 @@ public class BookingService {
         booking.setBookedBy(null);
         booking.setUpdatedBy(actor);
         booking.setStatus(Booking.BookingStatus.OPEN);
-        Booking savedBooking = bookingRepository.saveAndFlush(booking);
+        Booking savedBooking = gate.save(lockedShift);
 
         if (idempotencyKey != null) {
             idempotencyRecordRepository.saveAndFlush(
@@ -617,7 +645,7 @@ public class BookingService {
     }
 
     /** The bookings a caller may list, before any optional filter narrows them. */
-    private static Specification<Booking> visibleTo(SanitasPrincipal principal) {
+    private Specification<Booking> visibleTo(SanitasPrincipal principal) {
         if (principal.isOrgAdmin()) {
             UUID orgId = principal.requireOrgId();
             return (root, query, cb) -> cb.equal(root.get("organisationId"), orgId);
@@ -635,8 +663,15 @@ public class BookingService {
             return (root, query, cb) -> cb.and(
                     cb.equal(root.get("organisationId"), orgId),
                     cb.or(
-                            cb.equal(root.get("status"), Booking.BookingStatus.OPEN),
-                            cb.equal(root.get("assignedCarerId"), carerId)));
+                            cb.and(
+                                    cb.equal(root.get("status"), Booking.BookingStatus.OPEN),
+                                    cb.isTrue(root.get("openToCarers"))),
+                            cb.equal(root.get("assignedCarerId"), carerId),
+                            cb.and(
+                                    root.get("status").in(Booking.BookingStatus.OPEN, Booking.BookingStatus.HELD),
+                                    cb.or(
+                                            gate.ownRequest(root, query, cb, carerId),
+                                            gate.ownInvitation(root, query, cb, carerId)))));
         }
         throw new DomainForbiddenException("Insufficient permissions to list bookings");
     }
@@ -658,7 +693,7 @@ public class BookingService {
         };
     }
 
-    private static void authorizeBookingRead(SanitasPrincipal principal, Booking booking) {
+    private void authorizeBookingRead(SanitasPrincipal principal, Booking booking) {
         if (principal.isSystemReconciler()) {
             return;
         }
@@ -678,8 +713,10 @@ public class BookingService {
         }
         if (principal.isCarer()) {
             UUID callerCarerId = principal.requireCarerId();
-            boolean visibleToCarer = booking.getStatus() == Booking.BookingStatus.OPEN
-                    || callerCarerId.equals(booking.getAssignedCarerId());
+            boolean visibleToCarer =
+                    (booking.getStatus() == Booking.BookingStatus.OPEN && booking.isOpenToCarers())
+                    || callerCarerId.equals(booking.getAssignedCarerId())
+                    || (booking.isOpenOrHeld() && gate.isRequestedOrInvited(booking.getId(), callerCarerId));
             if (!visibleToCarer) {
                 throw new DomainForbiddenException("Carer is not authorised to view another carer's booking");
             }

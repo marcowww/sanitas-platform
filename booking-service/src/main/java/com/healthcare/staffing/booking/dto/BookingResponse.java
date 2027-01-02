@@ -44,7 +44,8 @@ public record BookingResponse(
         @JsonInclude(JsonInclude.Include.NON_NULL) String timesheetSubmittedBy,
         Instant timesheetSubmittedAt,
         @JsonInclude(JsonInclude.Include.NON_NULL) String timesheetConfirmedBy,
-        Instant timesheetConfirmedAt
+        Instant timesheetConfirmedAt,
+        long termsVersion
 ) {
     public BookingResponse {
         requiredQualifications = requiredQualifications == null ? List.of() : List.copyOf(requiredQualifications);
@@ -104,7 +105,8 @@ public record BookingResponse(
                 visibleActor(booking.getTimesheetSubmittedBy(), includeActors, selfSubject),
                 booking.getTimesheetSubmittedAt(),
                 visibleActor(booking.getTimesheetConfirmedBy(), includeActors, selfSubject),
-                booking.getTimesheetConfirmedAt()
+                booking.getTimesheetConfirmedAt(),
+                booking.getTermsVersion()
         );
     }
 
