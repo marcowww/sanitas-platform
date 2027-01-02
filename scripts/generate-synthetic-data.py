@@ -75,6 +75,11 @@ QUALIFICATIONS_BY_GRADE: dict[str, tuple[str, ...]] = {
 ELIGIBLE_VISAS: tuple[str, ...] = ("CITIZEN", "SETTLED", "PERMANENT_RESIDENT", "BRITISH_CITIZEN", "WORK_VISA")
 INELIGIBLE_VISA = "VISA_REQUIRED"
 
+POOL_CARER_NOTE = "Synthetic pool carer"
+POOL_BOOKING_NOTE = "Synthetic pool booking"
+DEFAULT_ASSIGNED_SHARE = 0.3
+REST_BETWEEN_SHIFTS = timedelta(hours=11)
+
 # Shift labels strictly aligned with UTC start hour and duration (including overnight NIGHT)
 SHIFT_WINDOWS: tuple[dict[str, Any], ...] = (
     {"label": "EARLY", "start_hour": 7, "duration_hours": 8},
@@ -208,14 +213,77 @@ def normalize_run_id(run_id: str | None, *, dry_run: bool = False) -> str:
     return cleaned
 
 
+def count_booked(actions: list[dict[str, Any]]) -> int:
+    """Counts the shifts that still have a carer booked after every action."""
+    booked: set[str] = set()
+    for act in actions:
+        if act["action"] == "assign" and act["expectedStatus"] == 200:
+            booked.add(act["bookingKey"])
+        elif act["action"] in {"pullout", "cancel", "complete"}:
+            booked.discard(act["bookingKey"])
+    return len(booked)
+
+
+def plan_pool_assignments(
+    rng: random.Random, carers: list[dict[str, Any]], bookings: list[dict[str, Any]], wanted: int
+) -> list[dict[str, Any]]:
+    """Books up to `wanted` pool shifts, each for a pool carer who fits it, sharing the work evenly.
+
+    Control carers and shifts are left alone, because --verify relies on them.
+    """
+    pool = [c for c in carers if c["roleNote"] == POOL_CARER_NOTE]
+    shifts = [b for b in bookings if b["roleNote"] == POOL_BOOKING_NOTE]
+    rng.shuffle(shifts)
+    diary: dict[str, list[tuple[datetime, datetime]]] = {c["key"]: [] for c in pool}
+
+    actions: list[dict[str, Any]] = []
+    for booking in shifts:
+        if len(actions) >= wanted:
+            break
+        shift = booking["payload"]
+        start = datetime.fromisoformat(shift["startTime"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(shift["endTime"].replace("Z", "+00:00"))
+
+        def fits(carer: dict[str, Any]) -> bool:
+            person = carer["payload"]
+            distance = haversine_miles(
+                person["latitude"], person["longitude"], shift["latitude"], shift["longitude"]
+            )
+            return (
+                carer["orgIndex"] == booking["orgIndex"]
+                and person["grade"] == shift["grade"]
+                and set(shift["requiredQualifications"]) <= set(person["qualifications"])
+                and distance <= (person["maxTravelDistance"] or DEFAULT_PLATFORM_CATCHMENT_MILES)
+                and all(
+                    end + REST_BETWEEN_SHIFTS <= other_start or other_end + REST_BETWEEN_SHIFTS <= start
+                    for other_start, other_end in diary[carer["key"]]
+                )
+            )
+
+        chosen = min(filter(fits, pool), key=lambda c: len(diary[c["key"]]), default=None)
+        if chosen is None:
+            continue
+        diary[chosen["key"]].append((start, end))
+        actions.append({
+            "scenario": "assignments",
+            "action": "assign",
+            "orgIndex": booking["orgIndex"],
+            "bookingKey": booking["key"],
+            "carerKey": chosen["key"],
+            "expectedStatus": 200,
+        })
+    return actions
+
+
 def build_plan(
     *,
     seed: int = 42,
     run_id: str = "dryrun",
     organisations: int = 2,
     facilities_per_org: int = 2,
-    carers: int = 12,
-    bookings: int = 16,
+    carers: int = 40,
+    bookings: int = 100,
+    assigned: int | None = None,
     scenarios: list[str] | None = None,
     base_time: datetime | None = None,
     completion_day: datetime | None = None,
@@ -232,6 +300,12 @@ def build_plan(
         raise ValueError("bookings must be between 5 and 400 (minimum 5 for control cohort)")
 
     active_scenarios = resolve_scenarios(scenarios)
+    if assigned is not None and "assignments" not in active_scenarios:
+        raise ValueError("assigned needs the assignments scenario")
+    if assigned is None:
+        assigned = int(bookings * DEFAULT_ASSIGNED_SHARE)
+    if assigned < 0 or assigned > bookings:
+        raise ValueError("assigned must be between 0 and the number of bookings")
     anchor = base_time if base_time is not None else datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     # Worked hours can only be recorded once a shift has started and ended, so the completion
     # scenario needs a past day. Live runs pass one; the default keeps dry plans deterministic.
@@ -408,7 +482,7 @@ def build_plan(
             qualifications=quals,
             visa_status=visa,
             max_travel_distance=max_dist,
-            role_note="Synthetic pool carer",
+            role_note=POOL_CARER_NOTE,
         )
 
     booking_plans: list[dict[str, Any]] = []
@@ -591,7 +665,7 @@ def build_plan(
             grade=grade,
             required_qualifications=req_quals,
             special_requirements=f"Synthetic {window['label']} shift ({grade})",
-            role_note="Synthetic pool open booking",
+            role_note=POOL_BOOKING_NOTE,
         )
 
     scenario_actions: list[dict[str, Any]] = []
@@ -632,6 +706,10 @@ def build_plan(
                 {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_suspended", "carerKey": edge_susp_carer, "expectedStatus": 409},
             ])
 
+    if "assignments" in active_scenarios:
+        missing = assigned - count_booked(scenario_actions)
+        scenario_actions.extend(plan_pool_assignments(rng, carer_plans, booking_plans, missing))
+
     for idx, act in enumerate(scenario_actions):
         act["idempotencyKey"] = f"synth-s{seed}-r{run_id}-act-{idx:03d}"
 
@@ -645,6 +723,7 @@ def build_plan(
         "carers": carer_plans,
         "bookings": booking_plans,
         "actions": scenario_actions,
+        "assignedWanted": assigned if "assignments" in active_scenarios else None,
     }
 
 
@@ -767,6 +846,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
     action_results: list[dict[str, Any]] = []
     for idx, act in enumerate(plan["actions"]):
         action_name = act["action"]
+        token = org_tokens[act.get("orgIndex", 0)]
         expected = act["expectedStatus"]
         idem_key = act.get("idempotencyKey") or f"synth-s{plan['seed']}-r{plan['runId']}-act-{idx:03d}"
 
@@ -778,7 +858,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                     "bookingId": created_bookings[act["bookingKey"]],
                     "carerId": created_carers[act["carerKey"]],
                 },
-                bearer_token=org0_token,
+                bearer_token=token,
                 extra_headers={"Idempotency-Key": idem_key},
             )
         elif action_name == "pullout":
@@ -790,7 +870,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                     "carerId": created_carers[act["carerKey"]],
                     "pulloutReason": "Synthetic lifecycle pullout",
                 },
-                bearer_token=org0_token,
+                bearer_token=token,
                 extra_headers={"Idempotency-Key": idem_key},
             )
         elif action_name == "cancel":
@@ -798,7 +878,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                 "POST",
                 f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/cancel",
                 {"cancellationReason": "Synthetic lifecycle cancellation"},
-                bearer_token=org0_token,
+                bearer_token=token,
             )
         elif action_name == "submit_worked_hours":
             shift = next(b["payload"] for b in plan["bookings"] if b["key"] == act["bookingKey"])
@@ -806,21 +886,21 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                 "POST",
                 f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/worked-hours",
                 {"actualStartTime": shift["startTime"], "actualEndTime": shift["endTime"], "breakMinutes": 30},
-                bearer_token=org0_token,
+                bearer_token=token,
             )
         elif action_name == "complete":
             code, body = http_json(
                 "POST",
                 f"{urls.booking}/api/bookings/{created_bookings[act['bookingKey']]}/complete",
                 None,
-                bearer_token=org0_token,
+                bearer_token=token,
             )
         elif action_name == "suspend_carer":
             code, body = http_json(
                 "PUT",
                 f"{urls.carer}/api/carers/{created_carers[act['carerKey']]}/status",
                 {"status": "SUSPENDED", "reason": "Synthetic edge-case compliance hold"},
-                bearer_token=org0_token,
+                bearer_token=token,
             )
         else:
             raise RuntimeError(f"Unsupported action in plan: {action_name}")
@@ -869,10 +949,22 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
     }
 
 
-def extract_page_ids(body: Any, id_field: str) -> set[str] | None:
-    if not isinstance(body, dict) or not isinstance(body.get("content"), list):
-        return None
-    return {str(item[id_field]) for item in body["content"] if isinstance(item, dict) and id_field in item}
+def read_eligible_shift_ids(read_api_url: str, carer_id: str, token: str) -> set[str] | None:
+    """Reads every page, because repeated runs with one seed add shifts to the same organisations."""
+    ids: set[str] = set()
+    page = 0
+    while True:
+        code, body = http_json(
+            "GET",
+            f"{read_api_url}/api/read/carer/{carer_id}/eligible-shifts?size=100&page={page}",
+            bearer_token=token,
+        )
+        if code != 200 or not isinstance(body, dict) or not isinstance(body.get("content"), list):
+            return None
+        ids.update(str(item["bookingId"]) for item in body["content"] if "bookingId" in item)
+        if not body["content"] or body.get("last", True):
+            return ids
+        page += 1
 
 
 def verify_projections(
@@ -907,50 +999,41 @@ def verify_projections(
 
     deadline = time.monotonic() + poll_timeout_seconds
     while time.monotonic() < deadline:
-        c_p, b_p = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_primary}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_n, b_n = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_narrow}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_h, b_h = http_json("GET", f"{urls.read_api}/api/read/carer/{hca_ctrl}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_v, b_v = http_json("GET", f"{urls.read_api}/api/read/carer/{visa_none}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_o, b_o = http_json("GET", f"{urls.read_api}/api/read/carer/{oxford_rn}/eligible-shifts?size=100", bearer_token=org0_token)
-
-        if all(code == 200 for code in (c_p, c_n, c_h, c_v, c_o)):
-            ids_p = extract_page_ids(b_p, "bookingId")
-            ids_n = extract_page_ids(b_n, "bookingId")
-            ids_h = extract_page_ids(b_h, "bookingId")
-            ids_v = extract_page_ids(b_v, "bookingId")
-            ids_o = extract_page_ids(b_o, "bookingId")
-            if None not in (ids_p, ids_n, ids_h, ids_v, ids_o):
-                assert ids_p is not None and ids_n is not None and ids_h is not None and ids_v is not None and ids_o is not None
-                if (
-                    # Primary London RN matches London + Watford (~15.3mi), excludes Oxford (>50mi) & HCA
-                    london_rn_shift in ids_p
-                    and watford_rn_shift in ids_p
-                    and oxford_rn_shift not in ids_p
-                    and london_hca_shift not in ids_p
-                    # Narrow-radius London RN (10mi) matches London (positive control), soft-excluded from Watford (~15.3mi)
-                    and london_rn_shift in ids_n
-                    and watford_rn_shift not in ids_n
-                    # HCA matches HCA shift (positive control), excluded from RN shifts
-                    and london_hca_shift in ids_h
-                    and london_rn_shift not in ids_h
-                    # Oxford RN matches Oxford shift (positive control), hard-excluded from London shifts (>50mi)
-                    and oxford_rn_shift in ids_o
-                    and london_rn_shift not in ids_o
-                    # WorkAuthorization.NONE carer has projected CarerData (200) with 0 eligible shifts
-                    and len(ids_v) == 0
-                ):
-                    return {
-                        "ran": True,
-                        "passed": True,
-                        "missingProjectionStatus": missing_code,
-                        "verifiedPositiveControls": [
-                            "ctrl_rn_primary",
-                            "ctrl_rn_narrow_radius",
-                            "ctrl_hca",
-                            "ctrl_oxford_rn",
-                            "ctrl_visa_ineligible",
-                        ],
-                    }
+        ids_p, ids_n, ids_h, ids_v, ids_o = (
+            read_eligible_shift_ids(urls.read_api, carer_id, org0_token)
+            for carer_id in (rn_primary, rn_narrow, hca_ctrl, visa_none, oxford_rn)
+        )
+        if ids_p is not None and ids_n is not None and ids_h is not None and ids_v is not None and ids_o is not None:
+            if (
+                # Primary London RN matches London + Watford (~15.3mi), excludes Oxford (>50mi) & HCA
+                london_rn_shift in ids_p
+                and watford_rn_shift in ids_p
+                and oxford_rn_shift not in ids_p
+                and london_hca_shift not in ids_p
+                # Narrow-radius London RN (10mi) matches London (positive control), soft-excluded from Watford (~15.3mi)
+                and london_rn_shift in ids_n
+                and watford_rn_shift not in ids_n
+                # HCA matches HCA shift (positive control), excluded from RN shifts
+                and london_hca_shift in ids_h
+                and london_rn_shift not in ids_h
+                # Oxford RN matches Oxford shift (positive control), hard-excluded from London shifts (>50mi)
+                and oxford_rn_shift in ids_o
+                and london_rn_shift not in ids_o
+                # WorkAuthorization.NONE carer has projected CarerData (200) with 0 eligible shifts
+                and len(ids_v) == 0
+            ):
+                return {
+                    "ran": True,
+                    "passed": True,
+                    "missingProjectionStatus": missing_code,
+                    "verifiedPositiveControls": [
+                        "ctrl_rn_primary",
+                        "ctrl_rn_narrow_radius",
+                        "ctrl_hca",
+                        "ctrl_oxford_rn",
+                        "ctrl_visa_ineligible",
+                    ],
+                }
         time.sleep(0.5)
 
     raise RuntimeError(
@@ -970,8 +1053,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--organisations", type=int, default=2)
     parser.add_argument("--facilities-per-org", type=int, default=2)
-    parser.add_argument("--carers", type=int, default=12)
-    parser.add_argument("--bookings", type=int, default=16)
+    parser.add_argument("--carers", type=int, default=40)
+    parser.add_argument("--bookings", type=int, default=100)
+    parser.add_argument(
+        "--assigned",
+        type=int,
+        default=None,
+        help="Shifts that end up with a carer booked, in the assignments scenario (default: 30%% of --bookings)",
+    )
     parser.add_argument(
         "--scenario",
         action="append",
@@ -1017,6 +1106,7 @@ def main(argv: list[str] | None = None) -> int:
             facilities_per_org=args.facilities_per_org,
             carers=args.carers,
             bookings=args.bookings,
+            assigned=args.assigned,
             scenarios=args.scenario,
             base_time=anchor,
             completion_day=completion_day,
@@ -1036,9 +1126,18 @@ def main(argv: list[str] | None = None) -> int:
             "facilities": sum(len(o["facilities"]) for o in plan["organisations"]),
             "carers": len(plan["carers"]),
             "bookings": len(plan["bookings"]),
+            "assigned": count_booked(plan["actions"]),
             "actions": len(plan["actions"]),
         },
     }
+
+    wanted = plan["assignedWanted"]
+    if wanted is not None and summary["counts"]["assigned"] != wanted:
+        print(
+            f"[WARN] {summary['counts']['assigned']} shifts will have a carer booked, not {wanted}. "
+            "The fixed scenarios always book a few; for more, raise --carers so that someone fits every shift.",
+            file=sys.stderr,
+        )
 
     if args.dry_run:
         print(json.dumps(summary, indent=2))
@@ -1066,7 +1165,8 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.output).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     print(
-        f"[OK] Generated {len(manifest['carers'])} carers, {len(manifest['bookings'])} bookings, "
+        f"[OK] Generated {len(manifest['carers'])} carers, {len(manifest['bookings'])} bookings "
+        f"({summary['counts']['assigned']} with a carer booked), "
         f"{len(manifest['actions'])} scenario actions (seed={manifest['seed']}, verify={manifest['verification'].get('ran', False)})."
     )
     return 0

@@ -220,6 +220,56 @@ class GenerateSyntheticDataTest(unittest.TestCase):
         self.assertEqual(0, exit_code)
         self.assertEqual([None], captured_completion_days)
 
+    def test_default_run_books_suitable_carers_on_30_of_100_shifts(self) -> None:
+        for seed in range(1, 31):
+            with self.subTest(seed=seed):
+                plan = gen.build_plan(seed=seed)
+                self.assertEqual(100, len(plan["bookings"]))
+                self.assertEqual(30, gen.count_booked(plan["actions"]))
+
+        carers = {c["key"]: c for c in plan["carers"]}
+        bookings = {b["key"]: b for b in plan["bookings"]}
+        diary: dict[str, list[tuple[str, str]]] = {}
+        pool_actions = [a for a in plan["actions"] if "orgIndex" in a]
+        self.assertEqual({0, 1}, {a["orgIndex"] for a in pool_actions})
+        for act in pool_actions:
+            carer, booking = carers[act["carerKey"]], bookings[act["bookingKey"]]
+            person, shift = carer["payload"], booking["payload"]
+            self.assertFalse(act["carerKey"].startswith("ctrl_") or act["bookingKey"].startswith("ctrl_"))
+            self.assertEqual(act["orgIndex"], booking["orgIndex"])
+            self.assertEqual(person["organisationId"], shift["organisationId"])
+            self.assertEqual(person["grade"], shift["grade"])
+            self.assertLessEqual(set(shift["requiredQualifications"]), set(person["qualifications"]))
+            self.assertLessEqual(
+                gen.haversine_miles(person["latitude"], person["longitude"], shift["latitude"], shift["longitude"]),
+                person["maxTravelDistance"] or 50,
+            )
+            for start, end in diary.setdefault(act["carerKey"], []):
+                self.assertTrue(shift["endTime"] <= start or end <= shift["startTime"])
+            diary[act["carerKey"]].append((shift["startTime"], shift["endTime"]))
+
+    def test_number_of_booked_shifts_can_be_chosen(self) -> None:
+        self.assertEqual(50, gen.count_booked(gen.build_plan(assigned=50)["actions"]))
+        self.assertEqual(3, gen.count_booked(gen.build_plan(assigned=0)["actions"]))  # The fixed scenarios
+        self.assertEqual(0, gen.count_booked(gen.build_plan(scenarios=["baseline"])["actions"]))
+        for bad in (-1, 101):
+            with self.assertRaises(ValueError):
+                gen.build_plan(assigned=bad)
+        with self.assertRaisesRegex(ValueError, "assignments"):
+            gen.build_plan(assigned=10, scenarios=["baseline"])
+
+    def test_verification_reads_every_page(self) -> None:
+        pages = [["a", "b"], ["c"]]
+
+        def answer(_method: str, url: str, **_kwargs: object) -> tuple[int, object]:
+            number = int(url.rsplit("page=", 1)[1])
+            return 200, {"content": [{"bookingId": i} for i in pages[number]], "last": number == len(pages) - 1}
+
+        with mock.patch.object(gen, "http_json", side_effect=answer):
+            self.assertEqual({"a", "b", "c"}, gen.read_eligible_shift_ids("http://127.0.0.1:8004", "x", "t"))
+        with mock.patch.object(gen, "http_json", return_value=(404, {})):
+            self.assertIsNone(gen.read_eligible_shift_ids("http://127.0.0.1:8004", "x", "t"))
+
     def test_dry_run_exits_zero_and_writes_token_free_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = Path(tmpdir) / "summary.json"
