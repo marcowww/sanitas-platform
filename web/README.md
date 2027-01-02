@@ -40,6 +40,7 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 | Invite a matching carer, or anyone in the organisation | Give up a shift before it starts |
 | See invitations and their status, withdraw one | Accept or decline an invitation |
 | Approve hours, or change them with a reason | Browse open shifts by distance |
+| See who waits for an answer, accept or decline them, or decline them to invite someone else | |
 | Remove a carer, cancel a shift | Set how far they will travel |
 | Choose how carers take shifts and the time limits, for a care home or the organisation | Take or apply for a shift, follow the request, withdraw it |
 
@@ -61,9 +62,10 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 
 ## Known limitations
 
-- Taking shifts is switched off in the services until #80 is finished, so carers see "Invitation only". Managers have no
-  screens for answering requests yet (#168). The settings can already be saved, and the page says that they don't apply
+- Taking shifts is switched off in the services until #80 is finished, so carers see "Invitation only". The settings can already be saved, and the page says that they don't apply
   yet. Remove that message when the feature is switched on.
+- A request shows the carer's role, needed qualifications and place. Distance, earlier shifts at the home and a new
+  overlap aren't shown yet. Overlaps are checked when the manager accepts.
 - When a carer doesn't meet the requirements of a shift, the services don't say which one is missing.
 - A shift that is held for someone else, or to which someone was invited, looks the same to other carers: "isn't open
   right now".

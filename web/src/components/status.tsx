@@ -1,4 +1,4 @@
-import type { Booking, Invitation, InvitationStatus } from '../api/types'
+import type { Booking, Invitation, InvitationStatus, ShiftRequest, ShiftRequestResult } from '../api/types'
 import { isPast } from '../lib/time'
 import { Badge } from './ui'
 
@@ -32,4 +32,17 @@ export function InvitationBadge({ invitation, shiftClosed }: { invitation: Invit
   if (isWaiting(invitation) && shiftClosed) return <Badge tone="off">No longer needed</Badge>
   const [tone, text] = INVITATION[overdue ? 'EXPIRED' : invitation.status]
   return <Badge tone={tone}>{text}</Badge>
+}
+
+export const isOngoing = (request: ShiftRequestResult) => request.state === 'WAITING' || request.state === 'CHOSEN'
+
+export function RequestBadge({ request }: { request: ShiftRequest }) {
+  switch (request.state) {
+    case 'ACCEPTED': return <Badge tone="booked">Accepted</Badge>
+    case 'DECLINED': return <Badge tone="off">Declined</Badge>
+    case 'WITHDRAWN': return <Badge tone="off">Withdrawn</Badge>
+    case 'EXPIRED': return <Badge tone="off">Not answered</Badge>
+    case 'CLOSED': return <Badge tone="off">Closed</Badge>
+    default: return <Badge tone="attention">{request.state === 'WAITING' && request.beingReserved ? 'Not held yet' : 'Waiting for an answer'}</Badge>
+  }
 }

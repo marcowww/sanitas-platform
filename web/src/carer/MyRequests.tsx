@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ShiftRequest } from '../api/types'
 import { useApi } from '../auth/session'
+import { isOngoing, RequestBadge } from '../components/status'
 import { ActionNotice, Load, Pager, pounds, readable, ShiftTime } from '../components/ui'
 import { type Action, useAction } from '../lib/useAction'
 import { useLoad } from '../lib/useLoad'
-import { isOngoing, RequestBadge, RequestProgress, REQUEST_REASONS, WithdrawButton } from './requests'
+import { RequestProgress, REQUEST_REASONS, WithdrawButton } from './requests'
 
 export function MyRequests() {
   const api = useApi()

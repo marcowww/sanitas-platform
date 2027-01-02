@@ -8,6 +8,7 @@ import { MyShifts } from './carer/MyShifts'
 import { OpenShifts } from './carer/OpenShifts'
 import { Profile } from './carer/Profile'
 import { NewShift } from './manager/NewShift'
+import { RequestList } from './manager/RequestList'
 import { ShiftDetail } from './manager/ShiftDetail'
 import { ShiftList } from './manager/ShiftList'
 import { ShiftSettings } from './manager/ShiftSettings'
@@ -27,10 +28,11 @@ export function App() {
       <Route path="*" element={<Navigate to="/my-shifts" replace />} />
     </Shell>
   ) : (
-    <Shell key={persona.subject} kind="manager" links={[['/shifts', 'Shifts'], ['/settings', 'Settings']]}>
+    <Shell key={persona.subject} kind="manager" links={[['/shifts', 'Shifts'], ['/requests', 'Requests'], ['/settings', 'Settings']]}>
       <Route path="/shifts" element={<ShiftList />} />
       <Route path="/shifts/new" element={<NewShift />} />
       <Route path="/shifts/:id" element={<ShiftDetail />} />
+      <Route path="/requests" element={<RequestList />} />
       <Route path="/settings" element={<ShiftSettings />} />
       <Route path="*" element={<Navigate to="/shifts" replace />} />
     </Shell>

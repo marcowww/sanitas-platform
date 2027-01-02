@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { ShiftRequest, ShiftRequestCloseReason, ShiftRequestResult } from '../api/types'
 import { useApi } from '../auth/session'
-import { Badge, Moment } from '../components/ui'
-import { formatClock, formatDay, formatTimeLeft, isPast } from '../lib/time'
+import { isOngoing } from '../components/status'
+import { Moment, TimeLeft } from '../components/ui'
+import { formatClock, formatDay } from '../lib/time'
 import type { Action } from '../lib/useAction'
 
 /** Why a carer can't take a shift or withdraw a request, said to that carer. */
@@ -31,8 +32,6 @@ const CLOSED: Record<ShiftRequestCloseReason, string> = {
   INTERRUPTED: "Something went wrong while your time was being reserved, so the shift wasn't held for you. You can ask again.",
 }
 
-export const isOngoing = (request: ShiftRequestResult) => request.state === 'WAITING' || request.state === 'CHOSEN'
-
 function ending(request: ShiftRequestResult & Partial<ShiftRequest>) {
   switch (request.state) {
     case 'ACCEPTED': return 'The care home accepted your request.'
@@ -51,17 +50,6 @@ export function describe(result: ShiftRequestResult) {
   if (result.state === 'WAITING' && result.beingReserved) return "We're still reserving your time. The shift isn't held for you yet."
   const done = result.way === 'HOLD' ? 'The shift is held for you.' : 'You applied for this shift.'
   return `${done} You're not booked yet: the care home has until ${formatDay(result.deadline)}, ${formatClock(result.deadline)} to answer.`
-}
-
-export function RequestBadge({ request }: { request: ShiftRequest }) {
-  switch (request.state) {
-    case 'ACCEPTED': return <Badge tone="booked">Accepted</Badge>
-    case 'DECLINED': return <Badge tone="off">Declined</Badge>
-    case 'WITHDRAWN': return <Badge tone="off">Withdrawn</Badge>
-    case 'EXPIRED': return <Badge tone="off">Not answered</Badge>
-    case 'CLOSED': return <Badge tone="off">Closed</Badge>
-    default: return <Badge tone="attention">{request.state === 'WAITING' && request.beingReserved ? 'Not held yet' : 'Waiting for an answer'}</Badge>
-  }
 }
 
 /** What happens now, or how it ended. `onChange` asks the service again. */
@@ -89,32 +77,6 @@ export function RequestProgress({ request, onChange }: { request: ShiftRequest; 
       <p>The care home has until <Moment at={request.deadline} /> to answer. <TimeLeft until={request.deadline} onEnd={onChange} /></p>
     </>
   )
-}
-
-/** The browser's clock can be a little ahead of the service, so once is not enough. */
-const CHECKS_AFTER_END = 3
-
-/** Counts down to the service's end time. At zero it asks the service instead of guessing. */
-function TimeLeft({ until, onEnd }: { until: string; onEnd: () => void }) {
-  const [, tick] = useState(0)
-  const checks = useRef(0)
-  const ended = useRef(onEnd)
-  ended.current = onEnd
-  useEffect(() => {
-    checks.current = 0
-    const timer = setInterval(() => {
-      if (isPast(until)) {
-        checks.current++
-        ended.current()
-        if (checks.current === CHECKS_AFTER_END) clearInterval(timer)
-      }
-      tick((n) => n + 1)
-    }, 10_000)
-    return () => clearInterval(timer)
-  }, [until])
-  if (!isPast(until)) return <strong>{formatTimeLeft(until)} left.</strong>
-  if (checks.current < CHECKS_AFTER_END) return <strong>The time is up. Checking what happened…</strong>
-  return <><strong>The time is up.</strong> <button type="button" className="link" onClick={onEnd}>Check again</button></>
 }
 
 export function WithdrawButton({ request, action }: { request: ShiftRequest; action: Action }) {

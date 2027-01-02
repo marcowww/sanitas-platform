@@ -8,6 +8,7 @@ import { useLoad } from '../lib/useLoad'
 const TABS: [string, BookingStatus | undefined][] = [
   ['All', undefined],
   ['Open', 'OPEN'],
+  ['Held', 'HELD'],
   ['Booked', 'BOOKED'],
   ['Completed', 'COMPLETED'],
   ['Cancelled', 'CANCELLED'],

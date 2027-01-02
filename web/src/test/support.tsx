@@ -68,7 +68,7 @@ export function fakeApi(answers: Partial<Api> = {}) {
     'bookings', 'booking', 'createBooking', 'submitHours', 'approveHours', 'assignCarer', 'removeCarer', 'cancelBooking',
     'carer', 'carers', 'setTravelDistance', 'carerName', 'eligibleCarers', 'eligibleShifts', 'invite', 'shiftInvitations',
     'carerInvitations', 'answerInvitation', 'withdrawInvitation', 'shiftSettings', 'saveShiftSettings',
-    'takeShift', 'withdrawRequest', 'shiftRequests', 'shiftRequestOptions',
+    'takeShift', 'withdrawRequest', 'acceptRequest', 'declineRequest', 'shiftRequests', 'shiftRequestOptions',
   ]
   return Object.fromEntries(
     names.map((name) => [name, vi.fn((answers[name] ?? (() => Promise.reject(refused(500, { title: `Unexpected ${name}` })))) as never)]),
