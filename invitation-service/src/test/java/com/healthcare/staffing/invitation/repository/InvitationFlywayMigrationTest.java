@@ -36,8 +36,8 @@ class InvitationFlywayMigrationTest {
                     .migrate();
 
             assertTrue(result.success);
-            assertEquals(3, result.migrationsExecuted);
-            assertEquals("3", result.targetSchemaVersion);
+            assertEquals(5, result.migrationsExecuted);
+            assertEquals("5", result.targetSchemaVersion);
 
             UUID invitationId = UUID.randomUUID();
             UUID orgId = UUID.randomUUID();
@@ -63,7 +63,7 @@ class InvitationFlywayMigrationTest {
                 }
 
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "SELECT status, offered_hourly_rate, version, invited_by FROM invitations WHERE id = ?")) {
+                        "SELECT status, offered_hourly_rate, version, invited_by, shift_terms_version, lock_synced, lock_release_pending FROM invitations WHERE id = ?")) {
                     ps.setObject(1, invitationId);
                     try (ResultSet rs = ps.executeQuery()) {
                         assertTrue(rs.next());
@@ -71,7 +71,36 @@ class InvitationFlywayMigrationTest {
                         assertEquals(new java.math.BigDecimal("38.50"), rs.getBigDecimal("offered_hourly_rate"));
                         assertEquals(0L, rs.getLong("version"));
                         assertEquals("fm-sub-1", rs.getString("invited_by"));
+                        assertNull(rs.getObject("shift_terms_version"));
+                        assertFalse(rs.getBoolean("lock_synced"));
+                        assertFalse(rs.getBoolean("lock_release_pending"));
                     }
+                }
+
+                // PREPARING and ABORTED internal statuses are allowed by chk_invitations_status (V4)
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, shift_terms_version, lock_synced, lock_release_pending, expires_at, invited_by, created_at) " +
+                        "VALUES (?, ?, ?, ?, ?, 'PREPARING', 38.50, 2, FALSE, FALSE, ?, 'fm-sub-1', ?)")) {
+                    ps.setObject(1, UUID.randomUUID());
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setObject(4, UUID.randomUUID());
+                    ps.setObject(5, carerId);
+                    ps.setTimestamp(6, expiresAt);
+                    ps.setTimestamp(7, createdAt);
+                    assertEquals(1, ps.executeUpdate());
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, lock_synced, lock_release_pending, expires_at, invited_by, created_at) " +
+                        "VALUES (?, ?, ?, ?, ?, 'ABORTED', 38.50, FALSE, TRUE, ?, 'fm-sub-1', ?)")) {
+                    ps.setObject(1, UUID.randomUUID());
+                    ps.setObject(2, orgId);
+                    ps.setObject(3, facilityId);
+                    ps.setObject(4, UUID.randomUUID());
+                    ps.setObject(5, carerId);
+                    ps.setTimestamp(6, expiresAt);
+                    ps.setTimestamp(7, createdAt);
+                    assertEquals(1, ps.executeUpdate());
                 }
 
                 // The offered rate must hold anything booking-service can store (NUMERIC(38,2))
@@ -160,6 +189,59 @@ class InvitationFlywayMigrationTest {
                         ps.executeUpdate();
                     }
                 });
+            }
+        } finally {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void upgradingFromV3MarksPreExistingPendingRowsForLockBackfill() throws Exception {
+        SingleConnectionDataSource ds = newIsolatedH2PostgresDataSource("invitation_upgrade_v3");
+        try {
+            Flyway.configure()
+                    .dataSource(ds)
+                    .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                    .target("3")
+                    .load()
+                    .migrate();
+
+            UUID existingId = UUID.randomUUID();
+            Timestamp createdAt = Timestamp.from(Instant.parse("2027-05-01T08:00:00Z"));
+            Timestamp expiresAt = Timestamp.from(Instant.parse("2027-05-02T08:00:00Z"));
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                         "INSERT INTO invitations (id, organisation_id, facility_id, booking_id, carer_id, status, offered_hourly_rate, expires_at, invited_by, created_at) " +
+                         "VALUES (?, ?, ?, ?, ?, 'PENDING', 40.00, ?, 'fm-sub-1', ?)")) {
+                ps.setObject(1, existingId);
+                ps.setObject(2, UUID.randomUUID());
+                ps.setObject(3, UUID.randomUUID());
+                ps.setObject(4, UUID.randomUUID());
+                ps.setObject(5, UUID.randomUUID());
+                ps.setTimestamp(6, expiresAt);
+                ps.setTimestamp(7, createdAt);
+                assertEquals(1, ps.executeUpdate());
+            }
+
+            MigrateResult upgrade = Flyway.configure()
+                    .dataSource(ds)
+                    .locations("classpath:db/migration", "classpath:db/vendor/h2")
+                    .load()
+                    .migrate();
+            assertTrue(upgrade.success);
+            assertEquals("5", upgrade.targetSchemaVersion);
+
+            try (Connection conn = ds.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(
+                         "SELECT status, lock_synced, lock_release_pending, shift_terms_version FROM invitations WHERE id = ?")) {
+                ps.setObject(1, existingId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    assertTrue(rs.next());
+                    assertEquals("PENDING", rs.getString("status"));
+                    assertFalse(rs.getBoolean("lock_synced"));
+                    assertFalse(rs.getBoolean("lock_release_pending"));
+                    assertNull(rs.getObject("shift_terms_version"));
+                }
             }
         } finally {
             ds.destroy();

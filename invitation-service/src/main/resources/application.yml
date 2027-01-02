@@ -20,6 +20,12 @@ spring:
             client-secret: ${INVITATION_OAUTH2_CLIENT_SECRET:local-dev-invitation-secret}
             authorization-grant-type: client_credentials
             scope: internal:invitation-assign
+          invitation-lock-m2m:
+            provider: sanitas-oidc
+            client-id: ${INVITATION_OAUTH2_CLIENT_ID:invitation-service}
+            client-secret: ${INVITATION_OAUTH2_CLIENT_SECRET:local-dev-invitation-secret}
+            authorization-grant-type: client_credentials
+            scope: internal:invitation-lock
         provider:
           sanitas-oidc:
             token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/token}
@@ -97,7 +103,10 @@ sanitas:
   invitations:
     max-pending-per-shift: ${INVITATION_MAX_PENDING_PER_SHIFT:20}
     default-expiry-hours: ${INVITATION_DEFAULT_EXPIRY_HOURS:24}
+    preparing-timeout-seconds: ${INVITATION_PREPARING_TIMEOUT_SECONDS:60}
     expiry-poll-interval-ms: ${INVITATION_EXPIRY_POLL_INTERVAL_MS:60000}
+    lock-maintenance-poll-interval-ms: ${INVITATION_LOCK_MAINTENANCE_POLL_INTERVAL_MS:30000}
+    lock-maintenance-batch-size: ${INVITATION_LOCK_MAINTENANCE_BATCH_SIZE:50}
     expiry-job:
       enabled: ${INVITATION_EXPIRY_JOB_ENABLED:true}
   kafka:

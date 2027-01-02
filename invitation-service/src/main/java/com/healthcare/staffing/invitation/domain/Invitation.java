@@ -54,6 +54,15 @@ public class Invitation {
     @Column(name = "shift_location", length = 255, updatable = false)
     private String shiftLocation;
 
+    @Column(name = "shift_terms_version", updatable = false)
+    private Long shiftTermsVersion;
+
+    @Column(name = "lock_synced", nullable = false)
+    private boolean lockSynced;
+
+    @Column(name = "lock_release_pending", nullable = false)
+    private boolean lockReleasePending;
+
     @Column(name = "message", length = 1000)
     private String message;
 
@@ -104,13 +113,46 @@ public class Invitation {
             Instant expiresAt,
             String invitedBy,
             Instant createdAt) {
+        this(
+                id,
+                organisationId,
+                facilityId,
+                bookingId,
+                carerId,
+                InvitationStatus.PENDING,
+                offeredHourlyRate,
+                null,
+                message,
+                softExclusionReasons,
+                expiresAt,
+                invitedBy,
+                createdAt);
+    }
+
+    private Invitation(
+            UUID id,
+            UUID organisationId,
+            UUID facilityId,
+            UUID bookingId,
+            UUID carerId,
+            InvitationStatus status,
+            BigDecimal offeredHourlyRate,
+            Long shiftTermsVersion,
+            String message,
+            List<String> softExclusionReasons,
+            Instant expiresAt,
+            String invitedBy,
+            Instant createdAt) {
         this.id = id;
         this.organisationId = organisationId;
         this.facilityId = facilityId;
         this.bookingId = bookingId;
         this.carerId = carerId;
-        this.status = InvitationStatus.PENDING;
+        this.status = status;
         this.offeredHourlyRate = offeredHourlyRate;
+        this.shiftTermsVersion = shiftTermsVersion;
+        this.lockSynced = false;
+        this.lockReleasePending = false;
         this.message = message;
         this.softExclusionReasons = softExclusionReasons == null
                 ? new ArrayList<>()
@@ -118,6 +160,35 @@ public class Invitation {
         this.expiresAt = expiresAt;
         this.invitedBy = invitedBy;
         this.createdAt = createdAt;
+    }
+
+    public static Invitation preparing(
+            UUID id,
+            UUID organisationId,
+            UUID facilityId,
+            UUID bookingId,
+            UUID carerId,
+            BigDecimal offeredHourlyRate,
+            long shiftTermsVersion,
+            String message,
+            List<String> softExclusionReasons,
+            Instant expiresAt,
+            String invitedBy,
+            Instant createdAt) {
+        return new Invitation(
+                id,
+                organisationId,
+                facilityId,
+                bookingId,
+                carerId,
+                InvitationStatus.PREPARING,
+                offeredHourlyRate,
+                shiftTermsVersion,
+                message,
+                softExclusionReasons,
+                expiresAt,
+                invitedBy,
+                createdAt);
     }
 
     public UUID getId() { return id; }
@@ -163,4 +234,10 @@ public class Invitation {
     public Instant getShiftStartTime() { return shiftStartTime; }
     public Instant getShiftEndTime() { return shiftEndTime; }
     public String getShiftLocation() { return shiftLocation; }
+    public Long getShiftTermsVersion() { return shiftTermsVersion; }
+    public long effectiveShiftTermsVersion() { return shiftTermsVersion == null ? 0L : shiftTermsVersion; }
+    public boolean isLockSynced() { return lockSynced; }
+    public void setLockSynced(boolean lockSynced) { this.lockSynced = lockSynced; }
+    public boolean isLockReleasePending() { return lockReleasePending; }
+    public void setLockReleasePending(boolean lockReleasePending) { this.lockReleasePending = lockReleasePending; }
 }
