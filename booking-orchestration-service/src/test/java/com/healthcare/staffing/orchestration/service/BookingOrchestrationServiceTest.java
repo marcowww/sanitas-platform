@@ -159,7 +159,7 @@ class BookingOrchestrationServiceTest {
         verify(bookingServiceClient).reconcilePulloutCarer(
                 eq(bookingId), eq(carerId), anyString(),
                 eq(clientKey + ":rollback-pullout"), eq(clientKey + ":book"));
-        verify(carerServiceClient, never()).blockAvailability(any(), any(), any(), any(), any());
+        verify(carerServiceClient, never()).blockAvailability(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -189,7 +189,7 @@ class BookingOrchestrationServiceTest {
         verify(bookingServiceClient).reconcilePulloutCarer(
                 eq(bookingId), eq(carerId), anyString(),
                 eq(clientKey + ":rollback-pullout"), eq(clientKey + ":book"));
-        verify(carerServiceClient, never()).blockAvailability(any(), any(), any(), any(), any());
+        verify(carerServiceClient, never()).blockAvailability(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -224,7 +224,7 @@ class BookingOrchestrationServiceTest {
                         bookingSummary(bookingId, "BOOKED", carerId));
         doThrow(new ServiceTokenAcquisitionException("Transient IdP error", null))
                 .when(carerServiceClient)
-                .blockAvailability(carerId, bookingId, START, END, clientKey + ":block");
+                .blockAvailability(carerId, bookingId, START, END, clientKey + ":block", clientKey + ":book");
 
         ServiceTokenAcquisitionException ex = assertThrows(
                 ServiceTokenAcquisitionException.class,
@@ -348,7 +348,7 @@ class BookingOrchestrationServiceTest {
         assertDoesNotThrow(
                 () -> orchestrationService.assignCarerToBooking(adminPrincipal(), bookingId, carerId, "replay"));
 
-        verify(carerServiceClient).blockAvailability(carerId, bookingId, START, END, "replay:block");
+        verify(carerServiceClient).blockAvailability(carerId, bookingId, START, END, "replay:block", "replay:book");
         verify(bookingServiceClient, never()).reconcilePulloutCarer(any(), any(), any(), any(), any());
     }
 
@@ -369,7 +369,8 @@ class BookingOrchestrationServiceTest {
 
         assertEquals(409, ex.getStatusCode());
         assertEquals(ConflictReasonCodes.SHIFT_NOT_OPEN, ex.getReasonCode());
-        verify(carerServiceClient).reconcileUnblockAvailability(carerId, bookingId, "race:rollback-unblock");
+        verify(carerServiceClient).reconcileUnblockAvailability(
+                carerId, bookingId, "race:rollback-unblock", "race:book");
     }
 
     @Test

@@ -171,9 +171,13 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
   - `POST /api/booking-orchestration/assign-carer` - Assign carer to booking with two-phase operation (not callable by a `CARER` directly)
   - `POST /api/booking-orchestration/cancel-booking` - Cancel a booking and release its availability block
   - `POST /api/booking-orchestration/remove-carer` - Remove carer from booking with rollback
+  - `POST /api/booking-orchestration/shift-requests` - Take a shift (direct claim, hold, or apply; `CARER` only)
+  - `POST /api/booking-orchestration/shift-requests/{id}/withdraw` - Withdraw a waiting shift request (`CARER` only)
+  - `POST /api/booking-orchestration/shift-requests/{id}/accept` - Accept a waiting shift request (`ORG_ADMIN` / `FACILITY_MANAGER`)
+  - `POST /api/booking-orchestration/shift-requests/{id}/decline` - Decline a waiting shift request (`ORG_ADMIN` / `FACILITY_MANAGER`)
 - **Features:**
   - Circuit breakers for service resilience
-  - Attempted compensation on failure
+  - Attempted compensation on failure and scheduled repair job for unfinished shift requests (using tokenized `X-Assignment-Token` block/unblock)
   - Carer availability blocking
   - End-to-end booking coordination
   - Dual-JWT forwarding (caller `Authorization` JWT + cached OAuth2 `client_credentials` `X-Service-Authorization` M2M JWT)
