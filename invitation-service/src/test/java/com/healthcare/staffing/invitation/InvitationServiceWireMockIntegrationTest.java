@@ -72,6 +72,8 @@ import java.util.UUID;
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -165,8 +167,36 @@ class InvitationServiceWireMockIntegrationTest {
         wireMock.resetAll();
         reset(kafkaTemplate);
         authorizedClientService.removeAuthorizedClient("invitation-assign-m2m", "invitation-service");
+        authorizedClientService.removeAuthorizedClient("invitation-lock-m2m", "invitation-service");
         idempotencyRecordRepository.deleteAll();
         invitationRepository.deleteAll();
+    }
+
+    private void stubOAuth2Tokens(String assignToken, String lockToken) {
+        if (assignToken != null) {
+            wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                    .withRequestBody(containing("internal%3Ainvitation-assign"))
+                    .willReturn(okJson("""
+                            {
+                              "access_token": "%s",
+                              "token_type": "Bearer",
+                              "expires_in": 3600,
+                              "scope": "internal:invitation-assign"
+                            }
+                            """.formatted(assignToken))));
+        }
+        if (lockToken != null) {
+            wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
+                    .withRequestBody(containing("internal%3Ainvitation-lock"))
+                    .willReturn(okJson("""
+                            {
+                              "access_token": "%s",
+                              "token_type": "Bearer",
+                              "expires_in": 3600,
+                              "scope": "internal:invitation-lock"
+                            }
+                            """.formatted(lockToken))));
+        }
     }
 
     @Test
@@ -175,7 +205,11 @@ class InvitationServiceWireMockIntegrationTest {
         UUID carerId = UUID.randomUUID();
         String fmJwt = jwtHelper.sign("fm-sub-it", ORG_A, List.of(FAC_1), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
         String carerJwt = jwtHelper.sign("carer-sub-it", ORG_A, List.of(), carerId, SanitasJwtClaims.ROLE_CARER);
+        String lockToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK);
 
+        stubOAuth2Tokens(null, lockToken);
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
+                .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
                 .willReturn(okJson("""
                         {
@@ -192,7 +226,8 @@ class InvitationServiceWireMockIntegrationTest {
                           "longitude": -0.1278,
                           "requiredQualifications": ["BLS"],
                           "status": "OPEN",
-                          "assignedCarerId": null
+                          "assignedCarerId": null,
+                          "termsVersion": 2
                         }
                         """.formatted(bookingId, ORG_A, FAC_1))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carerId))
@@ -242,6 +277,15 @@ class InvitationServiceWireMockIntegrationTest {
         wireMock.verify(1, getRequestedFor(urlEqualTo("/api/carers/" + carerId))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + fmJwt))
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo("corr-it-inv-1")));
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/invitation-locks/" + createdId))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + fmJwt))
+                .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo("Bearer " + lockToken))
+                .withHeader(CorrelationIds.HEADER_NAME, equalTo("corr-it-inv-1"))
+                .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
+                .withRequestBody(matchingJsonPath("$.carerId", equalTo(carerId.toString())))
+                .withRequestBody(matchingJsonPath("$.termsVersion", equalTo("2")))
+                .withRequestBody(matchingJsonPath("$.declineWaiting", equalTo("false"))));
+        assertTrue(invitationRepository.findById(UUID.fromString(createdId)).orElseThrow().isLockSynced());
 
         // Idempotent replay with same key returns same invitation ID without duplicate DB row or Kafka event
         MvcResult replay = mockMvc.perform(post("/api/invitations")
@@ -290,6 +334,11 @@ class InvitationServiceWireMockIntegrationTest {
         String fmJwt = jwtHelper.sign("fm-sub-it", ORG_A, List.of(FAC_1), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
         String carer1Jwt = jwtHelper.sign("carer-1-sub", ORG_A, List.of(), carer1Id, SanitasJwtClaims.ROLE_CARER);
         String m2mToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN);
+        String lockToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK);
+
+        stubOAuth2Tokens(m2mToken, lockToken);
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlPathMatching("/api/invitation-locks/.*/release"))
+                .willReturn(noContent()));
 
         Invitation inv1 = new Invitation(
                 UUID.randomUUID(), ORG_A, FAC_1, bookingId, carer1Id,
@@ -317,15 +366,6 @@ class InvitationServiceWireMockIntegrationTest {
                           "assignedCarerId": null
                         }
                         """.formatted(bookingId, ORG_A, FAC_1))));
-        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
-                .willReturn(okJson("""
-                        {
-                          "access_token": "%s",
-                          "token_type": "Bearer",
-                          "expires_in": 3600,
-                          "scope": "internal:invitation-assign"
-                        }
-                        """.formatted(m2mToken))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/booking-orchestration/assign-carer"))
                 .willReturn(okJson("""
                         {
@@ -347,7 +387,8 @@ class InvitationServiceWireMockIntegrationTest {
                 .andExpect(jsonPath("$.invitedBy").isEmpty());
 
         String expectedOrchKey = InvitationService.deriveOrchestratorAcceptKey(inv1.getId(), "it-accept-1");
-        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token")));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/oauth2/token"))
+                .withRequestBody(containing("internal%3Ainvitation-assign")));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + carer1Jwt))
                 .withHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER, equalTo("Bearer " + m2mToken))
@@ -355,6 +396,16 @@ class InvitationServiceWireMockIntegrationTest {
                 .withHeader(CorrelationIds.HEADER_NAME, equalTo("corr-it-accept-1"))
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.carerId", equalTo(carer1Id.toString()))));
+
+        // Lock release uses M2M-only internal:invitation-lock (no user JWT, no X-Service-Authorization)
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/invitation-locks/" + inv1.getId() + "/release"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/invitation-locks/" + inv2.getId() + "/release"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
+        assertFalse(invitationRepository.findById(inv1.getId()).orElseThrow().isLockReleasePending());
+        assertFalse(invitationRepository.findById(inv2.getId()).orElseThrow().isLockReleasePending());
 
         assertEquals(InvitationStatus.SUPERSEDED, invitationRepository.findById(inv2.getId()).orElseThrow().getStatus());
         verify(kafkaTemplate).send(eq("invitation-events"), eq(inv1.getId().toString()), any(InvitationAccepted.class));
@@ -515,16 +566,11 @@ class InvitationServiceWireMockIntegrationTest {
         String carer1Jwt = jwtHelper.sign("carer-1-sub", ORG_A, List.of(), carer1Id, SanitasJwtClaims.ROLE_CARER);
         String fmJwt = jwtHelper.sign("fm-sub-it", ORG_A, List.of(FAC_1), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
         String m2mToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_ASSIGN);
+        String lockToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK);
 
-        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/oauth2/token"))
-                .willReturn(okJson("""
-                        {
-                          "access_token": "%s",
-                          "token_type": "Bearer",
-                          "expires_in": 3600,
-                          "scope": "internal:invitation-assign"
-                        }
-                        """.formatted(m2mToken))));
+        stubOAuth2Tokens(m2mToken, lockToken);
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlPathMatching("/api/invitation-locks/.*/release"))
+                .willReturn(noContent()));
 
         // Finding 1 (real H2): BookingEventConsumer supersedes competitors WHILE /assign-carer is in flight;
         // ACCEPT must commit on its own transaction and still return 200 ACCEPTED.
@@ -756,6 +802,182 @@ class InvitationServiceWireMockIntegrationTest {
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/booking-orchestration/assign-carer"))
                 .withRequestBody(containing(missingBlockBookingId.toString())));
+    }
+
+    @Test
+    void realDatabaseCoversHeldShiftLockRefusalResumeAfterUncertainFailureStuckCleanupReleaseRetryAndBackfill() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID carerId = UUID.randomUUID();
+        String fmJwt = jwtHelper.sign("fm-sub-it", ORG_A, List.of(FAC_1), null, SanitasJwtClaims.ROLE_FACILITY_MANAGER);
+        String carerJwt = jwtHelper.sign("carer-sub-it", ORG_A, List.of(), carerId, SanitasJwtClaims.ROLE_CARER);
+        String lockToken = jwtHelper.signM2m("invitation-service", SanitasJwtClaims.SCOPE_INTERNAL_INVITATION_LOCK);
+
+        stubOAuth2Tokens(null, lockToken);
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + bookingId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-05-03T08:00:00Z",
+                          "endTime": "2027-05-03T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 40.00,
+                          "location": "London",
+                          "latitude": 51.5074,
+                          "longitude": -0.1278,
+                          "requiredQualifications": ["BLS"],
+                          "status": "HELD",
+                          "assignedCarerId": null,
+                          "termsVersion": 7
+                        }
+                        """.formatted(bookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carerId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "grade": "RN",
+                          "qualifications": ["BLS"],
+                          "location": "London",
+                          "latitude": 51.5150,
+                          "longitude": -0.1410,
+                          "visaStatus": "CITIZEN",
+                          "maxTravelDistance": 25,
+                          "status": "ACTIVE"
+                        }
+                        """.formatted(carerId, ORG_A))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/carers/" + carerId + "/availability/blocks"))
+                .willReturn(okJson("[]")));
+
+        // 1. HELD shift with declineWaiting=false -> 409 CARERS_WAITING removes PREPARING row + idempotency key
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
+                .willReturn(aResponse().withStatus(409)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":409,\"detail\":\"Carers are waiting\",\"reasonCode\":\"CARERS_WAITING\"}")));
+
+        mockMvc.perform(post("/api/invitations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-held-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s"
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARERS_WAITING));
+        assertEquals(0, invitationRepository.count());
+        assertEquals(0, idempotencyRecordRepository.count());
+
+        // 2. Uncertain 500 during lock acquisition leaves PREPARING hidden from reads & lists, then same key resumes to PENDING
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
+                .willReturn(aResponse().withStatus(500).withBody("{\"status\":500,\"detail\":\"Boom\"}")));
+
+        mockMvc.perform(post("/api/invitations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-resume-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "declineWaiting": true
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.outcome").value("UNKNOWN"));
+
+        assertEquals(1, invitationRepository.count());
+        Invitation preparing = invitationRepository.findAll().getFirst();
+        assertEquals(InvitationStatus.PREPARING, preparing.getStatus());
+
+        // PREPARING is invisible on GET, carer inbox, and shift list, and rejects respond/withdraw with 404
+        mockMvc.perform(get("/api/invitations/{id}", preparing.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/invitations/carer/{carerId}", carerId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carerJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get("/api/invitations/shift/{bookingId}", bookingId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(post("/api/invitations/{id}/respond", preparing.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + carerJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"ACCEPT\"}"))
+                .andExpect(status().isNotFound());
+
+        // Same Idempotency-Key resumes at Step 2 with original termsVersion=7 and declineWaiting=true -> 201 PENDING
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/invitation-locks/" + preparing.getId()))
+                .willReturn(noContent()));
+
+        mockMvc.perform(post("/api/invitations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-resume-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "declineWaiting": true
+                                }
+                                """.formatted(bookingId, carerId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(preparing.getId().toString()))
+                .andExpect(jsonPath("$.status").value("PENDING"));
+
+        wireMock.verify(2, putRequestedFor(urlEqualTo("/api/invitation-locks/" + preparing.getId()))
+                .withRequestBody(matchingJsonPath("$.termsVersion", equalTo("7")))
+                .withRequestBody(matchingJsonPath("$.declineWaiting", equalTo("true"))));
+        assertTrue(invitationRepository.findById(preparing.getId()).orElseThrow().isLockSynced());
+
+        // 3. Stuck PREPARING (>60s old): cleanup aborts DB + deletes idempotency record, retries failed release cleanly
+        Invitation stuck = invitationRepository.saveAndFlush(Invitation.preparing(
+                UUID.randomUUID(), ORG_A, FAC_1, UUID.randomUUID(), carerId,
+                new BigDecimal("40.00"), 1L, null, List.of(), FIXED_NOW.plusSeconds(7200),
+                "fm-sub-it", FIXED_NOW.minusSeconds(120)));
+        idempotencyRecordRepository.saveAndFlush(new com.healthcare.staffing.invitation.domain.InvitationIdempotencyRecord(
+                "it-stuck-key", "CREATE", stuck.getId(), "CREATE:fp", FIXED_NOW.minusSeconds(120)));
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/invitation-locks/" + stuck.getId() + "/release"))
+                .willReturn(aResponse().withStatus(503)));
+        assertEquals(1, invitationService.cleanupStuckPreparingInvitationsBatch());
+        assertEquals(InvitationStatus.ABORTED, invitationRepository.findById(stuck.getId()).orElseThrow().getStatus());
+        assertTrue(invitationRepository.findById(stuck.getId()).orElseThrow().isLockReleasePending());
+        assertTrue(idempotencyRecordRepository.findById("it-stuck-key").isEmpty());
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/invitation-locks/" + stuck.getId() + "/release"))
+                .willReturn(noContent()));
+        assertEquals(1, invitationService.retryPendingLockReleasesBatch());
+        assertFalse(invitationRepository.findById(stuck.getId()).orElseThrow().isLockReleasePending());
+        wireMock.verify(2, postRequestedFor(urlEqualTo("/api/invitation-locks/" + stuck.getId() + "/release"))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
+
+        // 4. Pre-existing PENDING row (lockSynced=false) is backfilled with M2M-only auth, termsVersion=null, declineWaiting=false
+        UUID legacyBookingId = UUID.randomUUID();
+        Invitation legacyPending = invitationRepository.saveAndFlush(new Invitation(
+                UUID.randomUUID(), ORG_A, FAC_1, legacyBookingId, carerId,
+                new BigDecimal("40.00"), null, List.of(), FIXED_NOW.plusSeconds(7200), "fm-sub-it", FIXED_NOW));
+        assertFalse(legacyPending.isLockSynced());
+
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/invitation-locks/" + legacyPending.getId()))
+                .willReturn(noContent()));
+
+        assertEquals(1, invitationService.backfillMissingInvitationLocksBatch());
+        assertTrue(invitationRepository.findById(legacyPending.getId()).orElseThrow().isLockSynced());
+        wireMock.verify(1, putRequestedFor(urlEqualTo("/api/invitation-locks/" + legacyPending.getId()))
+                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
+                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER)
+                .withRequestBody(matchingJsonPath("$.bookingId", equalTo(legacyBookingId.toString())))
+                .withRequestBody(matchingJsonPath("$.carerId", equalTo(carerId.toString())))
+                .withRequestBody(matchingJsonPath("$.declineWaiting", equalTo("false")))
+                .withRequestBody(matchingJsonPath("$.termsVersion", absent())));
     }
 
     @TestConfiguration

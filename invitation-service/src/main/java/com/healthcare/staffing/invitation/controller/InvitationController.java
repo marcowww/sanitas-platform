@@ -67,6 +67,7 @@ public class InvitationController {
                 request.getCarerId(),
                 request.getMessage(),
                 request.getExpiresAt(),
+                request.isDeclineWaiting(),
                 idempotencyKey);
     }
 

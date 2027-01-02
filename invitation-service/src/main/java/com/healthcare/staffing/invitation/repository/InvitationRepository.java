@@ -17,12 +17,20 @@ public interface InvitationRepository extends JpaRepository<Invitation, UUID> {
 
     boolean existsByBookingIdAndCarerIdAndStatus(UUID bookingId, UUID carerId, InvitationStatus status);
 
+    boolean existsByBookingIdAndCarerIdAndStatusIn(
+            UUID bookingId, UUID carerId, Collection<InvitationStatus> statuses);
+
     long countByBookingIdAndStatus(UUID bookingId, InvitationStatus status);
+
+    long countByBookingIdAndStatusIn(UUID bookingId, Collection<InvitationStatus> statuses);
 
     Page<Invitation> findByCarerIdAndOrganisationId(UUID carerId, UUID organisationId, Pageable pageable);
 
     Page<Invitation> findByCarerIdAndOrganisationIdAndStatus(
             UUID carerId, UUID organisationId, InvitationStatus status, Pageable pageable);
+
+    Page<Invitation> findByCarerIdAndOrganisationIdAndStatusIn(
+            UUID carerId, UUID organisationId, Collection<InvitationStatus> statuses, Pageable pageable);
 
     Page<Invitation> findByCarerIdAndOrganisationIdAndFacilityIdIn(
             UUID carerId, UUID organisationId, Collection<UUID> facilityIds, Pageable pageable);
@@ -30,10 +38,17 @@ public interface InvitationRepository extends JpaRepository<Invitation, UUID> {
     Page<Invitation> findByCarerIdAndOrganisationIdAndFacilityIdInAndStatus(
             UUID carerId, UUID organisationId, Collection<UUID> facilityIds, InvitationStatus status, Pageable pageable);
 
+    Page<Invitation> findByCarerIdAndOrganisationIdAndFacilityIdInAndStatusIn(
+            UUID carerId, UUID organisationId, Collection<UUID> facilityIds,
+            Collection<InvitationStatus> statuses, Pageable pageable);
+
     Page<Invitation> findByBookingIdAndOrganisationId(UUID bookingId, UUID organisationId, Pageable pageable);
 
     Page<Invitation> findByBookingIdAndOrganisationIdAndStatus(
             UUID bookingId, UUID organisationId, InvitationStatus status, Pageable pageable);
+
+    Page<Invitation> findByBookingIdAndOrganisationIdAndStatusIn(
+            UUID bookingId, UUID organisationId, Collection<InvitationStatus> statuses, Pageable pageable);
 
     Page<Invitation> findByBookingIdAndOrganisationIdAndFacilityIdIn(
             UUID bookingId, UUID organisationId, Collection<UUID> facilityIds, Pageable pageable);
@@ -41,7 +56,17 @@ public interface InvitationRepository extends JpaRepository<Invitation, UUID> {
     Page<Invitation> findByBookingIdAndOrganisationIdAndFacilityIdInAndStatus(
             UUID bookingId, UUID organisationId, Collection<UUID> facilityIds, InvitationStatus status, Pageable pageable);
 
+    Page<Invitation> findByBookingIdAndOrganisationIdAndFacilityIdInAndStatusIn(
+            UUID bookingId, UUID organisationId, Collection<UUID> facilityIds,
+            Collection<InvitationStatus> statuses, Pageable pageable);
+
     List<Invitation> findByBookingIdAndStatus(UUID bookingId, InvitationStatus status);
 
     List<Invitation> findByStatusAndExpiresAtLessThanEqual(InvitationStatus status, Instant cutoff);
+
+    List<Invitation> findByStatusAndCreatedAtLessThanEqual(InvitationStatus status, Instant cutoff);
+
+    List<Invitation> findByLockReleasePendingTrue();
+
+    List<Invitation> findByStatusAndLockSyncedFalseAndExpiresAtAfter(InvitationStatus status, Instant now);
 }

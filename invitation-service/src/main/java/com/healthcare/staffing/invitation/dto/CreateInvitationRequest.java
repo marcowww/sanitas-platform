@@ -22,14 +22,22 @@ public class CreateInvitationRequest {
     @JsonDeserialize(using = StrictInstantDeserializer.class)
     private Instant expiresAt;
 
+    private Boolean declineWaiting;
+
     public CreateInvitationRequest() {
     }
 
     public CreateInvitationRequest(UUID bookingId, UUID carerId, String message, Instant expiresAt) {
+        this(bookingId, carerId, message, expiresAt, null);
+    }
+
+    public CreateInvitationRequest(
+            UUID bookingId, UUID carerId, String message, Instant expiresAt, Boolean declineWaiting) {
         this.bookingId = bookingId;
         this.carerId = carerId;
         this.message = message;
         this.expiresAt = expiresAt;
+        this.declineWaiting = declineWaiting;
     }
 
     public UUID getBookingId() { return bookingId; }
@@ -43,4 +51,9 @@ public class CreateInvitationRequest {
 
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
+
+    public Boolean getDeclineWaiting() { return declineWaiting; }
+    public void setDeclineWaiting(Boolean declineWaiting) { this.declineWaiting = declineWaiting; }
+
+    public boolean isDeclineWaiting() { return Boolean.TRUE.equals(declineWaiting); }
 }

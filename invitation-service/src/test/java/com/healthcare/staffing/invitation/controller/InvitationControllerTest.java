@@ -85,7 +85,7 @@ class InvitationControllerTest {
                 new BigDecimal("35.00"), "Please cover ward A",
                 List.of("EXCEEDS_CARER_TRAVEL_RADIUS"), expiresAt, "user-facility_manager", createdAt);
         when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID),
-                eq("Please cover ward A"), eq(expiresAt), eq("idem-create-1")))
+                eq("Please cover ward A"), eq(expiresAt), eq(false), eq("idem-create-1")))
                 .thenReturn(inv);
 
         mockMvc.perform(post("/api/invitations")
@@ -140,9 +140,56 @@ class InvitationControllerTest {
     }
 
     @Test
+    void createInvitationForwardsDeclineWaitingFlagAndPropagatesCarersWaitingConflict() throws Exception {
+        UUID bookingId = UUID.randomUUID();
+        UUID invitationId = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2027-05-01T08:00:00Z");
+        Instant expiresAt = Instant.parse("2027-05-02T08:00:00Z");
+
+        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID),
+                isNull(), isNull(), eq(false), isNull()))
+                .thenThrow(new DownstreamServiceException(
+                        "Carers are waiting for an answer on this shift",
+                        409, false, ConflictReasonCodes.CARERS_WAITING, null));
+
+        mockMvc.perform(post("/api/invitations")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s"
+                                }
+                                """.formatted(bookingId, CARER_ID)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.CARERS_WAITING));
+
+        Invitation inv = new Invitation(
+                invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
+                new BigDecimal("35.00"), null, List.of(), expiresAt, "user-facility_manager", createdAt);
+        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID),
+                isNull(), isNull(), eq(true), eq("idem-decline-waiting")))
+                .thenReturn(inv);
+
+        mockMvc.perform(post("/api/invitations")
+                        .with(jwtWithRole(SanitasJwtClaims.ROLE_FACILITY_MANAGER))
+                        .header("Idempotency-Key", "idem-decline-waiting")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s",
+                                  "declineWaiting": true
+                                }
+                                """.formatted(bookingId, CARER_ID)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(invitationId.toString()));
+    }
+
+    @Test
     void duplicatePendingUniqueConstraintMapsToDuplicatePendingReasonCode() throws Exception {
         UUID bookingId = UUID.randomUUID();
-        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID), any(), any(), any()))
+        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID), any(), any(), eq(false), any()))
                 .thenThrow(new DataIntegrityViolationException(
                         "ERROR: duplicate key value violates unique constraint \"uq_invitations_pending_booking_carer\""));
 
@@ -188,7 +235,7 @@ class InvitationControllerTest {
                 .andExpect(jsonPath("$.content[0].id").value(invitationId.toString()))
                 .andExpect(jsonPath("$.totalElements").value(1));
 
-        when(invitationService.createInvitation(any(), any(), any(), any(), any(), any()))
+        when(invitationService.createInvitation(any(), any(), any(), any(), any(), eq(false), any()))
                 .thenThrow(DomainConflictException.withReasonCode(ConflictReasonCodes.SHIFT_ALREADY_STARTED, "Too close"));
         mockMvc.perform(post("/api/invitations")
                         .with(jwtWithRole(SanitasJwtClaims.ROLE_ORG_ADMIN))
@@ -206,7 +253,7 @@ class InvitationControllerTest {
                 invitationId, ORG_ID, FAC_ID, bookingId, CARER_ID,
                 new BigDecimal("35.00"), null, List.of(), Instant.parse("2027-05-02T08:00:00Z"),
                 "user-facility_manager", Instant.parse("2027-05-01T08:00:00Z"));
-        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID), any(), any(), eq("race-key")))
+        when(invitationService.createInvitation(any(), eq(bookingId), eq(CARER_ID), any(), any(), eq(false), eq("race-key")))
                 .thenThrow(new DataIntegrityViolationException("duplicate key"))
                 .thenReturn(winner);
 

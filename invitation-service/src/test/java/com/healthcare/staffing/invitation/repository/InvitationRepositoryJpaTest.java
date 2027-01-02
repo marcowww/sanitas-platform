@@ -111,6 +111,72 @@ class InvitationRepositoryJpaTest {
     }
 
     @Test
+    void queriesPreparingAbortedLockLifecycleAndDeletesIdempotencyByInvitationId() {
+        UUID orgId = UUID.randomUUID();
+        UUID fac1 = UUID.randomUUID();
+        UUID bookingId = UUID.randomUUID();
+        UUID carer1 = UUID.randomUUID();
+        UUID carer2 = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2027-05-01T08:00:00Z");
+        Instant expiresAt = Instant.parse("2027-05-02T08:00:00Z");
+
+        Invitation preparing = Invitation.preparing(
+                UUID.randomUUID(), orgId, fac1, bookingId, carer1,
+                new BigDecimal("40.00"), 3L, "Preparing", List.of(), expiresAt, "fm-sub-1", createdAt);
+        Invitation pendingUnsynced = new Invitation(
+                UUID.randomUUID(), orgId, fac1, bookingId, carer2,
+                new BigDecimal("40.00"), "Legacy pending", List.of(), expiresAt, "fm-sub-1", createdAt);
+        Invitation aborted = Invitation.preparing(
+                UUID.randomUUID(), orgId, fac1, UUID.randomUUID(), carer1,
+                new BigDecimal("40.00"), 1L, null, List.of(), expiresAt, "fm-sub-1", createdAt);
+        aborted.setStatus(InvitationStatus.ABORTED);
+        aborted.setLockReleasePending(true);
+
+        invitationRepository.saveAllAndFlush(List.of(preparing, pendingUnsynced, aborted));
+        idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
+                "idem-prep-1", "CREATE", preparing.getId(), "CREATE:fp", createdAt));
+        entityManager.clear();
+
+        // Active status counts include PREPARING + PENDING
+        assertTrue(invitationRepository.existsByBookingIdAndCarerIdAndStatusIn(
+                bookingId, carer1, InvitationStatus.ACTIVE_STATUSES));
+        assertEquals(2L, invitationRepository.countByBookingIdAndStatusIn(
+                bookingId, InvitationStatus.ACTIVE_STATUSES));
+
+        // Visible list excludes PREPARING and ABORTED
+        PageRequest pageable = PageRequest.of(0, 10, Sort.by(Sort.Order.desc("createdAt")));
+        Page<Invitation> visibleShift = invitationRepository.findByBookingIdAndOrganisationIdAndStatusIn(
+                bookingId, orgId, InvitationStatus.VISIBLE_STATUSES, pageable);
+        assertEquals(1, visibleShift.getTotalElements());
+        assertEquals(pendingUnsynced.getId(), visibleShift.getContent().getFirst().getId());
+
+        Page<Invitation> visibleCarer = invitationRepository.findByCarerIdAndOrganisationIdAndStatusIn(
+                carer1, orgId, InvitationStatus.VISIBLE_STATUSES, pageable);
+        assertEquals(0, visibleCarer.getTotalElements());
+
+        // Maintenance queries find stuck PREPARING, pending lock releases, and unsynced PENDING rows
+        List<Invitation> stuck = invitationRepository.findByStatusAndCreatedAtLessThanEqual(
+                InvitationStatus.PREPARING, createdAt.plusSeconds(60));
+        assertEquals(1, stuck.size());
+        assertEquals(preparing.getId(), stuck.getFirst().getId());
+        assertEquals(3L, stuck.getFirst().effectiveShiftTermsVersion());
+
+        List<Invitation> releasePending = invitationRepository.findByLockReleasePendingTrue();
+        assertEquals(1, releasePending.size());
+        assertEquals(aborted.getId(), releasePending.getFirst().getId());
+
+        List<Invitation> backfillCandidates = invitationRepository
+                .findByStatusAndLockSyncedFalseAndExpiresAtAfter(InvitationStatus.PENDING, createdAt.plusSeconds(10));
+        assertEquals(1, backfillCandidates.size());
+        assertEquals(pendingUnsynced.getId(), backfillCandidates.getFirst().getId());
+
+        // deleteByInvitationId removes idempotency row for cleanup
+        assertEquals(1, idempotencyRecordRepository.deleteByInvitationId(preparing.getId()));
+        entityManager.flush();
+        assertTrue(idempotencyRecordRepository.findById("idem-prep-1").isEmpty());
+    }
+
+    @Test
     void reusingAnIdempotencyKeyFailsInsteadOfOverwritingTheRecord() {
         idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
                 "shared-key", "CREATE", UUID.randomUUID(), "fingerprint-1", Instant.now()));
