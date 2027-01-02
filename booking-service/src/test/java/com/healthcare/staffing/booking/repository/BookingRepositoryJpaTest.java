@@ -4,6 +4,7 @@ import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
+import com.healthcare.staffing.booking.service.ShiftGates;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
@@ -17,6 +18,7 @@ import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import java.util.Set;
 import java.util.stream.Collectors;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -69,6 +71,15 @@ class BookingRepositoryJpaTest {
     }
 
     @Autowired
+    private ShiftRequestRepository shiftRequestRepository;
+
+    @Autowired
+    private InvitationLockRepository invitationLockRepository;
+
+    @Autowired
+    private EntityManager jpaEntityManager;
+
+    @Autowired
     private BookingRepository bookingRepository;
 
     @Autowired
@@ -76,6 +87,13 @@ class BookingRepositoryJpaTest {
 
     @Autowired
     private TestEntityManager entityManager;
+
+    private BookingService bookingService(KafkaTemplate<String, Object> kafkaTemplate, String now) {
+        Clock clock = Clock.fixed(Instant.parse(now), ZoneOffset.UTC);
+        return new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate, clock,
+                ShiftGates.real(bookingRepository, shiftRequestRepository, invitationLockRepository,
+                        jpaEntityManager, clock));
+    }
 
     @Test
     void persistsAndReloadsBookingFromDatabaseUnderHibernate7AndSpringBoot4() {
@@ -137,8 +155,7 @@ class BookingRepositoryJpaTest {
     void updatesElementCollectionQualificationsRepeatedlyWithoutUnsupportedOperation() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
 
         SanitasPrincipal admin = adminPrincipal("admin-sub-1");
         Booking created = bookingService.createBooking(
@@ -171,8 +188,7 @@ class BookingRepositoryJpaTest {
     void persistsFullBookingStateMachineLifecycleUnderFlywayConstraints() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
         SanitasPrincipal admin = adminPrincipal("admin-sub-lifecycle");
         UUID carerId = UUID.randomUUID();
 
@@ -240,8 +256,7 @@ class BookingRepositoryJpaTest {
     void bookCarerIdempotencyReplaysWithoutVersionBumpOrDuplicateEventAndRejectsParameterMismatch() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
         SanitasPrincipal admin = adminPrincipal("admin-sub-idem");
         UUID carerId = UUID.randomUUID();
         UUID otherCarerId = UUID.randomUUID();
@@ -296,8 +311,7 @@ class BookingRepositoryJpaTest {
     void pulloutCarerSupportsIdempotentReplayAndRejectsStaleTokenEvenForSameCarer() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
         SanitasPrincipal admin = adminPrincipal("admin-sub-pullout");
         UUID carerId = UUID.randomUUID();
 
@@ -383,8 +397,7 @@ class BookingRepositoryJpaTest {
     void listFiltersNarrowResultsWithoutWideningTheCallersScope() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
         UUID facilityA = UUID.randomUUID();
         UUID facilityB = UUID.randomUUID();
         UUID me = UUID.randomUUID();
@@ -423,8 +436,7 @@ class BookingRepositoryJpaTest {
     void workedHoursSurviveAReloadAndUnchangedCompletionNeedsNoReason() {
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
         UUID id = persistBooking(ORG_ID, UUID.randomUUID(), UUID.randomUUID());
         SanitasPrincipal admin = adminPrincipal("admin");
         // Sub-microsecond input must not look like a change once it has been through the database

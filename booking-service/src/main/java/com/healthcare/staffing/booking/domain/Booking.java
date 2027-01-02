@@ -133,6 +133,18 @@ public class Booking {
     @Column(name = "timesheet_confirmed_at")
     private Instant timesheetConfirmedAt;
 
+    /** Goes up when the shift's terms change, so that nobody answers terms they never read (#80). */
+    @Column(name = "terms_version", nullable = false)
+    private long termsVersion;
+
+    /** False while the shift is held or someone is invited. Only meaningful while OPEN or HELD. */
+    @Column(name = "open_to_carers", nullable = false)
+    private boolean openToCarers = true;
+
+    /** True until Kafka has confirmed the event with the current {@link #openToCarers}. */
+    @Column(name = "open_mark_unsent", nullable = false)
+    private boolean openMarkUnsent;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -292,8 +304,27 @@ public class Booking {
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }
 
+    public long getTermsVersion() { return termsVersion; }
+    public boolean isOpenToCarers() { return openToCarers; }
+    public boolean isOpenMarkUnsent() { return openMarkUnsent; }
+
+    public void termsChanged() {
+        termsVersion++;
+    }
+
+    public void changeOpenToCarers(boolean open) {
+        if (openToCarers != open) {
+            openToCarers = open;
+            openMarkUnsent = true;
+        }
+    }
+
+    public boolean isOpenOrHeld() {
+        return status == BookingStatus.OPEN || status == BookingStatus.HELD;
+    }
+
     public boolean canEdit() {
-        return status == BookingStatus.OPEN;
+        return isOpenOrHeld();
     }
 
     public boolean canBook() {
@@ -305,7 +336,7 @@ public class Booking {
     }
 
     public boolean canCancel() {
-        return status == BookingStatus.OPEN || status == BookingStatus.BOOKED;
+        return isOpenOrHeld() || status == BookingStatus.BOOKED;
     }
 
     public boolean canComplete() {
@@ -313,6 +344,7 @@ public class Booking {
     }
     
     public enum BookingStatus {
-        OPEN, BOOKED, CANCELLED, COMPLETED
+        /** HELD: a carer's request is holding the shift. {@code assignedCarerId} stays empty. */
+        OPEN, HELD, BOOKED, CANCELLED, COMPLETED
     }
 }

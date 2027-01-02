@@ -57,6 +57,11 @@ spring:
           BookingOpenToCarersChanged:com.healthcare.staffing.shared.events.booking.BookingOpenToCarersChanged
 
 sanitas:
+  shift-requests:
+    # Off until every part of #80 is merged and the timing tests pass
+    enabled: ${SHIFT_REQUESTS_ENABLED:false}
+    upkeep-enabled: ${SHIFT_REQUESTS_UPKEEP_ENABLED:true}
+    upkeep-interval-ms: ${SHIFT_REQUESTS_UPKEEP_INTERVAL_MS:15000}
   kafka:
     topics:
       booking-events:

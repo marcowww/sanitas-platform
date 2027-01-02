@@ -58,8 +58,9 @@ class BookingTimesheetServiceTest {
     }
 
     private BookingService serviceAt(Instant now) {
+        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
         return new BookingService(repository, mock(BookingIdempotencyRecordRepository.class), kafka,
-                Clock.fixed(now, ZoneOffset.UTC));
+                clock, ShiftGates.mocked(repository, clock));
     }
 
     private static SanitasPrincipal principal(String sub, String role, Map<String, Object> claims) {

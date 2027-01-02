@@ -3,6 +3,7 @@ package com.healthcare.staffing.booking.repository;
 import com.healthcare.staffing.booking.domain.Booking;
 import com.healthcare.staffing.booking.dto.BookingUpdates;
 import com.healthcare.staffing.booking.service.BookingService;
+import com.healthcare.staffing.booking.service.ShiftGates;
 import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import com.healthcare.staffing.shared.events.booking.BookingCancelled;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
@@ -10,6 +11,7 @@ import com.healthcare.staffing.shared.events.booking.BookingModified;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import com.healthcare.staffing.shared.security.SanitasPrincipal;
 import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,6 +79,15 @@ class BookingConcurrencyTest {
     }
 
     @Autowired
+    private ShiftRequestRepository shiftRequestRepository;
+
+    @Autowired
+    private InvitationLockRepository invitationLockRepository;
+
+    @Autowired
+    private EntityManager jpaEntityManager;
+
+    @Autowired
     private BookingRepository bookingRepository;
 
     @Autowired
@@ -100,6 +111,13 @@ class BookingConcurrencyTest {
         });
     }
 
+    private BookingService bookingService(KafkaTemplate<String, Object> kafkaTemplate, String now) {
+        Clock clock = Clock.fixed(Instant.parse(now), ZoneOffset.UTC);
+        return new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate, clock,
+                ShiftGates.real(bookingRepository, shiftRequestRepository, invitationLockRepository,
+                        jpaEntityManager, clock));
+    }
+
     @Test
     void competingBookCarerCallsAllowOnlyOneAssignmentAndEmitSingleEvent() throws Exception {
         UUID bookingId = createOpenBooking(new BigDecimal("35.00"));
@@ -108,8 +126,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -145,8 +162,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -195,8 +211,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,
@@ -248,8 +263,7 @@ class BookingConcurrencyTest {
 
         @SuppressWarnings("unchecked")
         KafkaTemplate<String, Object> kafkaTemplate = mock(KafkaTemplate.class);
-        BookingService bookingService = new BookingService(bookingRepository, idempotencyRecordRepository, kafkaTemplate,
-                Clock.fixed(Instant.parse("2030-01-01T00:00:00Z"), ZoneOffset.UTC));
+        BookingService bookingService = bookingService(kafkaTemplate, "2030-01-01T00:00:00Z");
 
         RaceOutcome outcome = runConcurrentRace(
                 bookingId,

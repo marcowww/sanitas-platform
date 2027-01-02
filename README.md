@@ -99,14 +99,14 @@ flowchart TB
 
 Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is actively implementing **Phase 2 (usable provider and professional flow)**; it is **not yet ready for real-user pilot or production staffing decisions**:
 
-- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V8` in `booking-service`, `V1`–`V9` in `carer-service`, plus `V1`–`V3` in `invitation-service`) with `ddl-auto: validate`, UTC `Instant` (`TIMESTAMPTZ` / `tstzrange`) shift and availability times (`#29`), immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (with `401`/`403` and optional machine-readable `reasonCode` including `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`, and `TIMESHEET_ALREADY_SUBMITTED`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), worked-hours submission and facility confirmation with a pullout/cancel lock (`#57`), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, invitation, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on booking/carer/invitation domain events (`#26`), **v1 versioned Kafka event envelopes** (published for booking, carer, and all 6 invitation lifecycle events), **complete single-shift invitation lifecycle** (`#37`–`#41`, `#43`: create, inbox/shift reads, Dual-JWT `internal:invitation-assign` accept & decline, withdraw, scheduled expiry, and `booking-events` superseding/withdrawal), a **local web UI for facility managers and carers** (`#76`, see [web/README.md](web/README.md)), **orchestrated cancellation that releases the availability block** and blocking of direct `CARER` self-assignment, **PII-minimised events/projections + `CarerDeleted` erasure** (`#61`/`#53`), **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), pure deterministic **D-17** `HardEligibilityEvaluator` in `shared` with UK-first statute-mile distance & `50`-mile platform catchment (`#54`), Read API bounded pagination / `404` vs `200` empty state / real Redis health check (`#36`), and the auth-aware synthetic data generator (`scripts/generate-synthetic-data.py`, `#114`), backed by the `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
+- **Implemented in the current core:** Flyway-managed PostgreSQL schemas (`V1`–`V9` in `booking-service`, `V1`–`V9` in `carer-service`, plus `V1`–`V3` in `invitation-service`) with `ddl-auto: validate`, UTC `Instant` (`TIMESTAMPTZ` / `tstzrange`) shift and availability times (`#29`), immutable response DTOs and bounded pagination (`PageResponse<T>`), typed update DTOs with Bean Validation, RFC 9457 `ProblemDetail` errors (with `401`/`403` and optional machine-readable `reasonCode` including `SHIFT_NOT_OPEN`, `CARER_NOT_ELIGIBLE`, `CARER_UNAVAILABLE_OVERLAP`, `INVITATION_EXPIRED`, `INVITATION_NOT_PENDING`, and `TIMESHEET_ALREADY_SUBMITTED`), `X-Correlation-Id` propagation and log PII scrubbing, booking and carer state machines (`OPEN → BOOKED → COMPLETED / CANCELLED`, `CarerStatus`, `OPEN`-only edits including shift times), worked-hours submission and facility confirmation with a pullout/cancel lock (`#57`), `@Version` optimistic locking, per-carer row locking + PostgreSQL `EXCLUDE USING gist` half-open `[start, end)` availability enforcement, authoritative shift-time loading, durable `Idempotency-Key` + tokenized system-credential (`internal:reconcile`) rollback compensation, classified 4xx/5xx Resilience4j retries & circuit breakers, vendor-neutral **OIDC JWT Resource Server** auth + **Dual-JWT service-to-service enforcement** (`#11`), strict **`org_id`/`facility_ids`/`carer_id` tenancy & ownership scoping** across write, read, orchestration, invitation, and eligibility services (`#25`), **unspoofable JWT-derived audit actors** (`jwt.sub` / `SYSTEM:<client_id>`) persisted on entities and emitted on booking/carer/invitation domain events (`#26`), **v1 versioned Kafka event envelopes** (published for booking, carer, and all 6 invitation lifecycle events), **complete single-shift invitation lifecycle** (`#37`–`#41`, `#43`: create, inbox/shift reads, Dual-JWT `internal:invitation-assign` accept & decline, withdraw, scheduled expiry, and `booking-events` superseding/withdrawal), a **local web UI for facility managers and carers** (`#76`, see [web/README.md](web/README.md)), **orchestrated cancellation that releases the availability block** and blocking of direct `CARER` self-assignment, **PII-minimised events/projections + `CarerDeleted` erasure** (`#61`/`#53`), **concurrency-safe Redis Hash/Set projections** without silent 24h expiry or `KEYS *` scans (`#18`, `#6`, `#2`, `#44`, `#5`), pure deterministic **D-17** `HardEligibilityEvaluator` in `shared` with UK-first statute-mile distance & `50`-mile platform catchment (`#54`), Read API bounded pagination / `404` vs `200` empty state / real Redis health check (`#36`), and the auth-aware synthetic data generator (`scripts/generate-synthetic-data.py`, `#114`), backed by the `local`-only loopback-guarded `dev-auth-server` (`127.0.0.1:8009`).
 - **In progress / pre-pilot gate:** Keycloak cutover + TLS (`#64`), atomic transactional outbox (`#1`), durable saga state (`#9`), Kafka DLQ (`#14`), event dedup (`#4`), automated Redis rebuild (`#6`), and production infrastructure/retention hardening live in the Pre-Pilot Hardening Gate (Milestone `#22`). See [ROADMAP.md](ROADMAP.md) for item-by-item status.
 
 ## 📦 Modules
 
 ### 1. **shared** (Common Module)
 - Common DTOs (`PageResponse<T>`, `EligibleShiftDto`, `EligibleCarerDto`), RFC 9457 `ProblemDetail` error handling, `X-Correlation-Id` logging/propagation, and strict numeric utilities
-- Booking events (v1): `BookingCreated`, `BookingModified` (typed `BookingChanges`), `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`, `BookingOpenToCarersChanged` (mapped and consumed; not emitted until `#80` Step 2)
+- Booking events (v1): `BookingCreated`, `BookingModified` (typed `BookingChanges`), `BookingCancelled`, `BookingBooked`, `BookingPullout`, `BookingCompleted`, `BookingOpenToCarersChanged` (sent by `booking-service` when a waiting carer or an invitation closes a shift to other carers, `#80`)
 - Carer events (v1, PII-minimised): `NewCarer`, `CarerUpdated` (typed `CarerChanges`), `CarerDeleted` (erasure)
 - Invitation events (v1): `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded`
 - Pure deterministic D-17 evaluator (`HardEligibilityEvaluator`) and shared `ConflictReasonCodes`
@@ -114,17 +114,20 @@ Sanitas has completed the **Phase 1 local core** (Milestone `#13` closed) and is
 ### 2. **booking-service** (Write Side)
 - **Port:** 8001
 - **Database:** PostgreSQL (port 5432)
-- **Purpose:** Manage booking lifecycle and state transitions (`OPEN → BOOKED → COMPLETED / CANCELLED`) with optimistic locking
+- **Purpose:** Manage booking lifecycle and state transitions (`OPEN → BOOKED → COMPLETED / CANCELLED`, with `HELD` while a carer waits for an answer) with optimistic locking; decide who gets a shift when carers ask for it (`#80`, switched off by default)
 - **APIs:**
   - `POST /api/bookings` - Create booking
   - `GET /api/bookings` - List bookings (paginated `PageResponse<BookingResponse>`)
   - `GET /api/bookings/{id}` - Get booking details
-  - `PUT /api/bookings/{id}` - Update booking (`OPEN` only; includes shift times)
-  - `POST /api/bookings/{id}/cancel` - Cancel booking (`OPEN` or `BOOKED`)
+  - `PUT /api/bookings/{id}` - Update booking (`OPEN` or `HELD`; includes shift times)
+  - `POST /api/bookings/{id}/cancel` - Cancel booking (`OPEN`, `HELD` or `BOOKED`)
   - `POST /api/bookings/{id}/book` - Assign carer (`OPEN` only)
   - `POST /api/bookings/{id}/pullout` - Remove assigned carer (`BOOKED → OPEN`)
   - `POST /api/bookings/{id}/worked-hours` - Submit worked hours (assigned carer or manager)
   - `POST /api/bookings/{id}/complete` - Confirm worked hours and complete (`BOOKED → COMPLETED`)
+  - `GET /api/shift-requests`, `/{id}`, `/options` - Read requests to take a shift; the `POST` steps are for the orchestrator only (see [API_SUMMARY.md](API_SUMMARY.md))
+  - `PUT /api/invitation-locks/{id}`, `POST /api/invitation-locks/{id}/release` - Keep invitations and requests apart (`invitation-service` only)
+  - `GET /api/shift-settings`, `PUT /api/shift-settings` - How carers can take shifts, per organisation and care home
 
 ### 3. **carer-service** (Write Side)
 - **Port:** 8002
@@ -383,6 +386,9 @@ RECONCILER_OAUTH2_CLIENT_ID=booking-orchestration-reconciler
 RECONCILER_OAUTH2_CLIENT_SECRET=local-dev-reconciler-secret
 INVITATION_OAUTH2_CLIENT_ID=invitation-service
 INVITATION_OAUTH2_CLIENT_SECRET=local-dev-invitation-secret
+
+# Carers taking shifts (#80): keep off until every part is merged and the timing tests pass
+SHIFT_REQUESTS_ENABLED=false
 
 # Platform Catchment & Carer Travel Radius (UK-first statute miles)
 PLATFORM_CATCHMENT_RADIUS_MILES=50
