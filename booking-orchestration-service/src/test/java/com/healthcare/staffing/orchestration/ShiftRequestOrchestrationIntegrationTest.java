@@ -332,17 +332,26 @@ class ShiftRequestOrchestrationIntegrationTest {
         UUID requestId = UUID.randomUUID();
         stubEligibleCarerAndOpenBooking(bookingId, "HELD");
 
-        // 1. Accept APPLY where confirm is refused (shift cancelled mid-flight) -> releases tokenised block via reconciler
+        // 1. Accept APPLY where confirm is refused (shift cancelled mid-flight -> request CLOSED) -> releases tokenised block via reconciler
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/shift-requests/" + requestId))
+                .inScenario("accept-confirm-refused")
+                .whenScenarioStateIs(Scenario.STARTED)
                 .willReturn(okJson(viewJson(requestId, bookingId, carerId, "APPLY", "WAITING", false, 0))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/shift-requests/" + requestId))
+                .inScenario("accept-confirm-refused")
+                .whenScenarioStateIs("closed")
+                .willReturn(okJson(viewJson(requestId, bookingId, carerId, "APPLY", "CLOSED", false, 1))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/shift-requests/" + requestId + "/choose"))
                 .willReturn(okJson(ticketJson(requestId, bookingId, carerId, "APPLY", "CHOSEN", "RESERVING", 1, null, true))));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/block"))
                 .willReturn(noContent()));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/shift-requests/" + requestId + "/confirm"))
+                .inScenario("accept-confirm-refused")
+                .whenScenarioStateIs(Scenario.STARTED)
                 .willReturn(aResponse().withStatus(409)
                         .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
-                        .withBody("{\"status\":409,\"detail\":\"No longer waiting\",\"reasonCode\":\"REQUEST_NOT_WAITING\"}")));
+                        .withBody("{\"status\":409,\"detail\":\"No longer waiting\",\"reasonCode\":\"REQUEST_NOT_WAITING\"}"))
+                .willSetStateTo("closed"));
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlEqualTo("/api/carers/" + carerId + "/availability/unblock"))
                 .willReturn(noContent()));
 

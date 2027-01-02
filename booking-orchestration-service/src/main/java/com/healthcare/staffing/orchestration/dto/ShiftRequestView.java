@@ -25,7 +25,7 @@ public record ShiftRequestView(
         Instant deadline,
         boolean beingReserved,
         int attempt,
-        long termsVersion,
+        Long termsVersion,
         String shift,
         Instant startTime,
         Instant endTime,
@@ -41,6 +41,9 @@ public record ShiftRequestView(
     /**
      * Minimal fallback built from a committed {@link ShiftRequestTicketSummary} if a trailing
      * read of {@code GET /api/shift-requests/{id}} fails after the write already committed.
+     * Only {@code id}, {@code bookingId}, {@code carerId}, {@code way}, {@code state},
+     * {@code deadline}, {@code startTime}, {@code endTime}, {@code beingReserved} and
+     * {@code attempt} are guaranteed to be populated.
      */
     public static ShiftRequestView fromTicketFallback(ShiftRequestTicketSummary ticket) {
         return new ShiftRequestView(
@@ -55,7 +58,7 @@ public record ShiftRequestView(
                 ticket.deadline(),
                 ticket.isReserving(),
                 ticket.attempt(),
-                0L,
+                null,
                 null,
                 ticket.startTime(),
                 ticket.endTime(),

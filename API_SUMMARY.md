@@ -216,8 +216,9 @@ Every booking response also carries `timesheetStatus` (`NONE`, `SUBMITTED`, `CON
 ### Carers Taking Shifts (`#80`)
 
 `booking-service` decides who gets a shift when carers ask for it. **Switched off by default**
-(`SHIFT_REQUESTS_ENABLED=false`): new requests get `409 REQUESTS_OFF`. The orchestrator and
-`invitation-service` don't call these endpoints yet (steps 3 and 4).
+(`SHIFT_REQUESTS_ENABLED=false`): new requests get `409 REQUESTS_OFF`. `invitation-service` coordinates
+invitation locks (Step 3), and `booking-orchestration-service` orchestrates shift-request flows and runs
+the scheduled repair job (Step 4).
 
 Each care home chooses a way:
 
@@ -272,10 +273,11 @@ POST /api/booking-orchestration/shift-requests/{requestId}/accept
 POST /api/booking-orchestration/shift-requests/{requestId}/decline
 ```
 
-- **Take / apply (`POST /api/booking-orchestration/shift-requests`, `CARER`, optional `Idempotency-Key`):** takes `{ "bookingId", "termsVersion", "carerId?" }` (`carerId` defaults to the caller's `carer_id` claim and fails with `403` on mismatch). Runs D-17 hard eligibility and overlap preflight, creates/resumes the request in `booking-service`, and for `HOLD` blocks the carer's time in `carer-service` with `X-Assignment-Token` before confirming `reserve` (closing on definite overlap/ineligibility or releasing its own tokenised block if `reserve` is refused). Returns `200 OK` with the `ShiftRequestResponse` shape.
+- **Take / apply (`POST /api/booking-orchestration/shift-requests`, `CARER`, optional `Idempotency-Key`):** takes `{ "bookingId", "termsVersion", "carerId?" }` (`carerId` defaults to the caller's `carer_id` claim and fails with `403` on mismatch). Runs D-17 hard eligibility and overlap preflight (rejecting with `409 SHIFT_TERMS_CHANGED` if `termsVersion` is higher than the loaded shift's version), creates/resumes the request in `booking-service`, and for `HOLD` blocks the carer's time in `carer-service` with `X-Assignment-Token` before confirming `reserve` (closing on definite overlap/ineligibility, mapping an ambiguous `carer-service` lock timeout `409` to `503 TRY_AGAIN_SHORTLY`, and verifying state before removing its own tokenised block if `reserve` is refused). Returns `200 OK` with the `ShiftRequestResponse` shape.
 - **Withdraw (`POST /api/booking-orchestration/shift-requests/{requestId}/withdraw`, `CARER`):** ends the request as `WITHDRAWN` and releases the carer's reserved block immediately (best-effort; repair job retries on failure). Returns `200 OK`.
-- **Accept (`POST /api/booking-orchestration/shift-requests/{requestId}/accept`, `ORG_ADMIN`/`FACILITY_MANAGER`):** for `HOLD`, re-checks eligibility against owning services (closing as `NOT_ELIGIBLE` and releasing time only on a definite refusal) then confirms the booking; for `APPLY`, chooses the applicant, re-checks eligibility, blocks their time with `X-Assignment-Token`, and confirms the booking (closing only that applicant on definite refusal so others keep waiting). Returns `200 OK`.
+- **Accept (`POST /api/booking-orchestration/shift-requests/{requestId}/accept`, `ORG_ADMIN`/`FACILITY_MANAGER`):** checks carer & shift eligibility against owning services before choosing or confirming so unreachable services leave the shift untouched; for `HOLD`, closes as `NOT_ELIGIBLE` and releases time on definite ineligibility (failing honestly if `/end` fails) then confirms the booking; for `APPLY`, chooses the applicant, closes as `NOT_ELIGIBLE` if ineligible, otherwise blocks their time with `X-Assignment-Token` and confirms the booking. Returns `200 OK`.
 - **Decline (`POST /api/booking-orchestration/shift-requests/{requestId}/decline`, `ORG_ADMIN`/`FACILITY_MANAGER`):** optional body `{ "reason?" }` (max 500 chars, never logged), ends as `DECLINED`, and releases any reserved block immediately (best-effort). Returns `200 OK`.
+- **Fallback response shape:** all 4 endpoints perform a trailing read of `GET /api/shift-requests/{id}` after the write commits. If that trailing read fails, the orchestrator still returns `200 OK` built from the committed ticket, where **only** `id`, `bookingId`, `carerId`, `way`, `state`, `deadline`, `startTime`, `endTime`, `beingReserved`, and `attempt` are guaranteed to be filled (`termsVersion` and other trailing-read fields are `null`).
 - **Scheduled repair job:** runs every 30s (`sanitas.shift-requests.repair-poll-interval-ms`, toggleable via `sanitas.shift-requests.repair-job.enabled`) using `internal:reconcile` to repair requests stuck in `RESERVING` for 60s before releasing their tokenised block and marking them `RELEASED`.
 
 #### Steps for the orchestrator
