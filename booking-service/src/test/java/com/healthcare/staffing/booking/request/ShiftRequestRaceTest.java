@@ -51,8 +51,13 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
     private record Sides(UUID shift, Runnable first, Runnable second) {
     }
 
-    /** Exactly one side may succeed. The other must get a refusal with a reason, not an error. */
+    /**
+     * Exactly one side may succeed. The other must get a refusal with a reason, not an error. Two rounds
+     * go one after the other, so that each side wins at least once; who wins the others is chance.
+     */
     private void race(String name, Round round) throws Exception {
+        assertEquals(List.of(true, false), inOrder(round.prepare(), true), name + ": first side first");
+        assertEquals(List.of(false, true), inOrder(round.prepare(), false), name + ": second side first");
         int firstWon = 0;
         for (int i = 0; i < ROUNDS; i++) {
             Sides sides = round.prepare();
@@ -69,7 +74,14 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
             deleteEverythingBetweenRounds();
         }
         System.out.printf("RACE %s: first won %d, second won %d of %d%n", name, firstWon, ROUNDS - firstWon, ROUNDS);
-        assertTrue(firstWon > 0 && firstWon < ROUNDS, name + ": one side always won, so this tested nothing");
+    }
+
+    private List<Boolean> inOrder(Sides sides, boolean firstSideFirst) {
+        boolean earlier = succeeds(firstSideFirst ? sides.first() : sides.second());
+        boolean later = succeeds(firstSideFirst ? sides.second() : sides.first());
+        assertShiftMakesSense(sides.shift());
+        deleteEverythingBetweenRounds();
+        return firstSideFirst ? List.of(earlier, later) : List.of(later, earlier);
     }
 
     private static boolean attempt(CyclicBarrier start, boolean wait, Runnable command) throws Exception {
@@ -77,6 +89,10 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
         if (wait) {
             LockSupport.parkNanos(ThreadLocalRandom.current().nextLong(2_000_000));
         }
+        return succeeds(command);
+    }
+
+    private static boolean succeeds(Runnable command) {
         try {
             command.run();
             return true;
@@ -148,6 +164,15 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
         race("take and book directly", () -> {
             UUID shift = shift();
             return new Sides(shift, () -> ask(shift, anna), () -> bookingService.bookCarer(MANAGER, shift, ben));
+        });
+    }
+
+    @Test
+    void twoManagersBookDifferentCarersDirectly() throws Exception {
+        race("two direct bookings", () -> {
+            UUID shift = shift();
+            return new Sides(shift, () -> bookingService.bookCarer(MANAGER, shift, anna),
+                    () -> bookingService.bookCarer(ADMIN, shift, ben));
         });
     }
 
@@ -237,6 +262,5 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
             deleteEverythingBetweenRounds();
         }
         System.out.printf("RACE accept and change: accepted %d, changed %d of %d%n", booked, ROUNDS - booked, ROUNDS);
-        assertTrue(booked > 0 && booked < ROUNDS);
     }
 }

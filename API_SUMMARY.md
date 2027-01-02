@@ -275,8 +275,12 @@ the request's `state`, `timeState`, `attempt`, `assignmentToken` and, when time 
 | `/{id}/reserve` `{ attempt }` | carer | The time is blocked: the hold is complete |
 | `/{id}/choose` | manager | `APPLY`: picks this carer, before blocking their time |
 | `/{id}/confirm` `{ attempt }` | manager | Books the carer and closes the other requests |
-| `/{id}/end` `{ ending, attempt?, reason? }` | carer: `WITHDRAWN`; manager: `DECLINED`; either: `NOT_AVAILABLE`, `NOT_ELIGIBLE` | Ends the request and reopens the shift. A decline gets `TRY_AGAIN_SHORTLY` while the carer's time is still being reserved |
+| `/{id}/end` `{ ending, attempt?, reason? }` | carer: `WITHDRAWN`; manager: `DECLINED`; `NOT_AVAILABLE` and `NOT_ELIGIBLE`: see below | Ends the request, and reopens the shift if it was held for this carer. A decline gets `TRY_AGAIN_SHORTLY` while the carer's time is still being reserved |
 | `/{id}/released` `{ attempt }` | either, or the repair job | The carer's time is free again |
+
+`NOT_AVAILABLE` and `NOT_ELIGIBLE` need the `attempt`, and report what came out while blocking the
+carer's time: with the carer's token for a `HOLD`, with the manager's for an `APPLY`. Afterwards they get
+`REQUEST_NOT_WAITING`. Only a manager can still report `NOT_ELIGIBLE` then, when they accept a shift that is held.
 
 The repair job uses `GET /api/shift-requests/unfinished` and `POST /api/shift-requests/{id}/repair`
 with its own `internal:reconcile` token. A step that was interrupted counts as unfinished after 60 seconds.
@@ -295,6 +299,10 @@ Both can be repeated safely. Locks also work while requests are switched off.
 invited), `SHIFT_TERMS_CHANGED`, `REQUEST_TOO_LATE`, `REQUEST_LIMIT_REACHED`, `APPLICANT_LIMIT_REACHED`,
 `REQUEST_DECLINED_BEFORE`, `REQUEST_NOT_WAITING`, `REQUEST_EXPIRED`, `CARERS_WAITING`,
 `INVITATION_NOT_PENDING`, `INVITATION_EXPIRED`, and `TRY_AGAIN_SHORTLY` (something else is being finished for this shift).
+
+**`503` with `TRY_AGAIN_SHORTLY`** can come from every write in `booking-service`: the shift's row was
+busy for more than 3 seconds. That call changed nothing, but an earlier one may have, so this is not a
+refusal. Repeat it with the same `Idempotency-Key`.
 
 ---
 

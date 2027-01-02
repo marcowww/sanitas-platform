@@ -91,6 +91,27 @@ class HoldShiftTest extends ShiftRequestTestBase {
     }
 
     @Test
+    void theShiftReopensWhenTheCarerTurnsOutNotToBeEligible() {
+        UUID shift = shift();
+        ShiftRequestTicket asked = ask(shift, anna);
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(carer(anna), asked.id(), Ending.NOT_ELIGIBLE, asked.attempt() + 1, null));
+
+        requestService.end(carer(anna), asked.id(), Ending.NOT_ELIGIBLE, asked.attempt(), null);
+        assertEquals(CloseReason.NOT_ELIGIBLE, request(asked).getCloseReason());
+        assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
+        assertEquals(State.CLOSED,
+                requestService.end(carer(anna), asked.id(), Ending.NOT_ELIGIBLE, asked.attempt(), null).state());
+
+        // Once the shift is held, only the check when a manager accepts can find this out
+        ShiftRequestTicket held = hold(shift, ben);
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(carer(ben), held.id(), Ending.NOT_ELIGIBLE, held.attempt(), null));
+        assertEquals(State.CLOSED,
+                requestService.end(MANAGER, held.id(), Ending.NOT_ELIGIBLE, held.attempt(), null).state());
+    }
+
+    @Test
     void afterAWithdrawalTheSameCarerWaitsUntilTheirTimeIsReleased() {
         UUID shift = shift();
         ShiftRequestTicket held = hold(shift, anna);
@@ -272,6 +293,31 @@ class HoldShiftTest extends ShiftRequestTestBase {
                 () -> requestService.create(carer(anna), other, anna, 0, "key-1"));
         assertThrows(DomainConflictException.class,
                 () -> requestService.create(carer(ben), shift, ben, 0, "key-1"));
+    }
+
+    @Test
+    void aNewKeyForAWaitingRequestBelongsToThatRequest() {
+        UUID shift = shift();
+        ShiftRequestTicket asked = requestService.create(carer(anna), shift, anna, 0, "key-1");
+        assertEquals(asked.id(), requestService.create(carer(anna), shift, anna, 0, "key-2").id());
+        assertEquals(asked.id(), requestService.create(carer(anna), shift, anna, 0, "key-2").id());
+        requestService.reserve(carer(anna), asked.id(), asked.attempt());
+        requestService.end(carer(anna), asked.id(), Ending.WITHDRAWN, null, null);
+        requestService.released(carer(anna), asked.id(), asked.attempt());
+
+        ShiftRequestTicket late = requestService.create(carer(anna), shift, anna, 0, "key-2");
+        assertEquals(asked.id(), late.id(), "A late repeat must not take the shift again");
+        assertEquals(State.WITHDRAWN, late.state());
+        assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
+
+        UUID other = shift(NOW.plus(Duration.ofDays(5)));
+        assertThrows(DomainConflictException.class,
+                () -> requestService.create(carer(anna), other, anna, 0, "key-2"));
+        assertThrows(DomainConflictException.class,
+                () -> requestService.create(carer(anna), shift, anna, 1, "key-2"));
+        bookingService.bookCarer(MANAGER, other, ben, "key-3");
+        assertThrows(DomainConflictException.class,
+                () -> requestService.create(carer(anna), shift, anna, 0, "key-3"));
     }
 
     @Test

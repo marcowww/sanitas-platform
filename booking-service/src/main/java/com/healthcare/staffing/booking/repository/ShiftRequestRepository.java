@@ -25,6 +25,8 @@ public interface ShiftRequestRepository
 
     Optional<ShiftRequest> findByIdempotencyKey(String idempotencyKey);
 
+    List<ShiftRequest> findAllByBookingIdAndCarerId(UUID bookingId, UUID carerId);
+
     @Query("""
             SELECT r FROM ShiftRequest r
             WHERE r.bookingId = :bookingId AND r.state IN (WAITING, CHOSEN)

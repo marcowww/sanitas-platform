@@ -97,6 +97,16 @@ class CarerServiceIntegrationTest {
     @Autowired
     private TestEntityManager entityManager;
 
+    @Autowired
+    private javax.sql.DataSource dataSource;
+
+    /** The tests use their own database address, like a deployment does. */
+    @Test
+    void anotherDatabaseAddressKeepsTheTimeLimits() {
+        assertEquals("-c lock_timeout=3000 -c statement_timeout=4000",
+                ((com.zaxxer.hikari.HikariDataSource) dataSource).getDataSourceProperties().get("options"));
+    }
+
     @Test
     void createsCarerBlocksAvailabilityAndRejectsOverlap() {
         @SuppressWarnings("unchecked")
