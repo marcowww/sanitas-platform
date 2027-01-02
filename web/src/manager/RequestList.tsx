@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { useApi } from '../auth/session'
-import { CarerName, Load, Moment, readable, ShiftTime, TimeLeft } from '../components/ui'
+import { Badge, CarerName, Load, Moment, readable, ShiftTime, TimeLeft } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
 import { waitingRequests } from './ShiftRequests'
 
@@ -32,7 +32,13 @@ export function RequestList() {
                       <td>{readable(request.grade)}</td>
                       <td>{request.location}</td>
                       <td><CarerName id={request.carerId} /></td>
-                      <td><Moment at={request.deadline} /><br /><TimeLeft until={request.deadline} onEnd={requests.reload} /></td>
+                      <td>
+                        {request.beingReserved ? (
+                          <Badge tone="attention">{request.state === 'CHOSEN' ? 'Being booked' : 'Not held yet'}</Badge>
+                        ) : (
+                          <><Moment at={request.deadline} /><br /><TimeLeft until={request.deadline} onEnd={requests.reload} /></>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

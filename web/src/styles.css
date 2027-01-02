@@ -145,6 +145,7 @@ td .shift-hours { font-size: 1.05rem; }
 .row-link:hover .shift-hours { color: var(--brand); text-decoration: underline; }
 tbody tr { position: relative; }
 .row-link::after { content: ''; position: absolute; inset: 0; }
+td button { position: relative; z-index: 1; }
 tbody tr:hover { background: var(--ground); }
 
 @media (max-width: 40rem) {

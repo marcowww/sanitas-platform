@@ -9,17 +9,20 @@ import { type Loaded, useLoad } from '../lib/useLoad'
 /** Every one of them, because the service lists the newest first and the oldest are the most urgent. */
 async function allIn(api: Api, state: 'WAITING' | 'CHOSEN', bookingId?: string) {
   const found: ShiftRequest[] = []
-  for (let page = 0; ; page++) {
+  for (let page = 0, pages = 1; page < pages; page++) {
     const result = await api.shiftRequests({ bookingId, state, page, size: 100 })
     found.push(...result.content)
-    if (result.last || result.content.length === 0) return found
+    pages = result.totalPages
   }
+  return found
 }
 
 /** Who asked first comes first. */
 export async function waitingRequests(api: Api, bookingId?: string) {
   const found = await Promise.all([allIn(api, 'WAITING', bookingId), allIn(api, 'CHOSEN', bookingId)])
-  return found.flat().sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt))
+  // Requests can move to another page or state between two answers, so the same one can come back twice.
+  const each = new Map(found.flat().map((request) => [request.id, request]))
+  return [...each.values()].sort((a, b) => Date.parse(a.askedAt) - Date.parse(b.askedAt))
 }
 
 export const ANSWER_REASONS = {

@@ -131,3 +131,30 @@ test('the list of requests reads every page and puts the one that runs out first
   expect(next!.textContent).toContain('Ben Test')
   expect(within(top!).getByRole('link').getAttribute('href')).toBe(SHIFT)
 })
+
+test('a request that moves to the next page while the list is read is shown once', async () => {
+  const api = fakeApi({ carerName: async (id) => names[id]! })
+  api.shiftRequests.mockImplementation(async ({ state, page: number }) => state !== 'WAITING' ? page()
+    : { ...page(...(number ? [second, first] : [second])), page: number, totalPages: 2, first: !number, last: number === 1 })
+  show('/requests', manager, api)
+  await screen.findByText('Ada Test')
+  expect(screen.getAllByRole('row')).toHaveLength(3)
+  expect(screen.getAllByText('Ben Test')).toHaveLength(1)
+})
+
+test('a request that changes state while the list is read is shown once, as it was read last', async () => {
+  const api = fakeApi({ carerName: async (id) => names[id]! })
+  api.shiftRequests.mockImplementation(async ({ state }) => page(state === 'WAITING' ? first : { ...first, state: 'CHOSEN', beingReserved: true }))
+  show('/requests', manager, api)
+  expect(await screen.findByText('Being booked')).toBeTruthy()
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+})
+
+test.each([
+  ['Being booked', { state: 'CHOSEN', way: 'APPLY' }],
+  ['Not held yet', { state: 'WAITING', way: 'HOLD' }],
+] as const)('the list says "%s" instead of counting down when nobody can answer', async (text, changes) => {
+  show('/requests', manager, withRequests([shiftRequest({ ...changes, beingReserved: true, deadline: '2025-01-01T08:00:00Z' })]))
+  expect(await screen.findByText(text)).toBeTruthy()
+  expect(screen.queryByText(/time is up|left\./)).toBeNull()
+})
