@@ -409,4 +409,16 @@ class HoldShiftTest extends ShiftRequestTestBase {
         assertEquals(held.deadline(), request(held).getDeadline());
         assertEquals(NOW.plus(Duration.ofMinutes(15)), ask(shift(NOW.plus(Duration.ofDays(5))), ben).deadline());
     }
+
+    @Test
+    void repeatedReserveAfterManagerAcceptedReturnsAcceptedTicket() {
+        ShiftRequestTicket held = hold(shift(), anna);
+        requestService.confirm(MANAGER, held.id(), held.attempt());
+
+        ShiftRequestTicket repeated = requestService.reserve(carer(anna), held.id(), held.attempt());
+
+        assertEquals(State.ACCEPTED, repeated.state());
+        assertEquals(TimeState.RESERVED, repeated.timeState());
+        assertEquals(held.attempt(), repeated.attempt());
+    }
 }

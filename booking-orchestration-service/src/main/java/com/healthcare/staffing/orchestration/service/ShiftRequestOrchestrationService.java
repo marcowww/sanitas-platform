@@ -124,6 +124,13 @@ public class ShiftRequestOrchestrationService {
         CarerSummary carer = loadCarerOrThrow(carerId, bookingId);
         BookingSummary booking = loadBookingForCarer(principal, bookingId, carerId);
 
+        // Reject if caller saw newer terms than the booking snapshot we are checking; let booking-service decide older versions
+        if (termsVersion > booking.effectiveTermsVersion()) {
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.SHIFT_TERMS_CHANGED,
+                    "This shift changed while you were looking at it; refresh and try again");
+        }
+
         if ("OPEN".equals(booking.status()) || "HELD".equals(booking.status())) {
             List<AvailabilityBlockSummary> blocks = loadAvailabilityBlocksOrThrow(carerId, bookingId);
             // Ignore any unreleased block for THIS same booking so booking-service can return TRY_AGAIN_SHORTLY,
@@ -162,7 +169,7 @@ public class ShiftRequestOrchestrationService {
             if (definiteEnding != null) {
                 endRequestBestEffort(ticket.id(), definiteEnding, ticket.attempt());
             }
-            throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+            throw mapCarerBlockClientException(e);
         } catch (RetryableCarerServiceException e) {
             // Uncertain outcome: block may have committed at timeout; do NOT close request (retry or repair job recovers)
             logger.error("Uncertain carer-service failure while blocking time for requestId={} bookingId={}",
@@ -182,11 +189,8 @@ public class ShiftRequestOrchestrationService {
         try {
             reserved = shiftRequestClient.reserveRequest(ticket.id(), ticket.attempt());
         } catch (BookingClientException e) {
-            // Definite refusal (e.g. request expired or shift cancelled/edited while blocking): remove our block by token
-            logger.warn("Reserve refused with HTTP {} (reasonCode={}) for requestId={}; releasing our tokenised block",
-                    e.getStatusCode(), e.getReasonCode(), ticket.id());
-            releaseOwnBlockBestEffort(carerId, bookingId, ticket.id(), ticket.attempt(), blockToken);
-            throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+            // Never remove our block without confirming the request actually ended (a late reserve may already be ACCEPTED)
+            return handleRefusedStepWithBlock(carerId, bookingId, ticket.id(), ticket.attempt(), blockToken, e, true);
         } catch (RetryableBookingServiceException e) {
             // Do NOT remove block: reserve may have committed or shift row was busy
             throw mapRetryableBookingException("Confirming the held shift failed", e);
@@ -296,20 +300,16 @@ public class ShiftRequestOrchestrationService {
         }
 
         // Re-check eligibility against owning services. Unreachable services fail without closing the request.
-        CarerSummary carer = loadCarerForAcceptOrCloseIfMissing(view.id(), view.carerId(), view.bookingId(), view.attempt(), true);
+        CarerSummary carer = loadCarerForAcceptOrNullIfMissing(view.carerId());
         BookingSummary booking = loadBookingForManagerOrThrow(view.bookingId());
 
-        if ("OPEN".equals(booking.status()) || "HELD".equals(booking.status())) {
-            EligibilityEvaluation eval = evaluateEligibility(carer, List.of(), booking, true);
-            if (!eval.hardEligible()) {
-                ShiftRequestTicketSummary closed = closeAsNotEligibleAndRelease(view.id(), view.attempt());
-                if (closed != null) {
-                    logger.info("Closed held shift requestId={} as NOT_ELIGIBLE during manager accept", view.id());
-                }
-                throw DomainConflictException.withReasonCode(
-                        ConflictReasonCodes.CARER_NOT_ELIGIBLE,
-                        "Carer is no longer eligible for this shift; request has been closed");
-            }
+        if (isDefinitelyIneligible(carer, booking)) {
+            ShiftRequestTicketSummary closed = endRequestOrThrow(view.id(), ENDING_NOT_ELIGIBLE, view.attempt());
+            releaseImmediatelyIfReady(closed, false);
+            logger.info("Closed held shift requestId={} as NOT_ELIGIBLE during manager accept", view.id());
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.CARER_NOT_ELIGIBLE,
+                    "Carer is no longer eligible for this shift; request has been closed");
         }
 
         ShiftRequestTicketSummary confirmed;
@@ -324,7 +324,12 @@ public class ShiftRequestOrchestrationService {
     }
 
     private ShiftRequestView acceptApplicant(ShiftRequestView view) {
-        // Step 1: choose applicant (WAITING -> CHOSEN, shift -> HELD, timeState -> RESERVING, attempt++)
+        // Step 1: check carer & shift BEFORE choose so an unreachable service leaves the shift OPEN
+        CarerSummary carer = loadCarerForAcceptOrNullIfMissing(view.carerId());
+        BookingSummary booking = loadBookingForManagerOrThrow(view.bookingId());
+        boolean definitelyIneligible = isDefinitelyIneligible(carer, booking);
+
+        // Step 2: choose applicant (WAITING -> CHOSEN, shift -> HELD, timeState -> RESERVING, attempt++)
         ShiftRequestTicketSummary chosen;
         try {
             chosen = shiftRequestClient.chooseRequest(view.id());
@@ -338,22 +343,16 @@ public class ShiftRequestOrchestrationService {
             return loadShiftRequestViewOrFallback(chosen);
         }
 
-        // Step 2: authoritative eligibility check (only a definite ineligibility answer closes this applicant)
-        CarerSummary carer = loadCarerForAcceptOrCloseIfMissing(
-                chosen.id(), chosen.carerId(), chosen.bookingId(), chosen.attempt(), false);
-        BookingSummary booking = loadBookingForManagerOrThrow(chosen.bookingId());
-
-        if ("OPEN".equals(booking.status()) || "HELD".equals(booking.status())) {
-            EligibilityEvaluation eval = evaluateEligibility(carer, List.of(), booking, true);
-            if (!eval.hardEligible()) {
-                endRequestBestEffort(chosen.id(), ENDING_NOT_ELIGIBLE, chosen.attempt());
-                throw DomainConflictException.withReasonCode(
-                        ConflictReasonCodes.CARER_NOT_ELIGIBLE,
-                        "Carer is no longer eligible for this shift; request has been closed");
-            }
+        // Step 3: if definitely ineligible, close only this applicant (after choose) and fail honestly if /end fails
+        if (definitelyIneligible) {
+            endRequestOrThrow(chosen.id(), ENDING_NOT_ELIGIBLE, chosen.attempt());
+            logger.info("Closed chosen applicant requestId={} as NOT_ELIGIBLE during manager accept", chosen.id());
+            throw DomainConflictException.withReasonCode(
+                    ConflictReasonCodes.CARER_NOT_ELIGIBLE,
+                    "Carer is no longer eligible for this shift; request has been closed");
         }
 
-        // Step 3: block carer's time with attempt token
+        // Step 4: block carer's time with attempt token
         String blockKey = blockKey(chosen.id(), chosen.attempt());
         String blockToken = chosen.assignmentToken();
         try {
@@ -364,7 +363,7 @@ public class ShiftRequestOrchestrationService {
             if (definiteEnding != null) {
                 endRequestBestEffort(chosen.id(), definiteEnding, chosen.attempt());
             }
-            throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+            throw mapCarerBlockClientException(e);
         } catch (RetryableCarerServiceException e) {
             // Uncertain outcome: do NOT close applicant; retry or repair job returns them to WAITING & cleans up
             logger.error("Uncertain carer-service failure while blocking chosen applicant requestId={} bookingId={}",
@@ -378,16 +377,13 @@ public class ShiftRequestOrchestrationService {
             throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
         }
 
-        // Step 4: confirm booking in booking-service (books carer & closes competing applicants)
+        // Step 5: confirm booking in booking-service (books carer & closes competing applicants)
         ShiftRequestTicketSummary confirmed;
         try {
             confirmed = shiftRequestClient.confirmRequest(chosen.id(), chosen.attempt());
         } catch (BookingClientException e) {
-            // Definite refusal (e.g. shift cancelled or terms changed while blocking): remove our block by token
-            logger.warn("Confirm refused with HTTP {} (reasonCode={}) for requestId={}; releasing our tokenised block",
-                    e.getStatusCode(), e.getReasonCode(), chosen.id());
-            releaseOwnBlockBestEffort(chosen.carerId(), chosen.bookingId(), chosen.id(), chosen.attempt(), blockToken);
-            throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+            return handleRefusedStepWithBlock(
+                    chosen.carerId(), chosen.bookingId(), chosen.id(), chosen.attempt(), blockToken, e, false);
         } catch (RetryableBookingServiceException e) {
             // Do NOT remove block: confirm may have committed or shift row was busy
             throw mapRetryableBookingException("Confirming the chosen applicant failed", e);
@@ -523,10 +519,49 @@ public class ShiftRequestOrchestrationService {
         }
     }
 
-    private ShiftRequestTicketSummary closeAsNotEligibleAndRelease(UUID requestId, int attempt) {
-        ShiftRequestTicketSummary closed = endRequestBestEffort(requestId, ENDING_NOT_ELIGIBLE, attempt);
-        releaseImmediatelyIfReady(closed, false);
-        return closed;
+    private ShiftRequestView handleRefusedStepWithBlock(
+            UUID carerId,
+            UUID bookingId,
+            UUID requestId,
+            int attempt,
+            String blockToken,
+            BookingClientException refusal,
+            boolean acceptReservedWaiting) {
+        ShiftRequestView current;
+        try {
+            current = shiftRequestClient.getShiftRequest(requestId);
+        } catch (RuntimeException readFailure) {
+            // Cannot confirm the request ended: keep the block (it may already be ACCEPTED); repair job cleans up ended requests.
+            logger.warn("Step refused with HTTP {} (reasonCode={}) for requestId={} and state lookup failed ({}); keeping block",
+                    refusal.getStatusCode(), refusal.getReasonCode(), requestId, readFailure.getClass().getSimpleName());
+            throw new OrchestrationException(refusal.getMessage(), refusal.getStatusCode(), refusal.getReasonCode(), refusal);
+        }
+
+        if ("ACCEPTED".equals(current.state())
+                || (acceptReservedWaiting && "WAITING".equals(current.state()) && !current.beingReserved())) {
+            logger.info("Request requestId={} already succeeded (state={}); keeping tokenised block and returning current view",
+                    requestId, current.state());
+            return current;
+        }
+        if (isEndedState(current.state())) {
+            logger.warn("Request requestId={} ended (state={}) after HTTP {}; releasing our tokenised block",
+                    requestId, current.state(), refusal.getStatusCode());
+            releaseOwnBlockBestEffort(carerId, bookingId, requestId, attempt, blockToken);
+        } else {
+            logger.warn("Request requestId={} is still active (state={}, beingReserved={}) after HTTP {}; keeping block",
+                    requestId, current.state(), current.beingReserved(), refusal.getStatusCode());
+        }
+        throw new OrchestrationException(refusal.getMessage(), refusal.getStatusCode(), refusal.getReasonCode(), refusal);
+    }
+
+    private ShiftRequestTicketSummary endRequestOrThrow(UUID requestId, String ending, int attempt) {
+        try {
+            return shiftRequestClient.endRequest(requestId, ending, attempt, null);
+        } catch (RetryableBookingServiceException e) {
+            throw mapRetryableBookingException("Closing the shift request failed", e);
+        } catch (BookingServiceException e) {
+            throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+        }
     }
 
     private ShiftRequestTicketSummary endRequestBestEffort(UUID requestId, String ending, int attempt) {
@@ -558,27 +593,28 @@ public class ShiftRequestOrchestrationService {
         }
     }
 
-    private CarerSummary loadCarerForAcceptOrCloseIfMissing(
-            UUID requestId, UUID carerId, UUID bookingId, int attempt, boolean releaseImmediately) {
+    private CarerSummary loadCarerForAcceptOrNullIfMissing(UUID carerId) {
         try {
             return carerServiceClient.getCarer(carerId);
         } catch (CarerClientException e) {
             if (e.getStatusCode() == HttpStatus.NOT_FOUND.value()) {
-                // Definite answer: carer record was deleted -> close as NOT_ELIGIBLE
-                if (releaseImmediately) {
-                    closeAsNotEligibleAndRelease(requestId, attempt);
-                } else {
-                    endRequestBestEffort(requestId, ENDING_NOT_ELIGIBLE, attempt);
-                }
-                throw DomainConflictException.withReasonCode(
-                        ConflictReasonCodes.CARER_NOT_ELIGIBLE,
-                        "Carer is no longer eligible for this shift; request has been closed");
+                return null;
             }
             throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
         } catch (CarerServiceException e) {
-            // Unreachable carer-service: leave request untouched so manager can retry
+            // Unreachable carer-service: leave shift and request untouched so manager can retry
             throw new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
         }
+    }
+
+    private boolean isDefinitelyIneligible(CarerSummary carer, BookingSummary booking) {
+        if (carer == null) {
+            return true;
+        }
+        if (!"OPEN".equals(booking.status()) && !"HELD".equals(booking.status())) {
+            return false;
+        }
+        return !evaluateEligibility(carer, List.of(), booking, true).hardEligible();
     }
 
     private List<AvailabilityBlockSummary> loadAvailabilityBlocksOrThrow(UUID carerId, UUID bookingId) {
@@ -696,6 +732,25 @@ public class ShiftRequestOrchestrationService {
             return ENDING_NOT_AVAILABLE;
         }
         return null;
+    }
+
+    private static OrchestrationException mapCarerBlockClientException(CarerClientException e) {
+        if (e.getStatusCode() == HttpStatus.CONFLICT.value()
+                && (e.getReasonCode() == null || e.getReasonCode().isBlank())) {
+            return new OrchestrationException(
+                    "Carer availability is busy; try again shortly",
+                    HttpStatus.SERVICE_UNAVAILABLE.value(),
+                    ConflictReasonCodes.TRY_AGAIN_SHORTLY,
+                    e);
+        }
+        return new OrchestrationException(e.getMessage(), e.getStatusCode(), e.getReasonCode(), e);
+    }
+
+    private static boolean isEndedState(String state) {
+        return "WITHDRAWN".equals(state)
+                || "DECLINED".equals(state)
+                || "EXPIRED".equals(state)
+                || "CLOSED".equals(state);
     }
 
     /**
