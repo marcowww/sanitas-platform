@@ -180,7 +180,7 @@ class ShiftRequestAccessTest extends ShiftRequestTestBase {
         UUID shift = shift();
         ShiftRequestTicket earlier = hold(shift(NOW.plus(Duration.ofDays(5))), ben);
         ShiftRequestService switchedOff = new ShiftRequestService(
-                gate, bookings, requests, carers, settingsService, kafka, false);
+                gate, bookings, requests, carers, idempotencyRecords, settingsService, kafka, false);
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
 
         assertRefused(ConflictReasonCodes.REQUESTS_OFF, () -> transaction.executeWithoutResult(

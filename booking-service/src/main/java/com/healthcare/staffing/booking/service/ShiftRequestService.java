@@ -1,6 +1,7 @@
 package com.healthcare.staffing.booking.service;
 
 import com.healthcare.staffing.booking.domain.Booking;
+import com.healthcare.staffing.booking.domain.BookingIdempotencyRecord;
 import com.healthcare.staffing.booking.domain.ShiftRequest;
 import com.healthcare.staffing.booking.domain.ShiftRequest.CloseReason;
 import com.healthcare.staffing.booking.domain.ShiftRequest.State;
@@ -11,6 +12,7 @@ import com.healthcare.staffing.booking.dto.EffectiveShiftSettings;
 import com.healthcare.staffing.booking.dto.ShiftRequestOptions;
 import com.healthcare.staffing.booking.dto.ShiftRequestResponse;
 import com.healthcare.staffing.booking.dto.ShiftRequestTicket;
+import com.healthcare.staffing.booking.repository.BookingIdempotencyRecordRepository;
 import com.healthcare.staffing.booking.repository.BookingRepository;
 import com.healthcare.staffing.booking.repository.ShiftRequestCarerRepository;
 import com.healthcare.staffing.booking.repository.ShiftRequestRepository;
@@ -57,12 +59,16 @@ public class ShiftRequestService {
     private static final Duration SHORT_NOTICE = Duration.ofHours(24);
 
     /** How a request can end, other than by being accepted or by time running out. */
+    /** Names the keys of repeated calls that found a request already waiting. */
+    private static final String EXTRA_KEY = "SHIFT_REQUEST";
+
     public enum Ending { WITHDRAWN, DECLINED, NOT_ELIGIBLE, NOT_AVAILABLE }
 
     private final ShiftGate gate;
     private final BookingRepository bookings;
     private final ShiftRequestRepository requests;
     private final ShiftRequestCarerRepository carers;
+    private final BookingIdempotencyRecordRepository extraKeys;
     private final ShiftSettingsService settings;
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final boolean enabled;
@@ -71,6 +77,7 @@ public class ShiftRequestService {
                                BookingRepository bookings,
                                ShiftRequestRepository requests,
                                ShiftRequestCarerRepository carers,
+                               BookingIdempotencyRecordRepository extraKeys,
                                ShiftSettingsService settings,
                                KafkaTemplate<String, Object> kafkaTemplate,
                                @Value("${sanitas.shift-requests.enabled:false}") boolean enabled) {
@@ -78,6 +85,7 @@ public class ShiftRequestService {
         this.bookings = bookings;
         this.requests = requests;
         this.carers = carers;
+        this.extraKeys = extraKeys;
         this.settings = settings;
         this.kafkaTemplate = kafkaTemplate;
         this.enabled = enabled;
@@ -105,15 +113,26 @@ public class ShiftRequestService {
             if (earlier != null) {
                 if (!earlier.getBookingId().equals(bookingId) || !earlier.getCarerId().equals(carerId)
                         || earlier.getTermsVersion() != termsVersion) {
-                    throw new DomainConflictException(
-                            "Idempotency-Key was already used with different request parameters");
+                    throw keyUsedForSomethingElse();
                 }
                 return carryOn(shift, earlier);
+            }
+            BookingIdempotencyRecord extraKey = extraKeys.findById(idempotencyKey).orElse(null);
+            if (extraKey != null) {
+                return carryOn(shift, requestOf(extraKey, bookingId, carerId, termsVersion));
             }
         }
 
         ShiftRequest own = ownRequest(shift, carerId);
         if (own != null) {
+            if (termsVersion != own.getTermsVersion() && termsVersion != booking.getTermsVersion()) {
+                throw refused(ConflictReasonCodes.SHIFT_TERMS_CHANGED);
+            }
+            if (idempotencyKey != null) {
+                // Remembered, so that a late repeat of this call can't take the shift again after a withdrawal
+                extraKeys.saveAndFlush(new BookingIdempotencyRecord(
+                        idempotencyKey, EXTRA_KEY, bookingId, carerId, extraKeyFor(own.getId(), termsVersion)));
+            }
             return carryOn(shift, own);
         }
 
@@ -133,6 +152,22 @@ public class ShiftRequestService {
         }
         gate.save(shift);
         return ShiftRequestTicket.from(request);
+    }
+
+    private ShiftRequest requestOf(BookingIdempotencyRecord extraKey, UUID bookingId, UUID carerId, long termsVersion) {
+        return requests.findAllByBookingIdAndCarerId(bookingId, carerId).stream()
+                .filter(request -> extraKey.matches(
+                        EXTRA_KEY, bookingId, carerId, extraKeyFor(request.getId(), termsVersion)))
+                .findFirst()
+                .orElseThrow(ShiftRequestService::keyUsedForSomethingElse);
+    }
+
+    private static String extraKeyFor(UUID requestId, long termsVersion) {
+        return requestId + "|" + termsVersion;
+    }
+
+    private static DomainConflictException keyUsedForSomethingElse() {
+        return new DomainConflictException("Idempotency-Key was already used with different request parameters");
     }
 
     /** Leaves a chosen application alone: there the manager's side is blocking the time, not this caller. */
@@ -238,21 +273,18 @@ public class ShiftRequestService {
         }
         LockedShift shift = lockShiftOf(requestId);
         ShiftRequest request = request(requestId);
-        switch (ending) {
-            case WITHDRAWN -> {
-                requireIsCarer(principal, request.getCarerId());
-                requireSameOrganisation(principal, request.getOrganisationId());
-            }
-            case DECLINED, NOT_ELIGIBLE -> requireManages(principal, request);
-            case NOT_AVAILABLE -> {
-                // Found out while blocking the time: by the carer for a hold, by the manager for a choice
-                if (request.getWay() == Way.HOLD) {
-                    requireIsCarer(principal, request.getCarerId());
-                    requireSameOrganisation(principal, request.getOrganisationId());
-                } else {
-                    requireManages(principal, request);
-                }
-            }
+        boolean byOrchestrator = ending == Ending.NOT_ELIGIBLE || ending == Ending.NOT_AVAILABLE;
+        // Checked again when a manager accepts a shift that the carer already holds
+        boolean whileAcceptingHold = ending == Ending.NOT_ELIGIBLE
+                && request.getWay() == Way.HOLD && isManager(principal);
+        // Otherwise found out while blocking the time: on the carer's call for a hold, the manager's for a choice
+        boolean whileBlocking = byOrchestrator && !whileAcceptingHold;
+        boolean byCarer = ending == Ending.WITHDRAWN || (whileBlocking && request.getWay() == Way.HOLD);
+        if (byCarer) {
+            requireIsCarer(principal, request.getCarerId());
+            requireSameOrganisation(principal, request.getOrganisationId());
+        } else {
+            requireManages(principal, request);
         }
 
         String actor = principal.auditActor();
@@ -260,7 +292,6 @@ public class ShiftRequestService {
         if (isSameEnding(request, ending, actor, declineReason)) {
             return ShiftRequestTicket.from(request);
         }
-        boolean byOrchestrator = ending == Ending.NOT_ELIGIBLE || ending == Ending.NOT_AVAILABLE;
         if (byOrchestrator) {
             if (attempt == null) {
                 throw new DomainValidationException("attempt is required");
@@ -272,10 +303,10 @@ public class ShiftRequestService {
             throw ended(request);
         }
         // Like confirm: the carer doesn't hold the shift yet, and a decline is final
-        if (ending == Ending.DECLINED && request.getTimeState() == TimeState.RESERVING) {
+        if ((ending == Ending.DECLINED || whileAcceptingHold) && request.getTimeState() == TimeState.RESERVING) {
             throw refused(ConflictReasonCodes.TRY_AGAIN_SHORTLY);
         }
-        if (ending == Ending.NOT_AVAILABLE && request.getTimeState() != TimeState.RESERVING) {
+        if (whileBlocking && request.getTimeState() != TimeState.RESERVING) {
             throw refused(ConflictReasonCodes.REQUEST_NOT_WAITING);
         }
 

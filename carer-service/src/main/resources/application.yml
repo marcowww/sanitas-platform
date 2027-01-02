@@ -14,11 +14,15 @@ spring:
           jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://127.0.0.1:8009}/oauth2/jwks}
 
   datasource:
-    # Bound PostgreSQL lock_timeout (3s) and statement_timeout (4s) below the orchestrator's 5s HTTP deadline
-    url: ${CARER_DB_URL:jdbc:postgresql://localhost:5433/carer_db?options=-c%20lock_timeout=3000%20-c%20statement_timeout=4000}
+    url: ${CARER_DB_URL:jdbc:postgresql://localhost:5433/carer_db}
     username: ${CARER_DB_USERNAME:carer_user}
     password: ${CARER_DB_PASSWORD:carer_pass}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      data-source-properties:
+        # Below the 5s callers wait, so a busy row fails cleanly. Kept apart from the address, which a
+        # deployment replaces; "options" in an address still wins.
+        options: -c lock_timeout=3000 -c statement_timeout=4000
 
   flyway:
     enabled: true

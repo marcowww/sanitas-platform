@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.healthcare.staffing.invitation.config.InvitationServiceProperties;
 import com.healthcare.staffing.invitation.security.InvitationServiceTokenProvider;
 import com.healthcare.staffing.shared.error.ApiProblemDetails;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.security.SanitasJwtClaims;
 import org.slf4j.Logger;
@@ -89,6 +90,13 @@ public class BookingLockClient {
                     && statusCode != HttpStatus.REQUEST_TIMEOUT.value()) {
                 logger.warn("Booking service refused invitation lock with HTTP {} (reasonCode={}) for invitationId={} bookingId={}",
                         statusCode, reasonCode, invitationId, bookingId);
+                throw new DownstreamServiceException(detail, statusCode, false, reasonCode, e);
+            }
+
+            if (ConflictReasonCodes.TRY_AGAIN_SHORTLY.equals(reasonCode)) {
+                // The shift's row was busy for too long: this call wrote nothing, so pass that on as it is
+                logger.warn("Booking service was busy (HTTP {}) while acquiring invitation lock for invitationId={} bookingId={}",
+                        statusCode, invitationId, bookingId);
                 throw new DownstreamServiceException(detail, statusCode, false, reasonCode, e);
             }
 

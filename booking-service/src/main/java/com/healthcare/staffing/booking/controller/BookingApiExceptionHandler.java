@@ -52,6 +52,10 @@ public class BookingApiExceptionHandler extends BaseApiExceptionHandler {
         return ApiProblemDetails.response(problem);
     }
 
+    /**
+     * Nothing was changed, but it says nothing about the booking either. So this is a 503 and not a 409,
+     * which callers take as a final answer: the orchestrator would stop undoing a booking it isn't sure of.
+     */
     @ExceptionHandler({
             PessimisticLockingFailureException.class,
             PessimisticLockException.class,
@@ -63,9 +67,9 @@ public class BookingApiExceptionHandler extends BaseApiExceptionHandler {
         logger.warn("Lock conflict or timeout on {} {}", request.getMethod(), request.getRequestURI());
         String detail = "Booking is locked by a concurrent operation; please retry";
         ProblemDetail problem = ApiProblemDetails.create(
-                HttpStatus.CONFLICT,
-                ApiProblemDetails.TYPE_CONFLICT,
-                "Conflict",
+                HttpStatus.SERVICE_UNAVAILABLE,
+                ApiProblemDetails.TYPE_SERVICE_UNAVAILABLE,
+                "Service Unavailable",
                 detail,
                 detail,
                 request);

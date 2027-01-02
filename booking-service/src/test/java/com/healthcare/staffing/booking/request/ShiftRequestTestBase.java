@@ -67,8 +67,9 @@ import static org.mockito.Mockito.doReturn;
 
 /**
  * The real services, each call in its own transaction, on the real migrations. Only Kafka and the
- * clock are replaced. Set TEST_BOOKING_DB_URL (and _USERNAME, _PASSWORD) to run on a throwaway
- * PostgreSQL database instead of H2; the tests delete what they create.
+ * clock are replaced. Set TEST_BOOKING_DB_URL (and _USERNAME, _PASSWORD) to run on PostgreSQL instead
+ * of H2. The tests DELETE EVERYTHING in that database, so it must be a throwaway one on this computer
+ * whose name ends in {@code _test}.
  */
 @DataJpaTest
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -93,6 +94,10 @@ abstract class ShiftRequestTestBase {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
         String url = System.getenv("TEST_BOOKING_DB_URL");
+        if (url != null && !url.matches("jdbc:postgresql://(localhost|127\\.0\\.0\\.1)(:\\d+)?/\\w+_test(\\?.*)?")) {
+            throw new IllegalStateException("TEST_BOOKING_DB_URL must name a local database ending in _test: "
+                    + "these tests delete everything in it");
+        }
         registry.add("spring.datasource.url", () -> url != null ? url
                 : "jdbc:h2:mem:shift_requests_db;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
         registry.add("spring.datasource.driver-class-name",

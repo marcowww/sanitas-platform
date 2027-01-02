@@ -880,6 +880,22 @@ class InvitationServiceWireMockIntegrationTest {
         assertEquals(0, invitationRepository.count());
         assertEquals(0, idempotencyRecordRepository.count());
 
+        // 1b. A busy shift (503 TRY_AGAIN_SHORTLY) is passed on as it is, and the key can be used again
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
+                .willReturn(aResponse().withStatus(503)
+                        .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                        .withBody("{\"status\":503,\"detail\":\"Busy\",\"reasonCode\":\"TRY_AGAIN_SHORTLY\"}")));
+        mockMvc.perform(post("/api/invitations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-held-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bookingId\":\"%s\",\"carerId\":\"%s\"}".formatted(bookingId, carerId)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.TRY_AGAIN_SHORTLY))
+                .andExpect(jsonPath("$.outcome").doesNotExist());
+        assertEquals(0, invitationRepository.count());
+        assertEquals(0, idempotencyRecordRepository.count());
+
         // 2. Uncertain 500 during lock acquisition leaves PREPARING hidden from reads & lists, then same key resumes to PENDING
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
                 .willReturn(aResponse().withStatus(500).withBody("{\"status\":500,\"detail\":\"Boom\"}")));

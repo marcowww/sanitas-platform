@@ -9,6 +9,7 @@ import com.healthcare.staffing.booking.domain.ShiftSettings;
 import com.healthcare.staffing.booking.dto.ShiftRequestTicket;
 import com.healthcare.staffing.booking.dto.UpdateShiftSettingsRequest;
 import com.healthcare.staffing.booking.service.ShiftRequestService.Ending;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainValidationException;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,12 +71,41 @@ class ApplyForShiftTest extends ShiftRequestTestBase {
         ShiftRequestTicket second = ask(shift, ben);
         ShiftRequestTicket chosen = requestService.choose(MANAGER, first.id());
 
+        // The manager is the one waiting for the answer here, not the carer
+        for (Ending ending : List.of(Ending.NOT_AVAILABLE, Ending.NOT_ELIGIBLE)) {
+            assertThrows(DomainForbiddenException.class,
+                    () -> requestService.end(carer(anna), first.id(), ending, chosen.attempt(), null));
+        }
         requestService.end(MANAGER, first.id(), Ending.NOT_AVAILABLE, chosen.attempt(), null);
 
         assertEquals(CloseReason.NOT_AVAILABLE, request(first).getCloseReason());
         assertEquals(State.WAITING, request(second).getState());
         assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
         assertEquals(State.CHOSEN, requestService.choose(MANAGER, second.id()).state());
+    }
+
+    /** Only the chosen carer's request closes, and only for the attempt that found it out. */
+    @Test
+    void aManagerReportsNotEligibleOnlyForACarerTheyHaveChosen() {
+        UUID shift = shift();
+        ShiftRequestTicket applied = ask(shift, anna);
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, applied.attempt(), null));
+
+        ShiftRequestTicket chosen = requestService.choose(MANAGER, applied.id());
+        later(Duration.ofSeconds(61));
+        requestService.repair(REPAIR_JOB, applied.id(), chosen.attempt());
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, chosen.attempt(), null));
+        requestService.released(REPAIR_JOB, applied.id(), chosen.attempt());
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, chosen.attempt(), null));
+        assertEquals(State.WAITING, request(applied).getState());
+
+        ShiftRequestTicket again = requestService.choose(MANAGER, applied.id());
+        requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, again.attempt(), null);
+        assertEquals(CloseReason.NOT_ELIGIBLE, request(applied).getCloseReason());
+        assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
     }
 
     @Test

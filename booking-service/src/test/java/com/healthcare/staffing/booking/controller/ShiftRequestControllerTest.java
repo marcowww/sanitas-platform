@@ -212,7 +212,8 @@ class ShiftRequestControllerTest {
                 .thenThrow(new PessimisticLockingFailureException("canceling statement due to lock timeout"));
         mockMvc.perform(asManager(post(path), "{\"attempt\":1}")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.reasonCode").value("REQUEST_EXPIRED"));
-        mockMvc.perform(asManager(post(path), "{\"attempt\":1}")).andExpect(status().isConflict())
+        // Not a 409: the orchestrator takes that as a final answer, and stops trying and cleaning up
+        mockMvc.perform(asManager(post(path), "{\"attempt\":1}")).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.reasonCode").value("TRY_AGAIN_SHORTLY"));
     }
 }
