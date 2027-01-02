@@ -45,7 +45,7 @@ python3 scripts/generate-synthetic-data.py \
   --output /tmp/sanitas-manifest.json
 ```
 
-These numbers are the defaults, as totals over both organisations. Three of the 30 booked shifts come from the fixed
+These numbers are the defaults, as totals over both organisations. Six of the 30 booked shifts come from the fixed
 scenarios. For the others the script picks a carer from the same organisation who has the grade and qualifications, lives
 close enough and has 11 hours of rest between shifts. Without `--assigned`, 30% of `--bookings` get a carer. The
 option needs the `assignments` scenario. If too few carers fit, it books fewer and says so; raise `--carers` then. The
@@ -63,7 +63,27 @@ python3 scripts/generate-synthetic-data.py --seed 42 --scenario assignments --sc
 
 # Include edge-cases (back-to-back shifts, overlap 409, suspended carer 409)
 python3 scripts/generate-synthetic-data.py --seed 42 --scenario edge-cases --verify --yes
+
+# One shift in every stage that the other scenarios don't leave behind
+python3 scripts/generate-synthetic-data.py --seed 42 --scenario snapshot --yes --output /tmp/sanitas-manifest.json
 ```
+
+### 5. Shifts in every stage (`snapshot`)
+This scenario is part of a default run. It puts 14 shifts of organisation 1 in a stage you would otherwise have to
+create by hand, and prints each with its date, the manager and the carers to sign in as. The manifest has the same list
+under `stages`.
+
+- **Past shifts:** nobody was booked; no hours sent yet; hours waiting for approval.
+- **Invitations:** waiting, declined, withdrawn, and one that expires in 16 minutes.
+- **Requests in facility 1**, which holds a shift for the first carer: held, held for only 16 minutes, declined,
+  withdrawn, and closed because the pay was lowered.
+- **Requests in facility 2**, where carers apply: three carers waiting, and two applicants of whom one was chosen.
+
+The request stages need `SHIFT_REQUESTS_ENABLED=true` for `booking-service`. Without it the script leaves them out, says
+so, and books one shift fewer. Nothing is written to a database directly, so an expired request or invitation can't be
+there at once: 15 minutes is the shortest time the services accept. The scenario sets how the two facilities work and
+leaves their other settings alone. It needs at least 20 carers, 40 shifts and 2 facilities per organisation; a smaller
+default run leaves it out.
 
 ---
 

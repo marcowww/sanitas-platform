@@ -41,7 +41,7 @@ OFCOM_DRAMA_MIN = 900000
 OFCOM_DRAMA_MAX = 900999
 
 ALLOWED_USER_ROLES = frozenset({"ORG_ADMIN", "FACILITY_MANAGER", "CARER", "VERIFIER"})
-VALID_SCENARIOS = ("baseline", "assignments", "lifecycle", "edge-cases")
+VALID_SCENARIOS = ("baseline", "assignments", "lifecycle", "edge-cases", "snapshot")
 
 # Fixed UK synthetic sites with real WGS84 coordinates (miles geometry):
 #   London Central <-> Watford   ~= 15.3 miles (inside 50-mile catchment, outside 10-mile carer cap)
@@ -79,6 +79,40 @@ POOL_CARER_NOTE = "Synthetic pool carer"
 POOL_BOOKING_NOTE = "Synthetic pool booking"
 DEFAULT_ASSIGNED_SHARE = 0.3
 REST_BETWEEN_SHIFTS = timedelta(hours=11)
+
+# The snapshot scenario: one shift in each stage that the other scenarios don't leave behind.
+# `status` is what booking-service must say afterwards; `past` is how many days before the completion day.
+SNAPSHOT_CARERS = 8
+SNAPSHOT_MIN_CARERS, SNAPSHOT_MIN_BOOKINGS = 20, 40
+# The services accept nothing shorter than 15 minutes
+EXPIRES_SOON_MINUTES = 16
+SNAPSHOT_STAGES: tuple[dict[str, Any], ...] = (
+    {"key": "past_unfilled", "title": "Over, nobody was booked", "home": 0, "status": "OPEN", "past": 0},
+    {"key": "past_no_hours", "title": "Over, no hours sent yet", "home": 0, "status": "BOOKED", "past": 1, "steps": [
+        ("assign", 1)]},
+    {"key": "hours_to_approve", "title": "Hours sent, waiting for approval", "home": 0, "status": "BOOKED", "past": 2, "steps": [
+        ("assign", 2), ("submit_worked_hours", 2)]},
+    {"key": "invited", "title": "Invitation waiting", "home": 0, "status": "OPEN", "steps": [("invite", 1)]},
+    {"key": "invitation_declined", "title": "Invitation declined", "home": 0, "status": "OPEN", "steps": [
+        ("invite", 2), ("decline_invitation", 2)]},
+    {"key": "invitation_withdrawn", "title": "Invitation withdrawn", "home": 0, "status": "OPEN", "steps": [
+        ("invite", 3), ("withdraw_invitation", 3)]},
+    {"key": "invitation_expires_soon", "title": f"Invitation that expires in {EXPIRES_SOON_MINUTES} minutes", "home": 0,
+     "status": "OPEN", "steps": [("invite_briefly", 4)]},
+    {"key": "request_declined", "title": "Request declined", "home": 0, "status": "OPEN", "requests": True, "steps": [
+        ("take", 5), ("decline_request", 5)]},
+    {"key": "request_withdrawn", "title": "Request withdrawn", "home": 0, "status": "OPEN", "requests": True, "steps": [
+        ("take", 6), ("withdraw_request", 6)]},
+    {"key": "request_closed_by_change", "title": "Request closed, because the pay was lowered", "home": 0, "status": "OPEN",
+     "requests": True, "steps": [("take", 7), ("lower_pay", None)]},
+    {"key": "applicant_chosen", "title": "Two applied, one was chosen", "home": 1, "status": "BOOKED", "requests": True, "steps": [
+        ("take", 5), ("take", 6), ("accept_request", 5)]},
+    {"key": "applicants", "title": "Three carers applied", "home": 1, "status": "OPEN", "requests": True, "steps": [
+        ("take", 6), ("take", 7), ("take", 8)]},
+    {"key": "held", "title": "Held for a carer", "home": 0, "status": "HELD", "requests": True, "steps": [("take", 1)]},
+    {"key": "held_expires_soon", "title": f"Held, expires in {EXPIRES_SOON_MINUTES} minutes", "home": 0, "status": "HELD",
+     "requests": True, "steps": [("take_briefly", 2)]},
+)
 
 # Shift labels strictly aligned with UTC start hour and duration (including overnight NIGHT)
 SHIFT_WINDOWS: tuple[dict[str, Any], ...] = (
@@ -217,7 +251,7 @@ def count_booked(actions: list[dict[str, Any]]) -> int:
     """Counts the shifts that still have a carer booked after every action."""
     booked: set[str] = set()
     for act in actions:
-        if act["action"] == "assign" and act["expectedStatus"] == 200:
+        if act["action"] in {"assign", "accept_request"} and act["expectedStatus"] == 200:
             booked.add(act["bookingKey"])
         elif act["action"] in {"pullout", "cancel", "complete"}:
             booked.discard(act["bookingKey"])
@@ -300,6 +334,14 @@ def build_plan(
         raise ValueError("bookings must be between 5 and 400 (minimum 5 for control cohort)")
 
     active_scenarios = resolve_scenarios(scenarios)
+    has_room = carers >= SNAPSHOT_MIN_CARERS and bookings >= SNAPSHOT_MIN_BOOKINGS and facilities_per_org >= 2
+    if "snapshot" in active_scenarios and not has_room:
+        if scenarios and "snapshot" in scenarios:
+            raise ValueError(
+                f"snapshot needs at least {SNAPSHOT_MIN_CARERS} carers, {SNAPSHOT_MIN_BOOKINGS} bookings "
+                "and 2 facilities per organisation"
+            )
+        active_scenarios = [name for name in active_scenarios if name != "snapshot"]
     if assigned is not None and "assignments" not in active_scenarios:
         raise ValueError("assigned needs the assignments scenario")
     if assigned is None:
@@ -461,6 +503,21 @@ def build_plan(
                 visa_status=visa,
                 max_travel_distance=max_dist,
                 role_note=note,
+            )
+
+    if "snapshot" in active_scenarios:
+        for number in range(1, SNAPSHOT_CARERS + 1):
+            add_carer(
+                key=f"snap_rn_{number}",
+                org_idx=0,
+                first_name=FIRST_NAMES[number + 7],
+                last_name=f"Snapshot{number}",
+                site=london,
+                grade="RN",
+                qualifications=["BLS", "ACLS"],
+                visa_status="CITIZEN",
+                max_travel_distance=50,
+                role_note="Snapshot carer",
             )
 
     while len(carer_plans) < carers:
@@ -646,6 +703,22 @@ def build_plan(
             custom_day=spec.get("day"),
         )
 
+    if "snapshot" in active_scenarios:
+        for number, stage in enumerate(SNAPSHOT_STAGES):
+            add_booking(
+                key=f"snap_{stage['key']}",
+                org_idx=0,
+                facility_id=(org0_fac0, org0_fac1)[stage["home"]],
+                site=(london, watford)[stage["home"]],
+                day_offset=29 + number,
+                shift_window=SHIFT_WINDOWS[1],
+                grade="RN",
+                required_qualifications=["BLS"],
+                special_requirements=f"Snapshot: {stage['title']}",
+                role_note=f"Snapshot: {stage['title']}",
+                custom_day=completed_shift_day - timedelta(days=stage["past"]) if "past" in stage else None,
+            )
+
     while len(booking_plans) < bookings:
         idx = len(booking_plans)
         org_idx = idx % organisations
@@ -706,6 +779,21 @@ def build_plan(
                 {"scenario": "edge-cases", "action": "assign", "bookingKey": "scen_edge_shift_suspended", "carerKey": edge_susp_carer, "expectedStatus": 409},
             ])
 
+    if "snapshot" in active_scenarios:
+        for home, way in ((0, "HOLD"), (1, "APPLY")):
+            scenario_actions.append({"scenario": "snapshot", "action": "choose_way", "home": home, "way": way, "expectedStatus": 200})
+        for stage in SNAPSHOT_STAGES:
+            for action, number in stage.get("steps", ()):
+                scenario_actions.append({
+                    "scenario": "snapshot",
+                    "action": action,
+                    "home": stage["home"],
+                    "bookingKey": f"snap_{stage['key']}",
+                    "expectedStatus": 201 if action in {"invite", "invite_briefly"} else 200,
+                    **({"carerKey": f"snap_rn_{number}"} if number else {}),
+                    **({"needsRequests": True} if stage.get("requests") else {}),
+                })
+
     if "assignments" in active_scenarios:
         missing = assigned - count_booked(scenario_actions)
         scenario_actions.extend(plan_pool_assignments(rng, carer_plans, booking_plans, missing))
@@ -735,6 +823,7 @@ class ServiceUrls:
     read_api: str
     orchestrator: str
     auth: str
+    invitation: str = "http://127.0.0.1:8006"
 
 
 def http_json(
@@ -790,7 +879,143 @@ def mint_dev_token(auth_url: str, token_request: dict[str, Any]) -> str:
     return str(body["access_token"])
 
 
-def check_services_health(urls: ServiceUrls) -> None:
+class SnapshotRunner:
+    """Runs the steps of the snapshot scenario, each as the person who would do it in the web app."""
+
+    def __init__(self, plan: dict[str, Any], urls: ServiceUrls, token: str, carers: dict[str, str], bookings: dict[str, str]):
+        self.plan, self.urls, self.token = plan, urls, token
+        self.carers, self.bookings = carers, bookings
+        self.shifts = {entry["key"]: entry["payload"] for entry in plan["bookings"]}
+        self.org = plan["organisations"][0]
+        self.carer_tokens: dict[str, str] = {}
+        self.started: dict[tuple[str, str], str] = {}  # the request or invitation of a carer for a shift
+        self.requests_off = False
+
+    def carer_token(self, key: str) -> str:
+        if key not in self.carer_tokens:
+            self.carer_tokens[key] = mint_dev_token(self.urls.auth, build_token_request(
+                sub=f"synth-carer-{self.carers[key]}", roles=["CARER"],
+                org_id=self.org["organisationId"], carer_id=self.carers[key],
+            ))
+        return self.carer_tokens[key]
+
+    def settings(self, home: int, **changes: Any) -> tuple[int, Any]:
+        """Changes only what is named: saving replaces every value, and an earlier run may have left some."""
+        url = f"{self.urls.booking}/api/shift-settings?facilityId={self.org['facilities'][home]['facilityId']}"
+        code, now = http_json("GET", url, bearer_token=self.token)
+        if code != 200:
+            return code, now
+        kept = {name: value for name, value in {**now["own"], **changes, "version": now["version"]}.items() if value is not None}
+        return http_json("PUT", url, kept, bearer_token=self.token)
+
+    def run(self, act: dict[str, Any], key: str) -> tuple[int, Any]:
+        code, body = self.step(act, key)
+        for _ in range(10):  # An earlier change to the same shift can still be finishing
+            if not isinstance(body, dict) or body.get("reasonCode") != "TRY_AGAIN_SHORTLY":
+                break
+            time.sleep(1)
+            code, body = self.step(act, key)
+        return code, body
+
+    def step(self, act: dict[str, Any], key: str) -> tuple[int, Any]:
+        action, carer = act["action"], act.get("carerKey")
+        if action == "choose_way":
+            return self.settings(act["home"], way=act["way"])
+        if action == "take_briefly":
+            return self.take_briefly(act, key)
+
+        booking = self.bookings[act["bookingKey"]]
+        if action == "lower_pay":
+            rate = self.shifts[act["bookingKey"]]["hourlyRate"] - 5
+            return http_json("PUT", f"{self.urls.booking}/api/bookings/{booking}", {"updates": {"hourlyRate": rate}}, bearer_token=self.token)
+
+        assert carer is not None
+        pair, headers = (act["bookingKey"], carer), {"Idempotency-Key": key}
+        if action == "submit_worked_hours":
+            shift = self.shifts[act["bookingKey"]]
+            hours = {"actualStartTime": shift["startTime"], "actualEndTime": shift["endTime"], "breakMinutes": 30}
+            return http_json("POST", f"{self.urls.booking}/api/bookings/{booking}/worked-hours", hours, bearer_token=self.carer_token(carer))
+        if action in {"invite", "invite_briefly"}:
+            body: dict[str, Any] = {"bookingId": booking, "carerId": self.carers[carer], "message": "Could you help us with this shift?"}
+            if action == "invite_briefly":
+                body["expiresAt"] = format_utc_instant(datetime.now(timezone.utc) + timedelta(minutes=EXPIRES_SOON_MINUTES))
+            return self.start(pair, http_json("POST", f"{self.urls.invitation}/api/invitations", body, bearer_token=self.token, extra_headers=headers, timeout=30))
+        if action == "decline_invitation":
+            return http_json("POST", f"{self.urls.invitation}/api/invitations/{self.started[pair]}/respond",
+                             {"decision": "DECLINE", "reason": "I am away that day"}, bearer_token=self.carer_token(carer), extra_headers=headers)
+        if action == "withdraw_invitation":
+            return http_json("POST", f"{self.urls.invitation}/api/invitations/{self.started[pair]}/withdraw",
+                             {"reason": "We found someone closer"}, bearer_token=self.token, extra_headers=headers)
+
+        requests = f"{self.urls.orchestrator}/api/booking-orchestration/shift-requests"
+        if action == "take":
+            code, seen = http_json("GET", f"{self.urls.booking}/api/bookings/{booking}", bearer_token=self.token)
+            if code != 200:
+                return code, seen
+            body = {"bookingId": booking, "termsVersion": seen["termsVersion"]}
+            return self.start(pair, http_json("POST", requests, body, bearer_token=self.carer_token(carer), extra_headers=headers, timeout=30))
+        if action == "withdraw_request":
+            return http_json("POST", f"{requests}/{self.started[pair]}/withdraw", bearer_token=self.carer_token(carer), timeout=30)
+        if action == "accept_request":
+            return http_json("POST", f"{requests}/{self.started[pair]}/accept", bearer_token=self.token, timeout=30)
+        if action == "decline_request":
+            return http_json("POST", f"{requests}/{self.started[pair]}/decline", {"reason": "We found someone closer"}, bearer_token=self.token, timeout=30)
+        raise RuntimeError(f"Unsupported action in plan: {action}")
+
+    def take_briefly(self, act: dict[str, Any], key: str) -> tuple[int, Any]:
+        """Shortens the home's hold for one request. The old value comes back even if taking the shift fails."""
+        url = f"{self.urls.booking}/api/shift-settings?facilityId={self.org['facilities'][act['home']]['facilityId']}"
+        code, before = http_json("GET", url, bearer_token=self.token)
+        if code != 200:
+            return code, before
+        code, body = self.settings(act["home"], holdMinutes=EXPIRES_SOON_MINUTES)
+        if code != 200:
+            return code, body
+        try:
+            answer = self.step({**act, "action": "take"}, key)
+        finally:
+            code, body = self.settings(act["home"], holdMinutes=before["own"].get("holdMinutes"))
+        return answer if code == 200 else (code, body)
+
+    def start(self, pair: tuple[str, str], answer: tuple[int, Any]) -> tuple[int, Any]:
+        if answer[0] in {200, 201}:
+            self.started[pair] = str(answer[1]["id"])
+        return answer
+
+    def result(self) -> list[dict[str, Any]]:
+        """Reads every stage back, so the list says what the service has and not what was planned."""
+        found = []
+        for stage in SNAPSHOT_STAGES:
+            key = f"snap_{stage['key']}"
+            if stage.get("requests") and self.requests_off:
+                found.append({"stage": stage["key"], "title": stage["title"], "created": False})
+                continue
+            code, body = http_json("GET", f"{self.urls.booking}/api/bookings/{self.bookings[key]}", bearer_token=self.token)
+            if code != 200 or body.get("status") != stage["status"]:
+                raise RuntimeError(f"Snapshot '{stage['title']}' should be {stage['status']}: HTTP {code}, status "
+                                   f"{body.get('status') if isinstance(body, dict) else None}")
+            carers = list(dict.fromkeys(f"snap_rn_{number}" for _, number in stage.get("steps", ()) if number))
+            found.append({
+                "stage": stage["key"], "title": stage["title"], "created": True, "bookingId": self.bookings[key],
+                "facility": stage["home"] + 1, "startTime": self.shifts[key]["startTime"], "carerKeys": carers,
+            })
+        return found
+
+
+def print_stages(stages: list[dict[str, Any]], plan: dict[str, Any]) -> None:
+    names = {c["key"]: f"{c['payload']['firstName']} {c['payload']['lastName']}" for c in plan["carers"]}
+    print("\nShifts in every stage. In the web app, choose organisation 1, then sign in as the manager or a carer:")
+    for stage in stages:
+        if stage["created"]:
+            print(f"  {stage['title']:<46} {stage['startTime'][:10]}  Manager, facility {stage['facility']}"
+                  f"{'  ' if stage['carerKeys'] else ''}{', '.join(names[key] for key in stage['carerKeys'])}")
+    missing = [stage["title"] for stage in stages if not stage["created"]]
+    if missing:
+        print("[WARN] Not created, because taking shifts is switched off: " + "; ".join(missing) + ".\n"
+              "       Start booking-service with SHIFT_REQUESTS_ENABLED=true and run this again.", file=sys.stderr)
+
+
+def check_services_health(urls: ServiceUrls, *, invitations: bool = False) -> None:
     targets = [
         ("dev-auth-server", f"{urls.auth}/actuator/health"),
         ("booking-service", f"{urls.booking}/actuator/health"),
@@ -800,6 +1025,8 @@ def check_services_health(urls: ServiceUrls) -> None:
         ("read-api-service (/api/read/health)", f"{urls.read_api}/api/read/health"),
         ("booking-orchestration-service", f"{urls.orchestrator}/actuator/health"),
     ]
+    if invitations:
+        targets.append(("invitation-service", f"{urls.invitation}/actuator/health"))
     for name, health_url in targets:
         code, body = http_json("GET", health_url)
         if code != 200 or not isinstance(body, dict) or body.get("status") != "UP":
@@ -807,7 +1034,7 @@ def check_services_health(urls: ServiceUrls) -> None:
 
 
 def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_timeout_seconds: int) -> dict[str, Any]:
-    check_services_health(urls)
+    check_services_health(urls, invitations="snapshot" in plan["scenarios"])
 
     # Mint one ORG_ADMIN token per synthetic organisation (never requesting internal:* scopes)
     org_tokens: dict[int, str] = {}
@@ -843,14 +1070,23 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
         created_bookings[entry["key"]] = str(body["id"])
 
     org0_token = org_tokens[0]
+    snapshot = SnapshotRunner(plan, urls, org0_token, created_carers, created_bookings)
     action_results: list[dict[str, Any]] = []
+    done: list[dict[str, Any]] = []
     for idx, act in enumerate(plan["actions"]):
         action_name = act["action"]
         token = org_tokens[act.get("orgIndex", 0)]
         expected = act["expectedStatus"]
         idem_key = act.get("idempotencyKey") or f"synth-s{plan['seed']}-r{plan['runId']}-act-{idx:03d}"
 
-        if action_name == "assign":
+        if act.get("needsRequests") and snapshot.requests_off:
+            continue
+        if act["scenario"] == "snapshot" and action_name != "assign":
+            code, body = snapshot.run(act, idem_key)
+            if action_name == "take" and isinstance(body, dict) and body.get("reasonCode") == "REQUESTS_OFF":
+                snapshot.requests_off = True
+                continue
+        elif action_name == "assign":
             code, body = http_json(
                 "POST",
                 f"{urls.orchestrator}/api/booking-orchestration/assign-carer",
@@ -910,6 +1146,7 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
                 f"Scenario '{act['scenario']}' action '{action_name}' expected HTTP {expected}, "
                 f"got HTTP {code}: {redact_response_summary(body)}"
             )
+        done.append(act)
         action_results.append({
             "scenario": act["scenario"],
             "action": action_name,
@@ -945,6 +1182,8 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
         "carers": created_carers,
         "bookings": created_bookings,
         "actions": action_results,
+        "assigned": count_booked(done),
+        "stages": snapshot.result() if "snapshot" in plan["scenarios"] else [],
         "verification": verification_summary,
     }
 
@@ -1072,6 +1311,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--view-url", default="http://127.0.0.1:8003")
     parser.add_argument("--read-api-url", default="http://127.0.0.1:8004")
     parser.add_argument("--orchestrator-url", default="http://127.0.0.1:8005")
+    parser.add_argument("--invitation-url", default="http://127.0.0.1:8006")
     parser.add_argument("--auth-url", default="http://127.0.0.1:8009")
     parser.add_argument("--base-time", default=None, help="Optional UTC ISO-8601 anchor date (e.g. 2027-05-01T00:00:00Z)")
     parser.add_argument("--dry-run", action="store_true", help="Print deterministic plan summary without writing")
@@ -1092,6 +1332,7 @@ def main(argv: list[str] | None = None) -> int:
             read_api=ensure_loopback_url(args.read_api_url),
             orchestrator=ensure_loopback_url(args.orchestrator_url),
             auth=ensure_loopback_url(args.auth_url),
+            invitation=ensure_loopback_url(args.invitation_url),
         )
         anchor = parse_base_time(args.base_time)
         two_days_ago = datetime.now(timezone.utc).date() - timedelta(days=2)
@@ -1166,9 +1407,11 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"[OK] Generated {len(manifest['carers'])} carers, {len(manifest['bookings'])} bookings "
-        f"({summary['counts']['assigned']} with a carer booked), "
+        f"({manifest['assigned']} with a carer booked), "
         f"{len(manifest['actions'])} scenario actions (seed={manifest['seed']}, verify={manifest['verification'].get('ran', False)})."
     )
+    if manifest["stages"]:
+        print_stages(manifest["stages"], plan)
     return 0
 
 
