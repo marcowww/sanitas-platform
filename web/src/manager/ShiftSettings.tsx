@@ -106,10 +106,18 @@ function inPlainWords(error: ApiError) {
     const setting = NUMBERS[field as NumberName]
     return { field, message: setting ? `${setting.label}: choose from ${allowed(setting)}.` : message }
   })
-  if (!errors?.length) return error
-  return new ApiError(error.status, { ...error.problem, title: 'Your changes were not saved', detail: undefined, errors },
+  if (!errors?.length && error.status !== 400) return error
+  // A number too large for the service to read comes back without a list, but with the field's internal name
+  const unread = Object.entries(NUMBERS).find(([name]) => error.problem.detail?.startsWith(`${name} `))?.[1]
+  const detail = errors?.length ? undefined
+    : unread ? `${unread.label}: choose from ${allowed(unread)}.`
+    : 'Check that every value is within the limits shown below its field.'
+  return new ApiError(error.status, { ...error.problem, title: 'Your changes were not saved', detail, errors },
     error.outcomeUnknown, error.answered)
 }
+
+/** Two decimals of an hour are exact enough to find the minute again. */
+const inUnit = (minutes: number, unit: number) => String(Math.round((minutes / unit) * 100) / 100)
 
 function SettingsForm({ settings, busy, onSave }: {
   settings: Settings
@@ -125,7 +133,7 @@ function SettingsForm({ settings, busy, onSave }: {
     const rules: Partial<ShiftRules> = { way: (form.get('way') || undefined) as WayOfTakingShifts | undefined }
     for (const name of Object.keys(NUMBERS) as NumberName[]) {
       const value = form.get(name)
-      if (value) rules[name] = Number(value) * Number(form.get(`${name}.unit`) ?? 1)
+      if (value) rules[name] = Math.round(Number(value) * Number(form.get(`${name}.unit`) ?? 1))
     }
     onSave(rules)
   }
@@ -187,6 +195,15 @@ function NumberField({ name, own, inherited, fallback }: {
   const isTime = setting.show === formatDuration
   const shown = own ?? inherited
   const [unit, setUnit] = useState(isTime && shown >= 120 && shown % 60 === 0 ? 60 : 1)
+  const saved = own === null ? '' : inUnit(own, unit)
+  const [amount, setAmount] = useState(saved)
+
+  const changeUnit = (next: number) => {
+    // A saved time stays the same length. A number that was just typed belongs to the unit chosen after it.
+    if (own !== null && amount === saved) setAmount(inUnit(own, next))
+    setUnit(next)
+  }
+
   return (
     <div className="stack-tight">
       <div className="amount">
@@ -194,13 +211,13 @@ function NumberField({ name, own, inherited, fallback }: {
           {setting.label}
           <input
             name={name} type="number" inputMode="decimal" aria-describedby={hint}
-            step={unit === 60 ? 0.25 : 1} defaultValue={own === null ? '' : own / unit}
+            step={unit === 60 ? 0.01 : 1} value={amount} onChange={(event) => setAmount(event.target.value)}
           />
         </label>
         {isTime && (
           <label>
             <span className="visually-hidden">{setting.label}: </span>Unit
-            <select name={`${name}.unit`} value={unit} onChange={(event) => setUnit(Number(event.target.value))}>
+            <select name={`${name}.unit`} value={unit} onChange={(event) => changeUnit(Number(event.target.value))}>
               <option value={1}>minutes</option>
               <option value={60}>hours</option>
             </select>

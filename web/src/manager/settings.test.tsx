@@ -19,7 +19,11 @@ const settings = (changes: Partial<ShiftSettings> = {}): ShiftSettings => ({
 const admin: Persona = { ...manager, role: 'ORG_ADMIN' }
 
 const HOLD = 'How long a carer holds a shift'
+const SHORT_NOTICE = 'How long, when the shift starts within 24 hours'
+const LATEST = 'Latest moment to ask, before the shift starts'
+const withoutNulls = (own: ShiftSettings['own']) => Object.fromEntries(Object.entries(own).filter(([, value]) => value !== null))
 const field = (name: string) => screen.getByRole<HTMLInputElement>('spinbutton', { name })
+const unitOf = (name: string) => screen.getByRole('combobox', { name: (found) => found.startsWith(`${name}: Unit`) || found.startsWith(`${name}:Unit`) })
 const save = () => userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
 
 test('a manager changes how carers take shifts at their own care home', async () => {
@@ -94,6 +98,58 @@ test('a value outside the limits is explained in plain words, and what was typed
   expect(alert.textContent).not.toContain('holdMinutes')
   await waitFor(() => expect(api.shiftSettings).toHaveBeenCalledTimes(2))
   expect(field(HOLD).value).toBe('100')
+})
+
+test('changing the unit keeps the length of time that is saved', async () => {
+  const own = { ...nothing, holdMinutes: 240, latestMinutesBeforeStart: 15, shortNoticeHoldMinutes: 50 }
+  const api = fakeApi({ shiftSettings: async () => settings({ version: 1, own }) })
+  api.saveShiftSettings.mockResolvedValue(settings({ version: 2, own }))
+  show('/settings', manager, api)
+  await screen.findByRole('button', { name: 'Save settings' })
+  const unit = (name: string, value: string) => userEvent.selectOptions(unitOf(name), value)
+  await unit(HOLD, 'minutes')
+  expect(field(HOLD).value).toBe('240')
+  await unit(LATEST, 'hours')
+  expect(field(LATEST).value).toBe('0.25')
+  await unit(SHORT_NOTICE, 'hours')
+  expect(field(SHORT_NOTICE).value).toBe('0.83')
+  await save()
+  await screen.findByText(/^Saved\./)
+  expect(api.saveShiftSettings).toHaveBeenCalledWith(FACILITY_ID, { way: undefined, ...withoutNulls(own), version: 1 })
+})
+
+test('a number that was just typed stays when the unit is chosen after it', async () => {
+  const api = fakeApi({ shiftSettings: async () => settings({ own: { ...nothing, latestMinutesBeforeStart: 15 } }) })
+  api.saveShiftSettings.mockResolvedValue(settings({ version: 0 }))
+  show('/settings', manager, api)
+  await screen.findByRole('button', { name: 'Save settings' })
+  await userEvent.clear(field(LATEST))
+  await userEvent.type(field(LATEST), '2')
+  await userEvent.selectOptions(unitOf(LATEST), 'hours')
+  expect(field(LATEST).value).toBe('2')
+  await userEvent.type(field(SHORT_NOTICE), '3')
+  await userEvent.selectOptions(unitOf(SHORT_NOTICE), 'hours')
+  await userEvent.selectOptions(unitOf(HOLD), 'minutes')
+  expect(field(HOLD).value).toBe('')
+  await save()
+  await screen.findByText(/^Saved\./)
+  expect(api.saveShiftSettings).toHaveBeenCalledWith(FACILITY_ID, {
+    way: undefined, latestMinutesBeforeStart: 120, shortNoticeHoldMinutes: 180, version: undefined,
+  })
+})
+
+test.each([
+  ['holdMinutes is out of integer range', 'How long a carer holds a shift: choose from 15 minutes to 48 hours.'],
+  ['Malformed request', 'Check that every value is within the limits shown below its field.'],
+])('a refusal without a list of errors is in plain words too: %s', async (detail, expected) => {
+  const api = fakeApi({ shiftSettings: async () => settings() })
+  api.saveShiftSettings.mockRejectedValue(refused(400, { title: 'Bad Request', detail }))
+  show('/settings', manager, api)
+  await screen.findByRole('button', { name: 'Save settings' })
+  await save()
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain(expected)
+  expect(alert.textContent).not.toContain(detail)
 })
 
 test('when someone else saved first, the page says so and shows their settings', async () => {
