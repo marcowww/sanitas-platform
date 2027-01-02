@@ -298,12 +298,14 @@ def build_plan(
         raise ValueError("carers must be between 5 and 200 (minimum 5 for control cohort)")
     if bookings < 5 or bookings > 400:
         raise ValueError("bookings must be between 5 and 400 (minimum 5 for control cohort)")
+
+    active_scenarios = resolve_scenarios(scenarios)
+    if assigned is not None and "assignments" not in active_scenarios:
+        raise ValueError("assigned needs the assignments scenario")
     if assigned is None:
         assigned = int(bookings * DEFAULT_ASSIGNED_SHARE)
     if assigned < 0 or assigned > bookings:
         raise ValueError("assigned must be between 0 and the number of bookings")
-
-    active_scenarios = resolve_scenarios(scenarios)
     anchor = base_time if base_time is not None else datetime(2027, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
     # Worked hours can only be recorded once a shift has started and ended, so the completion
     # scenario needs a past day. Live runs pass one; the default keeps dry plans deterministic.
@@ -947,10 +949,22 @@ def execute_plan(plan: dict[str, Any], urls: ServiceUrls, *, verify: bool, poll_
     }
 
 
-def extract_page_ids(body: Any, id_field: str) -> set[str] | None:
-    if not isinstance(body, dict) or not isinstance(body.get("content"), list):
-        return None
-    return {str(item[id_field]) for item in body["content"] if isinstance(item, dict) and id_field in item}
+def read_eligible_shift_ids(read_api_url: str, carer_id: str, token: str) -> set[str] | None:
+    """Reads every page, because repeated runs with one seed add shifts to the same organisations."""
+    ids: set[str] = set()
+    page = 0
+    while True:
+        code, body = http_json(
+            "GET",
+            f"{read_api_url}/api/read/carer/{carer_id}/eligible-shifts?size=100&page={page}",
+            bearer_token=token,
+        )
+        if code != 200 or not isinstance(body, dict) or not isinstance(body.get("content"), list):
+            return None
+        ids.update(str(item["bookingId"]) for item in body["content"] if "bookingId" in item)
+        if not body["content"] or body.get("last", True):
+            return ids
+        page += 1
 
 
 def verify_projections(
@@ -985,50 +999,41 @@ def verify_projections(
 
     deadline = time.monotonic() + poll_timeout_seconds
     while time.monotonic() < deadline:
-        c_p, b_p = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_primary}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_n, b_n = http_json("GET", f"{urls.read_api}/api/read/carer/{rn_narrow}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_h, b_h = http_json("GET", f"{urls.read_api}/api/read/carer/{hca_ctrl}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_v, b_v = http_json("GET", f"{urls.read_api}/api/read/carer/{visa_none}/eligible-shifts?size=100", bearer_token=org0_token)
-        c_o, b_o = http_json("GET", f"{urls.read_api}/api/read/carer/{oxford_rn}/eligible-shifts?size=100", bearer_token=org0_token)
-
-        if all(code == 200 for code in (c_p, c_n, c_h, c_v, c_o)):
-            ids_p = extract_page_ids(b_p, "bookingId")
-            ids_n = extract_page_ids(b_n, "bookingId")
-            ids_h = extract_page_ids(b_h, "bookingId")
-            ids_v = extract_page_ids(b_v, "bookingId")
-            ids_o = extract_page_ids(b_o, "bookingId")
-            if None not in (ids_p, ids_n, ids_h, ids_v, ids_o):
-                assert ids_p is not None and ids_n is not None and ids_h is not None and ids_v is not None and ids_o is not None
-                if (
-                    # Primary London RN matches London + Watford (~15.3mi), excludes Oxford (>50mi) & HCA
-                    london_rn_shift in ids_p
-                    and watford_rn_shift in ids_p
-                    and oxford_rn_shift not in ids_p
-                    and london_hca_shift not in ids_p
-                    # Narrow-radius London RN (10mi) matches London (positive control), soft-excluded from Watford (~15.3mi)
-                    and london_rn_shift in ids_n
-                    and watford_rn_shift not in ids_n
-                    # HCA matches HCA shift (positive control), excluded from RN shifts
-                    and london_hca_shift in ids_h
-                    and london_rn_shift not in ids_h
-                    # Oxford RN matches Oxford shift (positive control), hard-excluded from London shifts (>50mi)
-                    and oxford_rn_shift in ids_o
-                    and london_rn_shift not in ids_o
-                    # WorkAuthorization.NONE carer has projected CarerData (200) with 0 eligible shifts
-                    and len(ids_v) == 0
-                ):
-                    return {
-                        "ran": True,
-                        "passed": True,
-                        "missingProjectionStatus": missing_code,
-                        "verifiedPositiveControls": [
-                            "ctrl_rn_primary",
-                            "ctrl_rn_narrow_radius",
-                            "ctrl_hca",
-                            "ctrl_oxford_rn",
-                            "ctrl_visa_ineligible",
-                        ],
-                    }
+        ids_p, ids_n, ids_h, ids_v, ids_o = (
+            read_eligible_shift_ids(urls.read_api, carer_id, org0_token)
+            for carer_id in (rn_primary, rn_narrow, hca_ctrl, visa_none, oxford_rn)
+        )
+        if ids_p is not None and ids_n is not None and ids_h is not None and ids_v is not None and ids_o is not None:
+            if (
+                # Primary London RN matches London + Watford (~15.3mi), excludes Oxford (>50mi) & HCA
+                london_rn_shift in ids_p
+                and watford_rn_shift in ids_p
+                and oxford_rn_shift not in ids_p
+                and london_hca_shift not in ids_p
+                # Narrow-radius London RN (10mi) matches London (positive control), soft-excluded from Watford (~15.3mi)
+                and london_rn_shift in ids_n
+                and watford_rn_shift not in ids_n
+                # HCA matches HCA shift (positive control), excluded from RN shifts
+                and london_hca_shift in ids_h
+                and london_rn_shift not in ids_h
+                # Oxford RN matches Oxford shift (positive control), hard-excluded from London shifts (>50mi)
+                and oxford_rn_shift in ids_o
+                and london_rn_shift not in ids_o
+                # WorkAuthorization.NONE carer has projected CarerData (200) with 0 eligible shifts
+                and len(ids_v) == 0
+            ):
+                return {
+                    "ran": True,
+                    "passed": True,
+                    "missingProjectionStatus": missing_code,
+                    "verifiedPositiveControls": [
+                        "ctrl_rn_primary",
+                        "ctrl_rn_narrow_radius",
+                        "ctrl_hca",
+                        "ctrl_oxford_rn",
+                        "ctrl_visa_ineligible",
+                    ],
+                }
         time.sleep(0.5)
 
     raise RuntimeError(

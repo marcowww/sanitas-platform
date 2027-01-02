@@ -255,6 +255,20 @@ class GenerateSyntheticDataTest(unittest.TestCase):
         for bad in (-1, 101):
             with self.assertRaises(ValueError):
                 gen.build_plan(assigned=bad)
+        with self.assertRaisesRegex(ValueError, "assignments"):
+            gen.build_plan(assigned=10, scenarios=["baseline"])
+
+    def test_verification_reads_every_page(self) -> None:
+        pages = [["a", "b"], ["c"]]
+
+        def answer(_method: str, url: str, **_kwargs: object) -> tuple[int, object]:
+            number = int(url.rsplit("page=", 1)[1])
+            return 200, {"content": [{"bookingId": i} for i in pages[number]], "last": number == len(pages) - 1}
+
+        with mock.patch.object(gen, "http_json", side_effect=answer):
+            self.assertEqual({"a", "b", "c"}, gen.read_eligible_shift_ids("http://127.0.0.1:8004", "x", "t"))
+        with mock.patch.object(gen, "http_json", return_value=(404, {})):
+            self.assertIsNone(gen.read_eligible_shift_ids("http://127.0.0.1:8004", "x", "t"))
 
     def test_dry_run_exits_zero_and_writes_token_free_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

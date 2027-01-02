@@ -47,9 +47,11 @@ python3 scripts/generate-synthetic-data.py \
 
 These numbers are the defaults, as totals over both organisations. Three of the 30 booked shifts come from the fixed
 scenarios. For the others the script picks a carer from the same organisation who has the grade and qualifications, lives
-close enough and has 11 hours of rest between shifts. Without `--assigned`, 30% of `--bookings` get a carer. If too few
-carers fit, it books fewer and says so; raise `--carers` then. The most it creates in one run is 200 carers and 400
-shifts. Every run adds new data and keeps what was there.
+close enough and has 11 hours of rest between shifts. Without `--assigned`, 30% of `--bookings` get a carer. The
+option needs the `assignments` scenario. If too few carers fit, it books fewer and says so; raise `--carers` then. The
+most it creates in one run is 200 carers and 400 shifts. Every run adds new data and keeps what was there.
+`--verify` waits up to 30 seconds. After several very large runs in a row the lists of matching shifts can still be
+filling by then, so give it longer with `--poll-timeout-seconds`.
 
 ### 4. Run focused scenarios
 ```bash
