@@ -106,6 +106,7 @@ sanitas:
     preparing-timeout-seconds: ${INVITATION_PREPARING_TIMEOUT_SECONDS:60}
     expiry-poll-interval-ms: ${INVITATION_EXPIRY_POLL_INTERVAL_MS:60000}
     lock-maintenance-poll-interval-ms: ${INVITATION_LOCK_MAINTENANCE_POLL_INTERVAL_MS:30000}
+    lock-maintenance-batch-size: ${INVITATION_LOCK_MAINTENANCE_BATCH_SIZE:50}
     expiry-job:
       enabled: ${INVITATION_EXPIRY_JOB_ENABLED:true}
   kafka:

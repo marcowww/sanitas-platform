@@ -96,6 +96,7 @@ class InvitationServiceWireMockIntegrationTest {
     private static final Instant FIXED_NOW = Instant.parse("2027-05-01T08:00:00Z");
 
     private static volatile java.util.function.Consumer<ServeEvent> onAssignCarerRequest;
+    private static volatile java.util.function.Consumer<ServeEvent> onAcquireLockRequest;
 
     @RegisterExtension
     static WireMockExtension wireMock = WireMockExtension.newInstance()
@@ -109,10 +110,16 @@ class InvitationServiceWireMockIntegrationTest {
 
                         @Override
                         public void beforeResponseSent(ServeEvent serveEvent, Parameters parameters) {
-                            java.util.function.Consumer<ServeEvent> hook = onAssignCarerRequest;
-                            if (hook != null
+                            java.util.function.Consumer<ServeEvent> assignHook = onAssignCarerRequest;
+                            if (assignHook != null
                                     && "/api/booking-orchestration/assign-carer".equals(serveEvent.getRequest().getUrl())) {
-                                hook.accept(serveEvent);
+                                assignHook.accept(serveEvent);
+                            }
+                            java.util.function.Consumer<ServeEvent> lockHook = onAcquireLockRequest;
+                            if (lockHook != null
+                                    && serveEvent.getRequest().getMethod().getName().equals("PUT")
+                                    && serveEvent.getRequest().getUrl().startsWith("/api/invitation-locks/")) {
+                                lockHook.accept(serveEvent);
                             }
                         }
                     }))
@@ -164,6 +171,7 @@ class InvitationServiceWireMockIntegrationTest {
     @BeforeEach
     void resetState() {
         onAssignCarerRequest = null;
+        onAcquireLockRequest = null;
         wireMock.resetAll();
         reset(kafkaTemplate);
         authorizedClientService.removeAuthorizedClient("invitation-assign-m2m", "invitation-service");
@@ -397,15 +405,15 @@ class InvitationServiceWireMockIntegrationTest {
                 .withRequestBody(matchingJsonPath("$.bookingId", equalTo(bookingId.toString())))
                 .withRequestBody(matchingJsonPath("$.carerId", equalTo(carer1Id.toString()))));
 
-        // Lock release uses M2M-only internal:invitation-lock (no user JWT, no X-Service-Authorization)
+        // Lock release on ACCEPT runs inline only for the accepted invitation (at most 1 call);
+        // superseded competitors keep lockReleasePending=true for the background maintenance job (Finding 1).
         wireMock.verify(1, postRequestedFor(urlEqualTo("/api/invitation-locks/" + inv1.getId() + "/release"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
                 .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
-        wireMock.verify(1, postRequestedFor(urlEqualTo("/api/invitation-locks/" + inv2.getId() + "/release"))
-                .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
-                .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/api/invitation-locks/" + inv2.getId() + "/release")));
         assertFalse(invitationRepository.findById(inv1.getId()).orElseThrow().isLockReleasePending());
-        assertFalse(invitationRepository.findById(inv2.getId()).orElseThrow().isLockReleasePending());
+        assertFalse(invitationRepository.findById(inv1.getId()).orElseThrow().isLockSynced());
+        assertTrue(invitationRepository.findById(inv2.getId()).orElseThrow().isLockReleasePending());
 
         assertEquals(InvitationStatus.SUPERSEDED, invitationRepository.findById(inv2.getId()).orElseThrow().getStatus());
         verify(kafkaTemplate).send(eq("invitation-events"), eq(inv1.getId().toString()), any(InvitationAccepted.class));
@@ -954,7 +962,8 @@ class InvitationServiceWireMockIntegrationTest {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlEqualTo("/api/invitation-locks/" + stuck.getId() + "/release"))
                 .willReturn(noContent()));
         assertEquals(1, invitationService.retryPendingLockReleasesBatch());
-        assertFalse(invitationRepository.findById(stuck.getId()).orElseThrow().isLockReleasePending());
+        // Finding 2: ABORTED row is deleted once release is confirmed
+        assertTrue(invitationRepository.findById(stuck.getId()).isEmpty());
         wireMock.verify(2, postRequestedFor(urlEqualTo("/api/invitation-locks/" + stuck.getId() + "/release"))
                 .withHeader(HttpHeaders.AUTHORIZATION, equalTo("Bearer " + lockToken))
                 .withoutHeader(SanitasJwtClaims.SERVICE_AUTH_HEADER));
@@ -978,6 +987,63 @@ class InvitationServiceWireMockIntegrationTest {
                 .withRequestBody(matchingJsonPath("$.carerId", equalTo(carerId.toString())))
                 .withRequestBody(matchingJsonPath("$.declineWaiting", equalTo("false")))
                 .withRequestBody(matchingJsonPath("$.termsVersion", absent())));
+
+        // 5. Finding 5 (real H2): BookingCancelled arriving between PUT lock and PENDING promotion aborts PREPARING,
+        // prevents promotion / InvitationCreated emission, and releases + deletes the aborted row.
+        UUID cancelRaceBookingId = UUID.randomUUID();
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/bookings/" + cancelRaceBookingId))
+                .willReturn(okJson("""
+                        {
+                          "id": "%s",
+                          "organisationId": "%s",
+                          "facilityId": "%s",
+                          "shift": "DAY",
+                          "startTime": "2027-05-03T08:00:00Z",
+                          "endTime": "2027-05-03T16:00:00Z",
+                          "grade": "RN",
+                          "hourlyRate": 40.00,
+                          "location": "London",
+                          "latitude": 51.5074,
+                          "longitude": -0.1278,
+                          "requiredQualifications": ["BLS"],
+                          "status": "OPEN",
+                          "assignedCarerId": null,
+                          "termsVersion": 1
+                        }
+                        """.formatted(cancelRaceBookingId, ORG_A, FAC_1))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/api/invitation-locks/.*"))
+                .willReturn(noContent()));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlPathMatching("/api/invitation-locks/.*/release"))
+                .willReturn(noContent()));
+        reset(kafkaTemplate);
+
+        onAcquireLockRequest = serveEvent -> {
+            if (serveEvent.getRequest().getBodyAsString().contains(cancelRaceBookingId.toString())) {
+                BookingCancelled cancelled = new BookingCancelled(cancelRaceBookingId, "Cancelled mid-prepare", null, 2L, "fm-sub-it");
+                cancelled.setOccurredAt(FIXED_NOW.plusSeconds(1));
+                bookingEventConsumer.handleBookingEvent(new ConsumerRecord<>(
+                        "booking-events", 0, 99L, cancelRaceBookingId.toString(), cancelled));
+            }
+        };
+
+        mockMvc.perform(post("/api/invitations")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fmJwt)
+                        .header("Idempotency-Key", "it-cancel-race-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookingId": "%s",
+                                  "carerId": "%s"
+                                }
+                                """.formatted(cancelRaceBookingId, carerId)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.reasonCode").value(ConflictReasonCodes.INVITATION_NOT_PENDING));
+        onAcquireLockRequest = null;
+
+        // No InvitationCreated emitted, no surviving PENDING/ABORTED row for the cancelled shift
+        verify(kafkaTemplate, times(0)).send(any(), any(), any());
+        assertTrue(invitationRepository.findByBookingIdAndStatusIn(cancelRaceBookingId, InvitationStatus.ACTIVE_STATUSES).isEmpty());
+        assertTrue(idempotencyRecordRepository.findById("it-cancel-race-key").isEmpty());
     }
 
     @TestConfiguration

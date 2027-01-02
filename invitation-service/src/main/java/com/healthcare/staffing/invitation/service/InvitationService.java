@@ -81,6 +81,7 @@ public class InvitationService {
     public static final int DEFAULT_MAX_PENDING_PER_SHIFT = 20;
     public static final int DEFAULT_EXPIRY_HOURS = 24;
     public static final long DEFAULT_PREPARING_TIMEOUT_SECONDS = 60L;
+    public static final int DEFAULT_LOCK_MAINTENANCE_BATCH_SIZE = 50;
     public static final String SYSTEM_ACTOR = "SYSTEM:invitation-service";
     public static final String REASON_BOOKING_CANCELLED = "Booking cancelled";
     public static final String REASON_SHIFT_TERMS_MODIFIED = "Shift terms modified";
@@ -112,6 +113,7 @@ public class InvitationService {
     private final int maxPendingPerShift;
     private final int defaultExpiryHours;
     private final Duration preparingTimeout;
+    private final int lockMaintenanceBatchSize;
 
     @Autowired
     public InvitationService(
@@ -132,7 +134,9 @@ public class InvitationService {
             @Value("${sanitas.invitations.default-expiry-hours:" + DEFAULT_EXPIRY_HOURS + "}")
             int defaultExpiryHours,
             @Value("${sanitas.invitations.preparing-timeout-seconds:" + DEFAULT_PREPARING_TIMEOUT_SECONDS + "}")
-            long preparingTimeoutSeconds) {
+            long preparingTimeoutSeconds,
+            @Value("${sanitas.invitations.lock-maintenance-batch-size:" + DEFAULT_LOCK_MAINTENANCE_BATCH_SIZE + "}")
+            int lockMaintenanceBatchSize) {
         if (maxPendingPerShift <= 0) {
             throw new IllegalArgumentException("sanitas.invitations.max-pending-per-shift must be positive");
         }
@@ -141,6 +145,9 @@ public class InvitationService {
         }
         if (preparingTimeoutSeconds <= 0) {
             throw new IllegalArgumentException("sanitas.invitations.preparing-timeout-seconds must be positive");
+        }
+        if (lockMaintenanceBatchSize <= 0) {
+            throw new IllegalArgumentException("sanitas.invitations.lock-maintenance-batch-size must be positive");
         }
         this.invitationRepository = invitationRepository;
         this.idempotencyRecordRepository = idempotencyRecordRepository;
@@ -157,6 +164,7 @@ public class InvitationService {
         this.maxPendingPerShift = maxPendingPerShift;
         this.defaultExpiryHours = defaultExpiryHours;
         this.preparingTimeout = Duration.ofSeconds(preparingTimeoutSeconds);
+        this.lockMaintenanceBatchSize = lockMaintenanceBatchSize;
     }
 
     /**
@@ -187,7 +195,8 @@ public class InvitationService {
                 platformCatchmentRadiusMiles,
                 maxPendingPerShift,
                 defaultExpiryHours,
-                DEFAULT_PREPARING_TIMEOUT_SECONDS);
+                DEFAULT_PREPARING_TIMEOUT_SECONDS,
+                DEFAULT_LOCK_MAINTENANCE_BATCH_SIZE);
     }
 
     /**
@@ -380,9 +389,7 @@ public class InvitationService {
                     preparing.effectiveShiftTermsVersion(),
                     declineWaiting);
         } catch (DownstreamServiceException ex) {
-            if (!ex.isUnknownOutcome()) {
-                cleanupFailedPreparingInvitation(preparing, resumed, ex);
-            }
+            cleanupFailedPreparingInvitation(preparing, resumed, ex);
             throw ex;
         }
 
@@ -441,6 +448,20 @@ public class InvitationService {
 
     private void cleanupFailedPreparingInvitation(
             Invitation preparing, boolean resumed, DownstreamServiceException ex) {
+        boolean isTryAgainShortly = ConflictReasonCodes.TRY_AGAIN_SHORTLY.equals(ex.getReasonCode());
+        if (isTryAgainShortly) {
+            if (!resumed) {
+                // First attempt wrote nothing in booking-service; clean up PREPARING + key so manager can retry.
+                deletePreparingRowAndIdempotencyKey(preparing.getId());
+            }
+            // On a resumed attempt, an earlier uncertain attempt may already hold the lock: keep PREPARING + key.
+            return;
+        }
+
+        if (ex.isUnknownOutcome()) {
+            return;
+        }
+
         boolean isClientRefusal = ex.getStatusCode() >= 400 && ex.getStatusCode() < 500;
         if (resumed && !isClientRefusal) {
             // An earlier attempt may have acquired a lock while token-provider/network failed before this retry;
@@ -448,39 +469,31 @@ public class InvitationService {
             return;
         }
 
-        Instant now = Instant.now(clock);
         if (!resumed) {
             // First attempt received a definite refusal or pre-dispatch failure: no lock could have been created.
-            try {
-                transactionOperations.execute(status -> {
-                    idempotencyRecordRepository.deleteByInvitationId(preparing.getId());
-                    Invitation current = invitationRepository.findById(preparing.getId()).orElse(null);
-                    if (current != null && current.getStatus() == InvitationStatus.PREPARING) {
-                        invitationRepository.delete(current);
-                        invitationRepository.flush();
-                    }
-                    return null;
-                });
-            } catch (RuntimeException cleanupEx) {
-                logger.warn("Immediate cleanup of refused PREPARING invitationId={} failed (scheduler will clean up); exception type: {}",
-                        preparing.getId(), cleanupEx.getClass().getSimpleName());
-            }
+            deletePreparingRowAndIdempotencyKey(preparing.getId());
             return;
         }
 
         // Resumed attempt got a definite 4xx refusal: an earlier uncertain attempt may have left an active lock
-        // in booking-service (unless booking-service already reported INVITATION_NOT_PENDING release tombstone).
+        // in booking-service unless booking-service already reported INVITATION_NOT_PENDING (release tombstone).
         boolean needsRelease = !ConflictReasonCodes.INVITATION_NOT_PENDING.equals(ex.getReasonCode());
+        if (!needsRelease) {
+            deletePreparingRowAndIdempotencyKey(preparing.getId());
+            return;
+        }
+
+        Instant now = Instant.now(clock);
         Invitation aborted = null;
         try {
             aborted = transactionOperations.execute(status -> {
-                idempotencyRecordRepository.deleteByInvitationId(preparing.getId());
                 Invitation current = invitationRepository.findById(preparing.getId()).orElse(null);
                 if (current == null || current.getStatus() != InvitationStatus.PREPARING) {
                     return null;
                 }
+                idempotencyRecordRepository.deleteByInvitationId(current.getId());
                 current.setStatus(InvitationStatus.ABORTED);
-                current.setLockReleasePending(needsRelease);
+                current.setLockReleasePending(true);
                 current.setUpdatedAt(now);
                 current.setUpdatedBy(SYSTEM_ACTOR);
                 return invitationRepository.saveAndFlush(current);
@@ -491,6 +504,23 @@ public class InvitationService {
         }
         if (aborted != null && aborted.isLockReleasePending()) {
             releaseLockBestEffort(aborted);
+        }
+    }
+
+    private void deletePreparingRowAndIdempotencyKey(UUID invitationId) {
+        try {
+            transactionOperations.execute(status -> {
+                Invitation current = invitationRepository.findById(invitationId).orElse(null);
+                if (current != null && current.getStatus() == InvitationStatus.PREPARING) {
+                    idempotencyRecordRepository.deleteByInvitationId(current.getId());
+                    invitationRepository.delete(current);
+                    invitationRepository.flush();
+                }
+                return null;
+            });
+        } catch (RuntimeException cleanupEx) {
+            logger.warn("Immediate cleanup of refused PREPARING invitationId={} failed (scheduler will clean up); exception type: {}",
+                    invitationId, cleanupEx.getClass().getSimpleName());
         }
     }
 
@@ -844,6 +874,11 @@ public class InvitationService {
     }
 
     private static boolean hasShiftTermsWorsenedOrChanged(Invitation invitation, BookingSummary booking) {
+        if (invitation.getShiftTermsVersion() != null
+                && booking.termsVersion() != null
+                && !invitation.getShiftTermsVersion().equals(booking.termsVersion())) {
+            return true;
+        }
         if (invitation.getShiftStartTime() != null && !invitation.getShiftStartTime().equals(booking.startTime())) {
             return true;
         }
@@ -1066,6 +1101,7 @@ public class InvitationService {
         }
 
         int expiredCount = 0;
+        boolean releaseInline = true;
         for (Invitation candidate : candidates) {
             Invitation transitioned = transitionPendingIfEligible(
                     candidate.getId(),
@@ -1078,7 +1114,9 @@ public class InvitationService {
                     });
             if (transitioned != null) {
                 publishExpired(transitioned, now);
-                releaseLockBestEffort(transitioned);
+                if (releaseInline && releaseLockWithOutcome(transitioned) == LockCallOutcome.UNREACHABLE) {
+                    releaseInline = false;
+                }
                 expiredCount++;
             }
         }
@@ -1089,18 +1127,20 @@ public class InvitationService {
      * Cleans up {@code PREPARING} invitations stuck past {@code preparingTimeout} (#80):
      * transitions {@code invitation_db} to {@code ABORTED} (with {@code lockReleasePending = true})
      * and deletes any associated idempotency record <em>before</em> calling {@code booking-service}
-     * to release the lock (leaving a release tombstone if no lock exists yet).
+     * to release the lock (leaving a release tombstone if no lock exists yet, then deleting the
+     * {@code ABORTED} row once release is confirmed).
      */
     public int cleanupStuckPreparingInvitationsBatch() {
         Instant now = Instant.now(clock);
         Instant cutoff = now.minus(preparingTimeout);
-        List<Invitation> stuck = invitationRepository
-                .findByStatusAndCreatedAtLessThanEqual(InvitationStatus.PREPARING, cutoff);
+        List<Invitation> stuck = invitationRepository.findByStatusAndCreatedAtLessThanEqual(
+                InvitationStatus.PREPARING, cutoff, PageRequest.of(0, lockMaintenanceBatchSize));
         if (stuck.isEmpty()) {
             return 0;
         }
 
         int cleanedCount = 0;
+        boolean bookingServiceReachable = true;
         for (Invitation candidate : stuck) {
             Invitation aborted;
             try {
@@ -1111,13 +1151,12 @@ public class InvitationService {
                             || current.getCreatedAt().isAfter(cutoff)) {
                         return null;
                     }
+                    idempotencyRecordRepository.deleteByInvitationId(current.getId());
                     current.setStatus(InvitationStatus.ABORTED);
                     current.setLockReleasePending(true);
                     current.setUpdatedAt(now);
                     current.setUpdatedBy(SYSTEM_ACTOR);
-                    Invitation saved = invitationRepository.saveAndFlush(current);
-                    idempotencyRecordRepository.deleteByInvitationId(saved.getId());
-                    return saved;
+                    return invitationRepository.saveAndFlush(current);
                 });
             } catch (OptimisticLockingFailureException | OptimisticLockException e) {
                 logger.info("Skipping stuck PREPARING cleanup for invitationId={} (modified concurrently)",
@@ -1125,7 +1164,10 @@ public class InvitationService {
                 aborted = null;
             }
             if (aborted != null) {
-                releaseLockBestEffort(aborted);
+                if (bookingServiceReachable
+                        && releaseLockWithOutcome(aborted) == LockCallOutcome.UNREACHABLE) {
+                    bookingServiceReachable = false;
+                }
                 cleanedCount++;
             }
         }
@@ -1134,10 +1176,12 @@ public class InvitationService {
 
     /**
      * Retries releasing locks on {@code booking-service} for ended or aborted invitations whose
-     * immediate post-commit release did not complete (#80).
+     * release is pending (or whose {@code lockSynced} is still true after an older instance ended
+     * the invitation). Bounded per tick and stops early when {@code booking-service} is unreachable (#80).
      */
     public int retryPendingLockReleasesBatch() {
-        List<Invitation> pendingReleases = invitationRepository.findByLockReleasePendingTrue();
+        List<Invitation> pendingReleases = invitationRepository.findInvitationsNeedingLockRelease(
+                InvitationStatus.ACTIVE_STATUSES, PageRequest.of(0, lockMaintenanceBatchSize));
         if (pendingReleases.isEmpty()) {
             return 0;
         }
@@ -1148,8 +1192,12 @@ public class InvitationService {
                     || invitation.getStatus() == InvitationStatus.PENDING) {
                 continue;
             }
-            if (releaseLockBestEffort(invitation)) {
+            LockCallOutcome outcome = releaseLockWithOutcome(invitation);
+            if (outcome == LockCallOutcome.SUCCESS) {
                 releasedCount++;
+            } else if (outcome == LockCallOutcome.UNREACHABLE) {
+                logger.warn("Stopping lock release batch early because booking-service is unreachable");
+                break;
             }
         }
         return releasedCount;
@@ -1158,12 +1206,13 @@ public class InvitationService {
     /**
      * Backfills locks on {@code booking-service} for pre-existing {@code PENDING} invitations that
      * were created before locks existed ({@code lockSynced = false}, {@code expiresAt > now}) using
-     * M2M-only {@code internal:invitation-lock} authentication (#80).
+     * M2M-only {@code internal:invitation-lock} authentication. Bounded per tick and stops early
+     * when {@code booking-service} is unreachable (#80).
      */
     public int backfillMissingInvitationLocksBatch() {
         Instant now = Instant.now(clock);
-        List<Invitation> candidates = invitationRepository
-                .findByStatusAndLockSyncedFalseAndExpiresAtAfter(InvitationStatus.PENDING, now);
+        List<Invitation> candidates = invitationRepository.findByStatusAndLockSyncedFalseAndExpiresAtAfter(
+                InvitationStatus.PENDING, now, PageRequest.of(0, lockMaintenanceBatchSize));
         if (candidates.isEmpty()) {
             return 0;
         }
@@ -1177,13 +1226,18 @@ public class InvitationService {
                         candidate.getCarerId(),
                         candidate.getExpiresAt());
             } catch (DownstreamServiceException ex) {
-                logger.warn("Invitation lock backfill failed for invitationId={} bookingId={} (HTTP {}, reasonCode={}); will retry on next tick",
+                if (isBookingServiceUnreachable(ex)) {
+                    logger.warn("Stopping lock backfill batch early because booking-service is unreachable (HTTP {})",
+                            ex.getStatusCode());
+                    break;
+                }
+                logger.warn("Invitation lock backfill refused for invitationId={} bookingId={} (HTTP {}, reasonCode={}); will retry on next tick",
                         candidate.getId(), candidate.getBookingId(), ex.getStatusCode(), ex.getReasonCode());
                 continue;
             } catch (RuntimeException ex) {
-                logger.warn("Invitation lock backfill failed for invitationId={} bookingId={}; exception type: {}",
-                        candidate.getId(), candidate.getBookingId(), ex.getClass().getSimpleName());
-                continue;
+                logger.warn("Stopping lock backfill batch early after unexpected failure; exception type: {}",
+                        ex.getClass().getSimpleName());
+                break;
             }
 
             try {
@@ -1208,16 +1262,32 @@ public class InvitationService {
     }
 
     private boolean releaseLockBestEffort(Invitation invitation) {
+        return releaseLockWithOutcome(invitation) == LockCallOutcome.SUCCESS;
+    }
+
+    private LockCallOutcome releaseLockWithOutcome(Invitation invitation) {
         try {
             bookingLockClient.releaseLock(
                     invitation.getId(), invitation.getBookingId(), invitation.getCarerId());
+        } catch (DownstreamServiceException e) {
+            boolean unreachable = isBookingServiceUnreachable(e);
+            logger.warn("Invitation lock release failed for invitationId={} bookingId={} (HTTP {}, unreachable={}; scheduler will retry)",
+                    invitation.getId(), invitation.getBookingId(), e.getStatusCode(), unreachable);
+            return unreachable ? LockCallOutcome.UNREACHABLE : LockCallOutcome.REFUSED;
         } catch (RuntimeException e) {
-            logger.warn("Best-effort invitation lock release failed for invitationId={} bookingId={} (scheduler will retry); exception type: {}",
+            logger.warn("Invitation lock release failed for invitationId={} bookingId={} (scheduler will retry); exception type: {}",
                     invitation.getId(), invitation.getBookingId(), e.getClass().getSimpleName());
-            return false;
+            return LockCallOutcome.UNREACHABLE;
         }
         clearLockReleasePending(invitation.getId());
-        return true;
+        return LockCallOutcome.SUCCESS;
+    }
+
+    private static boolean isBookingServiceUnreachable(DownstreamServiceException ex) {
+        int code = ex.getStatusCode();
+        return ex.isUnknownOutcome()
+                || code >= 500
+                || code == HttpStatus.REQUEST_TIMEOUT.value();
     }
 
     private void clearLockReleasePending(UUID invitationId) {
@@ -1225,8 +1295,17 @@ public class InvitationService {
             try {
                 transactionOperations.execute(status -> {
                     Invitation current = invitationRepository.findById(invitationId).orElse(null);
-                    if (current != null && current.isLockReleasePending()) {
+                    if (current == null) {
+                        return null;
+                    }
+                    if (current.getStatus() == InvitationStatus.ABORTED) {
+                        invitationRepository.delete(current);
+                        invitationRepository.flush();
+                        return null;
+                    }
+                    if (current.isLockReleasePending() || current.isLockSynced()) {
                         current.setLockReleasePending(false);
+                        current.setLockSynced(false);
                         invitationRepository.saveAndFlush(current);
                     }
                     return null;
@@ -1259,20 +1338,21 @@ public class InvitationService {
             UUID bookingId, UUID bookedCarerId, Instant eventOccurredAt) {
         Objects.requireNonNull(bookingId, "bookingId must not be null");
         Instant now = Instant.now(clock);
-        List<Invitation> pending = invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING);
-        if (pending.isEmpty()) {
+        List<Invitation> active = invitationRepository.findByBookingIdAndStatusIn(
+                bookingId, InvitationStatus.ACTIVE_STATUSES);
+        if (active.isEmpty()) {
             return 0;
         }
 
         int supersededCount = 0;
-        for (Invitation candidate : pending) {
+        for (Invitation candidate : active) {
             if (bookedCarerId != null && bookedCarerId.equals(candidate.getCarerId())) {
                 continue;
             }
             if (isEventOlderThanInvitation(eventOccurredAt, candidate)) {
                 continue;
             }
-            Invitation transitioned = transitionPendingIfEligible(
+            InvalidationResult result = invalidateActiveIfEligible(
                     candidate.getId(),
                     inv -> (bookedCarerId == null || !bookedCarerId.equals(inv.getCarerId()))
                             && !isEventOlderThanInvitation(eventOccurredAt, inv),
@@ -1281,23 +1361,27 @@ public class InvitationService {
                         inv.setLockReleasePending(true);
                         inv.setUpdatedAt(now);
                         inv.setUpdatedBy(SYSTEM_ACTOR);
-                    });
-            if (transitioned != null) {
-                publishSuperseded(transitioned, now);
-                releaseLockBestEffort(transitioned);
+                    },
+                    now);
+            if (result != null) {
+                if (result.endedPending() != null) {
+                    publishSuperseded(result.endedPending(), now);
+                }
+                // Shift is now BOOKED (no longer open); leave lock release to the background job so
+                // accepting or consuming BookingBooked never blocks on up to 20 sequential HTTP calls.
                 supersededCount++;
             }
         }
         if (supersededCount > 0) {
-            logger.info("Superseded {} competing pending invitation(s) for booked bookingId={}",
+            logger.info("Superseded/aborted {} competing active invitation(s) for booked bookingId={}",
                     supersededCount, bookingId);
         }
         return supersededCount;
     }
 
     /**
-     * Withdraws all {@code PENDING} invitations created on or before {@code eventOccurredAt} when
-     * a booking is cancelled (#41).
+     * Withdraws all {@code PENDING} invitations (and aborts {@code PREPARING} invitations) created on
+     * or before {@code eventOccurredAt} when a booking is cancelled (#41, #80).
      */
     public int withdrawPendingInvitationsForCancelledBooking(UUID bookingId) {
         return withdrawPendingInvitationsForCancelledBooking(bookingId, null);
@@ -1306,17 +1390,18 @@ public class InvitationService {
     public int withdrawPendingInvitationsForCancelledBooking(UUID bookingId, Instant eventOccurredAt) {
         Objects.requireNonNull(bookingId, "bookingId must not be null");
         Instant now = Instant.now(clock);
-        List<Invitation> pending = invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING);
-        if (pending.isEmpty()) {
+        List<Invitation> active = invitationRepository.findByBookingIdAndStatusIn(
+                bookingId, InvitationStatus.ACTIVE_STATUSES);
+        if (active.isEmpty()) {
             return 0;
         }
 
         int withdrawnCount = 0;
-        for (Invitation candidate : pending) {
+        for (Invitation candidate : active) {
             if (isEventOlderThanInvitation(eventOccurredAt, candidate)) {
                 continue;
             }
-            Invitation transitioned = transitionPendingIfEligible(
+            InvalidationResult result = invalidateActiveIfEligible(
                     candidate.getId(),
                     inv -> !isEventOlderThanInvitation(eventOccurredAt, inv),
                     inv -> {
@@ -1326,25 +1411,29 @@ public class InvitationService {
                         inv.setResponseReason(REASON_BOOKING_CANCELLED);
                         inv.setUpdatedAt(now);
                         inv.setUpdatedBy(SYSTEM_ACTOR);
-                    });
-            if (transitioned != null) {
-                publishWithdrawn(transitioned, now, InvitationWithdrawalReason.BOOKING_CANCELLED, SYSTEM_ACTOR);
-                releaseLockBestEffort(transitioned);
+                    },
+                    now);
+            if (result != null) {
+                if (result.endedPending() != null) {
+                    publishWithdrawn(result.endedPending(), now, InvitationWithdrawalReason.BOOKING_CANCELLED, SYSTEM_ACTOR);
+                }
+                // Shift is CANCELLED (no longer open); background job releases locks in bounded batches.
                 withdrawnCount++;
             }
         }
         if (withdrawnCount > 0) {
-            logger.info("Withdrew {} pending invitation(s) for cancelled bookingId={}", withdrawnCount, bookingId);
+            logger.info("Withdrew/aborted {} active invitation(s) for cancelled bookingId={}", withdrawnCount, bookingId);
         }
         return withdrawnCount;
     }
 
     /**
-     * Withdraws {@code PENDING} invitations when a booking undergoes a material modification
-     * ({@code startTime}, {@code endTime}, {@code location}, {@code latitude}, {@code longitude},
-     * {@code grade}, {@code requiredQualifications}, {@code shift}, or a lower {@code hourlyRate}
-     * than the invitation's {@code offeredHourlyRate}). Non-material notes ({@code specialRequirements}),
-     * higher rates, and historical events older than the invitation leave pending invitations untouched (#41).
+     * Withdraws {@code PENDING} invitations (and aborts {@code PREPARING} invitations) when a booking
+     * undergoes a material modification ({@code startTime}, {@code endTime}, {@code location},
+     * {@code latitude}, {@code longitude}, {@code grade}, {@code requiredQualifications}, {@code shift},
+     * or a lower {@code hourlyRate} than the invitation's {@code offeredHourlyRate}). Non-material notes
+     * ({@code specialRequirements}), higher rates, and historical events older than the invitation leave
+     * active invitations untouched (#41, #80).
      */
     public int withdrawPendingInvitationsForMaterialModification(UUID bookingId, BookingChanges changes) {
         return withdrawPendingInvitationsForMaterialModification(bookingId, changes, null);
@@ -1362,18 +1451,20 @@ public class InvitationService {
         }
 
         Instant now = Instant.now(clock);
-        List<Invitation> pending = invitationRepository.findByBookingIdAndStatus(bookingId, InvitationStatus.PENDING);
-        if (pending.isEmpty()) {
+        List<Invitation> active = invitationRepository.findByBookingIdAndStatusIn(
+                bookingId, InvitationStatus.ACTIVE_STATUSES);
+        if (active.isEmpty()) {
             return 0;
         }
 
         int withdrawnCount = 0;
-        for (Invitation candidate : pending) {
+        boolean releaseInline = true;
+        for (Invitation candidate : active) {
             if (isEventOlderThanInvitation(eventOccurredAt, candidate)
                     || !isMaterialForInvitation(candidate, changes, alwaysMaterial)) {
                 continue;
             }
-            Invitation transitioned = transitionPendingIfEligible(
+            InvalidationResult result = invalidateActiveIfEligible(
                     candidate.getId(),
                     inv -> !isEventOlderThanInvitation(eventOccurredAt, inv)
                             && isMaterialForInvitation(inv, changes, alwaysMaterial),
@@ -1384,15 +1475,20 @@ public class InvitationService {
                         inv.setResponseReason(REASON_SHIFT_TERMS_MODIFIED);
                         inv.setUpdatedAt(now);
                         inv.setUpdatedBy(SYSTEM_ACTOR);
-                    });
-            if (transitioned != null) {
-                publishWithdrawn(transitioned, now, InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED, SYSTEM_ACTOR);
-                releaseLockBestEffort(transitioned);
+                    },
+                    now);
+            if (result != null) {
+                if (result.endedPending() != null) {
+                    publishWithdrawn(result.endedPending(), now, InvitationWithdrawalReason.SHIFT_TERMS_MODIFIED, SYSTEM_ACTOR);
+                    if (releaseInline && releaseLockWithOutcome(result.endedPending()) == LockCallOutcome.UNREACHABLE) {
+                        releaseInline = false;
+                    }
+                }
                 withdrawnCount++;
             }
         }
         if (withdrawnCount > 0) {
-            logger.info("Withdrew {} pending invitation(s) after material modification of bookingId={}",
+            logger.info("Withdrew/aborted {} active invitation(s) after material modification of bookingId={}",
                     withdrawnCount, bookingId);
         }
         return withdrawnCount;
@@ -1404,23 +1500,66 @@ public class InvitationService {
                 && eventOccurredAt.isBefore(invitation.getCreatedAt());
     }
 
+    private InvalidationResult invalidateActiveIfEligible(
+            UUID invitationId,
+            java.util.function.Predicate<Invitation> eligibilityCheck,
+            java.util.function.Consumer<Invitation> pendingMutator,
+            Instant now) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return transactionOperations.execute(status -> {
+                    Invitation current = invitationRepository.findById(invitationId).orElse(null);
+                    if (current == null || !eligibilityCheck.test(current)) {
+                        return null;
+                    }
+                    if (current.getStatus() == InvitationStatus.PREPARING) {
+                        idempotencyRecordRepository.deleteByInvitationId(current.getId());
+                        current.setStatus(InvitationStatus.ABORTED);
+                        current.setLockReleasePending(true);
+                        current.setUpdatedAt(now);
+                        current.setUpdatedBy(SYSTEM_ACTOR);
+                        return InvalidationResult.aborted(invitationRepository.saveAndFlush(current));
+                    }
+                    if (current.isPending()) {
+                        pendingMutator.accept(current);
+                        return InvalidationResult.endedPending(invitationRepository.saveAndFlush(current));
+                    }
+                    return null;
+                });
+            } catch (OptimisticLockingFailureException | OptimisticLockException e) {
+                if (attempt == 3) {
+                    logger.warn("Skipping concurrent invalidation on invitationId={} after 3 optimistic-lock retries",
+                            invitationId);
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
     private Invitation transitionPendingIfEligible(
             UUID invitationId,
             java.util.function.Predicate<Invitation> eligibilityCheck,
             java.util.function.Consumer<Invitation> mutator) {
-        try {
-            return transactionOperations.execute(status -> {
-                Invitation current = invitationRepository.findById(invitationId).orElse(null);
-                if (current == null || !current.isPending() || !eligibilityCheck.test(current)) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return transactionOperations.execute(status -> {
+                    Invitation current = invitationRepository.findById(invitationId).orElse(null);
+                    if (current == null || !current.isPending() || !eligibilityCheck.test(current)) {
+                        return null;
+                    }
+                    mutator.accept(current);
+                    return invitationRepository.saveAndFlush(current);
+                });
+            } catch (OptimisticLockingFailureException | OptimisticLockException e) {
+                if (attempt == 3) {
+                    logger.info("Skipping concurrent transition on invitationId={} (already modified concurrently)",
+                            invitationId);
                     return null;
                 }
-                mutator.accept(current);
-                return invitationRepository.saveAndFlush(current);
-            });
-        } catch (OptimisticLockingFailureException | OptimisticLockException e) {
-            logger.info("Skipping concurrent transition on invitationId={} (already modified concurrently)", invitationId);
-            return null;
+            }
         }
+        return null;
     }
 
     private Invitation findReplayedInvitationIfMatching(
@@ -1777,10 +1916,12 @@ public class InvitationService {
             String message,
             Instant requestedExpiresAt,
             boolean declineWaiting) {
+        // Keep the pre-upgrade canonical format when declineWaiting is false so retries of
+        // pre-upgrade idempotency keys still match seamlessly.
         String canonical = orgId + "|" + bookingId + "|" + carerId + "|"
                 + (message == null ? "" : message) + "|"
-                + (requestedExpiresAt == null ? "" : requestedExpiresAt.toString()) + "|"
-                + declineWaiting;
+                + (requestedExpiresAt == null ? "" : requestedExpiresAt.toString())
+                + (declineWaiting ? "|declineWaiting=true" : "");
         return OPERATION_CREATE + ":" + sha256Hex(canonical);
     }
 
@@ -1810,6 +1951,22 @@ public class InvitationService {
             return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private enum LockCallOutcome {
+        SUCCESS,
+        REFUSED,
+        UNREACHABLE
+    }
+
+    private record InvalidationResult(Invitation endedPending, Invitation abortedPreparing) {
+        static InvalidationResult endedPending(Invitation invitation) {
+            return new InvalidationResult(invitation, null);
+        }
+
+        static InvalidationResult aborted(Invitation invitation) {
+            return new InvalidationResult(null, invitation);
         }
     }
 

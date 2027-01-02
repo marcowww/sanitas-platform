@@ -5,6 +5,8 @@ import com.healthcare.staffing.invitation.domain.InvitationStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -62,11 +64,23 @@ public interface InvitationRepository extends JpaRepository<Invitation, UUID> {
 
     List<Invitation> findByBookingIdAndStatus(UUID bookingId, InvitationStatus status);
 
+    List<Invitation> findByBookingIdAndStatusIn(UUID bookingId, Collection<InvitationStatus> statuses);
+
     List<Invitation> findByStatusAndExpiresAtLessThanEqual(InvitationStatus status, Instant cutoff);
 
-    List<Invitation> findByStatusAndCreatedAtLessThanEqual(InvitationStatus status, Instant cutoff);
+    List<Invitation> findByStatusAndCreatedAtLessThanEqual(
+            InvitationStatus status, Instant cutoff, Pageable pageable);
 
-    List<Invitation> findByLockReleasePendingTrue();
+    @Query("""
+            SELECT i FROM Invitation i
+            WHERE i.lockReleasePending = true
+               OR (i.lockSynced = true AND i.status NOT IN :activeStatuses)
+            ORDER BY i.updatedAt ASC, i.id ASC
+            """)
+    List<Invitation> findInvitationsNeedingLockRelease(
+            @Param("activeStatuses") Collection<InvitationStatus> activeStatuses,
+            Pageable pageable);
 
-    List<Invitation> findByStatusAndLockSyncedFalseAndExpiresAtAfter(InvitationStatus status, Instant now);
+    List<Invitation> findByStatusAndLockSyncedFalseAndExpiresAtAfter(
+            InvitationStatus status, Instant now, Pageable pageable);
 }

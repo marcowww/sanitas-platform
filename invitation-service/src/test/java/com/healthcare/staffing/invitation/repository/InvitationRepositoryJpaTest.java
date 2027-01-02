@@ -131,8 +131,14 @@ class InvitationRepositoryJpaTest {
                 new BigDecimal("40.00"), 1L, null, List.of(), expiresAt, "fm-sub-1", createdAt);
         aborted.setStatus(InvitationStatus.ABORTED);
         aborted.setLockReleasePending(true);
+        Invitation endedByOldVersion = new Invitation(
+                UUID.randomUUID(), orgId, fac1, UUID.randomUUID(), carer1,
+                new BigDecimal("40.00"), null, List.of(), expiresAt, "fm-sub-1", createdAt);
+        endedByOldVersion.setStatus(InvitationStatus.DECLINED);
+        endedByOldVersion.setLockSynced(true);
+        endedByOldVersion.setLockReleasePending(false);
 
-        invitationRepository.saveAllAndFlush(List.of(preparing, pendingUnsynced, aborted));
+        invitationRepository.saveAllAndFlush(List.of(preparing, pendingUnsynced, aborted, endedByOldVersion));
         idempotencyRecordRepository.saveAndFlush(new InvitationIdempotencyRecord(
                 "idem-prep-1", "CREATE", preparing.getId(), "CREATE:fp", createdAt));
         entityManager.clear();
@@ -152,21 +158,25 @@ class InvitationRepositoryJpaTest {
 
         Page<Invitation> visibleCarer = invitationRepository.findByCarerIdAndOrganisationIdAndStatusIn(
                 carer1, orgId, InvitationStatus.VISIBLE_STATUSES, pageable);
-        assertEquals(0, visibleCarer.getTotalElements());
+        assertEquals(1, visibleCarer.getTotalElements());
+        assertEquals(endedByOldVersion.getId(), visibleCarer.getContent().getFirst().getId());
 
-        // Maintenance queries find stuck PREPARING, pending lock releases, and unsynced PENDING rows
+        // Maintenance queries find stuck PREPARING, pending/legacy-synced releases, and unsynced PENDING rows
         List<Invitation> stuck = invitationRepository.findByStatusAndCreatedAtLessThanEqual(
-                InvitationStatus.PREPARING, createdAt.plusSeconds(60));
+                InvitationStatus.PREPARING, createdAt.plusSeconds(60), PageRequest.of(0, 50));
         assertEquals(1, stuck.size());
         assertEquals(preparing.getId(), stuck.getFirst().getId());
         assertEquals(3L, stuck.getFirst().effectiveShiftTermsVersion());
 
-        List<Invitation> releasePending = invitationRepository.findByLockReleasePendingTrue();
-        assertEquals(1, releasePending.size());
-        assertEquals(aborted.getId(), releasePending.getFirst().getId());
+        List<Invitation> releasePending = invitationRepository.findInvitationsNeedingLockRelease(
+                InvitationStatus.ACTIVE_STATUSES, PageRequest.of(0, 50));
+        assertEquals(2, releasePending.size());
+        assertTrue(releasePending.stream().anyMatch(i -> i.getId().equals(aborted.getId())));
+        assertTrue(releasePending.stream().anyMatch(i -> i.getId().equals(endedByOldVersion.getId())));
 
         List<Invitation> backfillCandidates = invitationRepository
-                .findByStatusAndLockSyncedFalseAndExpiresAtAfter(InvitationStatus.PENDING, createdAt.plusSeconds(10));
+                .findByStatusAndLockSyncedFalseAndExpiresAtAfter(
+                        InvitationStatus.PENDING, createdAt.plusSeconds(10), PageRequest.of(0, 50));
         assertEquals(1, backfillCandidates.size());
         assertEquals(pendingUnsynced.getId(), backfillCandidates.getFirst().getId());
 

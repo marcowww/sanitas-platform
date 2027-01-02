@@ -84,7 +84,9 @@ public class BookingLockClient {
             String detail = ApiProblemDetails.extractDownstreamDetail(body, statusCode);
             String reasonCode = ApiProblemDetails.extractDownstreamReasonCode(body);
 
-            if (statusCode >= 400 && statusCode < 500) {
+            if (statusCode >= 400
+                    && statusCode < 500
+                    && statusCode != HttpStatus.REQUEST_TIMEOUT.value()) {
                 logger.warn("Booking service refused invitation lock with HTTP {} (reasonCode={}) for invitationId={} bookingId={}",
                         statusCode, reasonCode, invitationId, bookingId);
                 throw new DownstreamServiceException(detail, statusCode, false, reasonCode, e);
