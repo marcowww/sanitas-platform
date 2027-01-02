@@ -7,6 +7,7 @@ import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingCreated;
 import com.healthcare.staffing.shared.events.booking.BookingEvent;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.events.booking.BookingOpenToCarersChanged;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,8 @@ class InvitationKafkaDeserializationTest {
                 new BookingBooked(bookingId, carerId, 2L, "carer-sub-1"),
                 new BookingPullout(bookingId, carerId, "Emergency", 3L, "carer-sub-1"),
                 new BookingCancelled(bookingId, "Ward closed", carerId, 4L, "fm-sub-1"),
-                new BookingCompleted(bookingId, carerId, 5L, "fm-sub-1")
+                new BookingCompleted(bookingId, carerId, 5L, "fm-sub-1"),
+                new BookingOpenToCarersChanged(bookingId, false, 6L, "SYSTEM:booking-service")
         );
 
         try (JacksonJsonSerializer<Object> serializer = new JacksonJsonSerializer<>();

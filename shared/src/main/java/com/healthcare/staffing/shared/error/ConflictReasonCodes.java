@@ -19,6 +19,19 @@ public final class ConflictReasonCodes {
     public static final String INVITATION_EXPIRED = "INVITATION_EXPIRED";
     public static final String INVITATION_NOT_PENDING = "INVITATION_NOT_PENDING";
 
+    // Shift request / hold / invitation-lock conflicts (#80 / PF-46)
+    public static final String SHIFT_NOT_AVAILABLE_NOW = "SHIFT_NOT_AVAILABLE_NOW";
+    public static final String CARERS_WAITING = "CARERS_WAITING";
+    public static final String REQUEST_LIMIT_REACHED = "REQUEST_LIMIT_REACHED";
+    public static final String APPLICANT_LIMIT_REACHED = "APPLICANT_LIMIT_REACHED";
+    public static final String REQUEST_TOO_LATE = "REQUEST_TOO_LATE";
+    public static final String REQUEST_DECLINED_BEFORE = "REQUEST_DECLINED_BEFORE";
+    public static final String REQUESTS_OFF = "REQUESTS_OFF";
+    public static final String REQUEST_NOT_WAITING = "REQUEST_NOT_WAITING";
+    public static final String REQUEST_EXPIRED = "REQUEST_EXPIRED";
+    public static final String SHIFT_TERMS_CHANGED = "SHIFT_TERMS_CHANGED";
+    public static final String TRY_AGAIN_SHORTLY = "TRY_AGAIN_SHORTLY";
+
     private ConflictReasonCodes() {
     }
 }

@@ -7,6 +7,7 @@ import com.healthcare.staffing.shared.events.booking.BookingChanges;
 import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingCreated;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.events.booking.BookingOpenToCarersChanged;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -86,11 +87,13 @@ class BookingEventConsumerTest {
                 "RN", new BigDecimal("35.00"), "London", null, null, null, List.of("BLS"), 0L, "fm-1");
         BookingPullout pullout = new BookingPullout(bookingId, UUID.randomUUID(), "Sick", 2L, "carer-1");
         BookingCompleted completed = new BookingCompleted(bookingId, UUID.randomUUID(), 3L, "fm-1");
+        BookingOpenToCarersChanged openChanged = new BookingOpenToCarersChanged(bookingId, false, 4L, "SYSTEM:booking-service");
 
         consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 0L, bookingId.toString(), created));
         consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 1L, bookingId.toString(), pullout));
         consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 2L, bookingId.toString(), completed));
-        consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 3L, bookingId.toString(), "unexpected"));
+        consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 3L, bookingId.toString(), openChanged));
+        consumer.handleBookingEvent(new ConsumerRecord<>("booking-events", 0, 4L, bookingId.toString(), "unexpected"));
         verifyNoInteractions(invitationService);
 
         BookingBooked futureVersion = new BookingBooked(bookingId, UUID.randomUUID(), 4L, "actor");

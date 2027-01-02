@@ -7,6 +7,7 @@ import com.healthcare.staffing.shared.events.booking.BookingCompleted;
 import com.healthcare.staffing.shared.events.booking.BookingCreated;
 import com.healthcare.staffing.shared.events.booking.BookingEvent;
 import com.healthcare.staffing.shared.events.booking.BookingModified;
+import com.healthcare.staffing.shared.events.booking.BookingOpenToCarersChanged;
 import com.healthcare.staffing.shared.events.booking.BookingPullout;
 import com.healthcare.staffing.shared.logging.CorrelationIds;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -75,7 +76,8 @@ public class BookingEventConsumer {
                         modified.getBookingId(), modified.getChanges(), modified.getOccurredAt());
             } else if (event instanceof BookingCreated
                     || event instanceof BookingPullout
-                    || event instanceof BookingCompleted) {
+                    || event instanceof BookingCompleted
+                    || event instanceof BookingOpenToCarersChanged) {
                 log.debug("No invitation lifecycle action required for {}", event.getClass().getSimpleName());
             } else {
                 log.warn("Unhandled BookingEvent subtype: {}", event.getClass().getSimpleName());

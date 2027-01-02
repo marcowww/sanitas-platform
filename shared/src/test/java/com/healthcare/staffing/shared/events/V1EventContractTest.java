@@ -74,6 +74,25 @@ class V1EventContractTest {
 
         BookingCompleted completed = new BookingCompleted(bookingId, carerId, 5L, "fm-sub-1");
         assertEquals(5L, mapper.readValue(mapper.writeValueAsString(completed), BookingCompleted.class).getAggregateVersion());
+
+        BookingOpenToCarersChanged openChanged = new BookingOpenToCarersChanged(
+                bookingId, false, 6L, "SYSTEM:booking-service");
+        String openChangedJson = mapper.writeValueAsString(openChanged);
+        JsonNode openChangedTree = mapper.readTree(openChangedJson);
+        assertEquals(1, openChangedTree.get("schemaVersion").asInt());
+        assertFalse(openChangedTree.get("openToCarers").asBoolean());
+        assertEquals(6L, openChangedTree.get("aggregateVersion").asLong());
+        assertNull(openChangedTree.get("carerId"), "BookingOpenToCarersChanged must not expose carerId");
+        assertNull(openChangedTree.get("reason"), "BookingOpenToCarersChanged must not carry free text");
+        BookingOpenToCarersChanged rtOpenChanged = mapper.readValue(openChangedJson, BookingOpenToCarersChanged.class);
+        assertEquals(bookingId, rtOpenChanged.getBookingId());
+        assertFalse(rtOpenChanged.isOpenToCarers());
+        assertEquals(6L, rtOpenChanged.getAggregateVersion());
+
+        BookingOpenToCarersChanged unversionedOpenChanged = mapper.readValue(
+                "{\"bookingId\":\"" + bookingId + "\",\"openToCarers\":true}",
+                BookingOpenToCarersChanged.class);
+        assertEquals(0, unversionedOpenChanged.getSchemaVersion());
     }
 
     @Test

@@ -662,6 +662,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 - `BookingCancelled` - Booking cancelled (includes optional `previouslyAssignedCarerId` when cancelling a `BOOKED` shift)
 - `BookingPullout` - Carer pulled out of booking
 - `BookingCompleted` - Booked shift marked completed (removes active read projections)
+- `BookingOpenToCarersChanged` - Signals whether an `OPEN` shift is open for carers to see (`openToCarers` boolean, no carer ID or reason; mapped and consumed, not yet emitted until `#80` Step 2). When `openToCarers=false`, `view-maintenance-service` hides the shift from carers' `AvailableShiftsPerCarer` while keeping it on managers' `EligibleCarersPerShift`.
 - `InvitationCreated`, `InvitationAccepted`, `InvitationDeclined`, `InvitationExpired`, `InvitationWithdrawn`, `InvitationSuperseded` - PII-free v1 invitation lifecycle events published by `invitation-service` to `invitation-events` (outbound contracts for future notification and projection consumers; direct publish until transactional outbox `#1`)
 
 > **Upgrade & versioning notes (v1):**
@@ -709,7 +710,7 @@ Executes a real Redis `PING` probe (`RM-23` / `#36`). Returns **`200 OK`** when 
 All HTTP services (`booking-service`, `carer-service`, `read-api-service`, `booking-orchestration-service`, and `invitation-service`) run as stateless **OIDC JWT Resource Servers** validated via `OIDC_ISSUER_URI` and `OIDC_JWK_SET_URI` (defaulting to `${OIDC_ISSUER_URI}/oauth2/jwks`; `booking-orchestration-service` also uses `OIDC_TOKEN_URI`, defaulting to `${OIDC_ISSUER_URI}/oauth2/token`). When migrating to Keycloak or another external OIDC provider whose paths differ from `/oauth2/jwks` and `/oauth2/token` (for example Keycloak's `/protocol/openid-connect/certs` and `/protocol/openid-connect/token`), set `OIDC_ISSUER_URI`, `OIDC_JWK_SET_URI`, and `OIDC_TOKEN_URI` explicitly.
 
 - **Caller authentication:** Pass `Authorization: Bearer <user-jwt>`. Missing, expired, tampered, or untrusted JWTs return `401 Unauthorized` (`application/problem+json`, `urn:sanitas:error:unauthorized`, with `X-Correlation-Id`). Only `/actuator/health`, `/actuator/health/**`, `/api/read/health`, and `/api/booking-orchestration/health` are unauthenticated; all other `/actuator/**` endpoints require `ORG_ADMIN`.
-- **Standard flat JWT claims (ADR-0001):** `sub`, `roles` (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`, `VERIFIER`), plus optional tenancy claims (`org_id`, `facility_ids`, `carer_id`) and M2M `scope` (`internal:orchestrate`, `internal:reconcile`, `internal:invitation-assign`).
+- **Standard flat JWT claims (ADR-0001):** `sub`, `roles` (`ORG_ADMIN`, `FACILITY_MANAGER`, `CARER`, `VERIFIER`), plus optional tenancy claims (`org_id`, `facility_ids`, `carer_id`) and M2M `scope` (`internal:orchestrate`, `internal:reconcile`, `internal:invitation-assign`, `internal:invitation-lock`).
 - **Role, ownership & tenancy scoping (`#11`, `#25`):**
   - `ORG_ADMIN` requires a non-nil `org_id` claim and is strictly scoped to resources within that organisation.
   - `FACILITY_MANAGER` requires non-nil `org_id` and non-empty `facility_ids` claims across booking, carer, orchestration, and read endpoints; booking mutations/reads and shift candidate lookups are restricted to those authorised facilities within `org_id`.

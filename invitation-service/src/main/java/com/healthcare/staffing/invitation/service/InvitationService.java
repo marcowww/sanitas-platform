@@ -28,6 +28,7 @@ import com.healthcare.staffing.shared.error.DomainValidationException;
 import com.healthcare.staffing.shared.error.DownstreamServiceException;
 import com.healthcare.staffing.shared.error.ResourceNotFoundException;
 import com.healthcare.staffing.shared.events.booking.BookingChanges;
+import com.healthcare.staffing.shared.events.booking.ShiftTermsPolicy;
 import com.healthcare.staffing.shared.events.carer.WorkAuthorization;
 import com.healthcare.staffing.shared.events.invitation.InvitationAccepted;
 import com.healthcare.staffing.shared.events.invitation.InvitationCreated;
@@ -1042,14 +1043,7 @@ public class InvitationService {
     }
 
     private static boolean isAlwaysMaterialChange(BookingChanges changes) {
-        return changes.getStartTime() != null
-                || changes.getEndTime() != null
-                || changes.getLocation() != null
-                || changes.getLatitude() != null
-                || changes.getLongitude() != null
-                || changes.getGrade() != null
-                || changes.getRequiredQualifications() != null
-                || changes.getShift() != null;
+        return ShiftTermsPolicy.isAlwaysMaterialChange(changes);
     }
 
     private static boolean isMaterialForInvitation(
@@ -1057,9 +1051,7 @@ public class InvitationService {
         if (alwaysMaterial) {
             return true;
         }
-        return changes.getHourlyRate() != null
-                && invitation.getOfferedHourlyRate() != null
-                && changes.getHourlyRate().compareTo(invitation.getOfferedHourlyRate()) < 0;
+        return ShiftTermsPolicy.isRateLowered(changes, invitation.getOfferedHourlyRate());
     }
 
     private List<Invitation> expireOverdueInvitations(UUID bookingId, Instant now) {

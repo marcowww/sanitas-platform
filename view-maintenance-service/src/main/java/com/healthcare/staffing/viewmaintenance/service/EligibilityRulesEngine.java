@@ -336,6 +336,8 @@ public class EligibilityRulesEngine {
         private Instant endTime;
         private String status = "OPEN";
         private UUID assignedCarerId;
+        private boolean openToCarers = true;
+        private long openToCarersVersion = -1L;
 
         public BookingProjection() {}
 
@@ -375,6 +377,12 @@ public class EligibilityRulesEngine {
 
         public UUID getAssignedCarerId() { return assignedCarerId; }
         public void setAssignedCarerId(UUID assignedCarerId) { this.assignedCarerId = assignedCarerId; }
+
+        public boolean isOpenToCarers() { return openToCarers; }
+        public void setOpenToCarers(boolean openToCarers) { this.openToCarers = openToCarers; }
+
+        public long getOpenToCarersVersion() { return openToCarersVersion; }
+        public void setOpenToCarersVersion(long openToCarersVersion) { this.openToCarersVersion = openToCarersVersion; }
 
         public UUID getBookingId() { return bookingId; }
         public void setBookingId(UUID bookingId) { this.bookingId = bookingId; }
