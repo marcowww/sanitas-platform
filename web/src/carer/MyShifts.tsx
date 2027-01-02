@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate, useParams } from 'react-router'
 import type { Booking } from '../api/types'
 import { useApi, usePersona } from '../auth/session'
 import { HoursForm } from '../components/HoursForm'
@@ -7,20 +8,35 @@ import { ActionNotice, Badge, Load, Pager, pounds, readable, ReasonForm, ShiftTi
 import { isPast } from '../lib/time'
 import { type Action, useAction } from '../lib/useAction'
 import { useLoad } from '../lib/useLoad'
+import { MyRequests } from './MyRequests'
+
+const TABS = [['', 'Booked'], ['requests', 'Requests'], ['completed', 'Completed']]
 
 export function MyShifts() {
-  const api = useApi()
-  const [{ status, page }, setView] = useState<{ status: 'BOOKED' | 'COMPLETED'; page: number }>({ status: 'BOOKED', page: 0 })
-  const shifts = useLoad(`${status}:${page}`, () => api.bookings({ status, assignedToMe: true, page }))
-  const action = useAction(shifts.reload)
+  const { show = '' } = useParams()
+  const navigate = useNavigate()
 
   return (
     <>
       <header className="page-head"><h1>My shifts</h1></header>
       <div className="tabs" role="group" aria-label="Show shifts">
-        <button type="button" aria-pressed={status === 'BOOKED'} onClick={() => setView({ status: 'BOOKED', page: 0 })}>Booked</button>
-        <button type="button" aria-pressed={status === 'COMPLETED'} onClick={() => setView({ status: 'COMPLETED', page: 0 })}>Completed</button>
+        {TABS.map(([path, label]) => (
+          <button key={path} type="button" aria-pressed={show === path} onClick={() => void navigate(`/my-shifts/${path}`)}>{label}</button>
+        ))}
       </div>
+      {show === 'requests' ? <MyRequests /> : <ShiftsIn key={show} status={show === 'completed' ? 'COMPLETED' : 'BOOKED'} />}
+    </>
+  )
+}
+
+function ShiftsIn({ status }: { status: 'BOOKED' | 'COMPLETED' }) {
+  const api = useApi()
+  const [page, setPage] = useState(0)
+  const shifts = useLoad(`${status}:${page}`, () => api.bookings({ status, assignedToMe: true, page }))
+  const action = useAction(shifts.reload)
+
+  return (
+    <>
       <ActionNotice action={action} />
       <Load from={shifts}>
         {(result) =>
@@ -31,7 +47,7 @@ export function MyShifts() {
               <ul className="cards">
                 {result.content.map((shift) => <MyShift key={shift.id} shift={shift} action={action} />)}
               </ul>
-              <Pager page={result} onPage={(next) => setView({ status, page: next })} />
+              <Pager page={result} onPage={setPage} />
             </>
           )
         }

@@ -66,14 +66,14 @@ test.each([
   expect(screen.queryByRole('button', { name: /accept|decline/i })).toBeNull()
 })
 
-test('open shifts are view only and can be narrowed by distance', async () => {
+test('open shifts can be opened and narrowed by distance', async () => {
   const api = fakeApi({
     eligibleShifts: async () => page({ ...shift(), bookingId: SHIFT_ID, distanceMiles: null }),
   })
   show('/open-shifts', carer, api)
   expect(await screen.findByText(/Distance not known/)).toBeTruthy()
   expect(screen.queryByText("You're booked")).toBeNull()
-  expect(screen.getByText(/the care home invites or books you/)).toBeTruthy()
+  expect(screen.getByRole('link', { name: /See this shift/ }).getAttribute('href')).toBe(`/open-shifts/${SHIFT_ID}`)
   await userEvent.selectOptions(screen.getByLabelText('Distance'), '10')
   await waitFor(() => expect(api.eligibleShifts).toHaveBeenLastCalledWith(CARER_ID, { maxDistance: 10, sortByDistance: true, page: 0 }))
 })

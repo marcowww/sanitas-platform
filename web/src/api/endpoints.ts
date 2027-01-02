@@ -9,6 +9,10 @@ import type {
   InvitationStatus,
   NewBooking,
   Page,
+  ShiftRequest,
+  ShiftRequestOptions,
+  ShiftRequestResult,
+  ShiftRequestState,
   ShiftRules,
   ShiftSettings,
   WorkedHours,
@@ -43,6 +47,17 @@ export function createApi(request: Request) {
       }),
     cancelBooking: (bookingId: string, cancellationReason: string) =>
       request<unknown>('POST', `${ORCHESTRATION}/cancel-booking`, { body: { bookingId, cancellationReason } }),
+
+    /** `termsVersion` is the one of the shift on screen, so nobody asks for terms they didn't see. */
+    takeShift: (bookingId: string, termsVersion: number, idempotencyKey: string) =>
+      request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests`, { body: { bookingId, termsVersion }, idempotencyKey }),
+    withdrawRequest: (id: string) =>
+      request<ShiftRequestResult>('POST', `${ORCHESTRATION}/shift-requests/${id}/withdraw`),
+    /** A carer's own requests, newest first. */
+    shiftRequests: (query: { bookingId?: string; state?: ShiftRequestState; page: number; size?: number }) =>
+      request<Page<ShiftRequest>>('GET', '/api/shift-requests', { query }),
+    shiftRequestOptions: (bookingId: string) =>
+      request<ShiftRequestOptions>('GET', '/api/shift-requests/options', { query: { bookingId } }),
 
     /** Without `facilityId`: the organisation's defaults. */
     shiftSettings: (facilityId?: string) =>
