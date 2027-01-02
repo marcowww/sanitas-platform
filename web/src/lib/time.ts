@@ -17,6 +17,12 @@ export function formatRange(start: string, end: string) {
   return formatDay(start) === formatDay(end) ? range : `${range} (${shortDay.format(new Date(end)).replace(',', '')})`
 }
 
+/** "90 minutes", "12 hours" or "14 days". */
+export function formatDuration(minutes: number) {
+  if (minutes < 120 || minutes % 60 !== 0) return `${minutes} minutes`
+  return minutes > 2880 && minutes % 1440 === 0 ? `${minutes / 1440} days` : `${minutes / 60} hours`
+}
+
 /** Instant to the value of a datetime-local input. */
 export function toInput(instant: string) {
   const date = new Date(instant)

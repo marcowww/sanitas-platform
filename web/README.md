@@ -41,6 +41,7 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
 | See invitations and their status, withdraw one | Accept or decline an invitation |
 | Approve hours, or change them with a reason | Browse open shifts by distance |
 | Remove a carer, cancel a shift | Set how far they will travel |
+| Choose how carers take shifts and the time limits, for a care home or the organisation | |
 
 ## How it reports problems
 
@@ -53,10 +54,13 @@ The production build has no sign-in yet: it needs the Keycloak work (#64).
   "unavailable" (503) are shown as different things.
 - **Hours.** Approving always sends the values on screen, so if the carer corrected them in the meantime the approval
   is refused, not applied to numbers the manager never saw.
+- **Settings.** If someone else saved first, the save is refused, and the page says so and shows their settings.
 
 ## Known limitations
 
-- Carers can't take an open shift themselves (#80).
+- Carers can't take an open shift themselves (#80). The settings for it can already be saved, and the page says that
+  they don't apply yet. Remove that message when the feature is switched on.
+- Changes on the settings page that aren't saved are lost without a warning when you leave it or pick another care home.
 - An invitation closes a moment after its shift is filled or cancelled, so a carer can briefly still see it as waiting.
   Accepting it is refused. If the manager books the invited carer directly, it waits until the carer accepts or it expires.
 - If accepting stops halfway (#9), the shift can show as booked while the carer keeps getting "We don't know if that

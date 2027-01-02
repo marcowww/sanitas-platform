@@ -111,3 +111,27 @@ export interface Invitation {
   shiftEndTime: string | null
   shiftLocation: string | null
 }
+
+export type WayOfTakingShifts = 'HOLD' | 'APPLY' | 'OFF'
+
+export interface ShiftRules {
+  way: WayOfTakingShifts
+  holdMinutes: number
+  shortNoticeHoldMinutes: number
+  applicationMinutes: number
+  latestMinutesBeforeStart: number
+  maxApplicantsPerShift: number
+  maxWaitingPerCarer: number
+}
+
+export interface ShiftSettings {
+  /** Null for the organisation's defaults. */
+  facilityId: string | null
+  /** Sent back when saving. Null when nothing was saved at this level yet. */
+  version: number | null
+  /** What is set at this level. Null is inherited. */
+  own: { [Name in keyof ShiftRules]: ShiftRules[Name] | null }
+  inherited: ShiftRules
+  effective: ShiftRules
+  updatedAt: string | null
+}
