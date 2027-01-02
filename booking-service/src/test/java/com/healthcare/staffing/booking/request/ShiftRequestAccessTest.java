@@ -185,6 +185,9 @@ class ShiftRequestAccessTest extends ShiftRequestTestBase {
 
         assertRefused(ConflictReasonCodes.REQUESTS_OFF, () -> transaction.executeWithoutResult(
                 status -> switchedOff.create(carer(anna), shift, anna, 0, null)));
+        change(shift, updates -> updates.setLocation("Leeds"));
+        assertRefused(ConflictReasonCodes.REQUESTS_OFF, () -> transaction.executeWithoutResult(
+                status -> switchedOff.create(carer(anna), shift, anna, 0, null)));
         assertEquals(ConflictReasonCodes.REQUESTS_OFF, switchedOff.options(carer(anna), shift).reasonCode());
         assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
 

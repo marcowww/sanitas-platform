@@ -112,16 +112,13 @@ public class ShiftRequestService {
             }
         }
 
-        if (booking.isOpenOrHeld() && booking.getTermsVersion() != termsVersion) {
-            throw refused(ConflictReasonCodes.SHIFT_TERMS_CHANGED);
-        }
         ShiftRequest own = ownRequest(shift, carerId);
         if (own != null) {
             return carryOn(shift, own);
         }
 
         EffectiveShiftSettings rules = settings.effective(booking.getOrganisationId(), booking.getFacilityId());
-        String refusal = refusal(shift, carerId, rules);
+        String refusal = refusal(shift, carerId, termsVersion, rules);
         if (refusal != null) {
             throw refused(refusal);
         }
@@ -138,8 +135,9 @@ public class ShiftRequestService {
         return ShiftRequestTicket.from(request);
     }
 
+    /** Leaves a chosen application alone: there the manager's side is blocking the time, not this caller. */
     private ShiftRequestTicket carryOn(LockedShift shift, ShiftRequest request) {
-        if (request.getState().isActive() && request.getTimeState() == TimeState.RESERVING) {
+        if (request.getState() == State.WAITING && request.getTimeState() == TimeState.RESERVING) {
             request.reserveAgain(shift.now());
         }
         return ShiftRequestTicket.from(request);
@@ -273,6 +271,10 @@ public class ShiftRequestService {
         if (request.getState() != State.WAITING && !(byOrchestrator && request.getState() == State.CHOSEN)) {
             throw ended(request);
         }
+        // Like confirm: the carer doesn't hold the shift yet, and a decline is final
+        if (ending == Ending.DECLINED && request.getTimeState() == TimeState.RESERVING) {
+            throw refused(ConflictReasonCodes.TRY_AGAIN_SHORTLY);
+        }
         if (ending == Ending.NOT_AVAILABLE && request.getTimeState() != TimeState.RESERVING) {
             throw refused(ConflictReasonCodes.REQUEST_NOT_WAITING);
         }
@@ -377,7 +379,7 @@ public class ShiftRequestService {
             return new ShiftRequestOptions(bookingId, false, null, own.getWay(), own.getDeadline(),
                     booking.getTermsVersion(), own.getId());
         }
-        String refusal = refusal(shift, carerId, rules);
+        String refusal = refusal(shift, carerId, booking.getTermsVersion(), rules);
         if (refusal != null) {
             return new ShiftRequestOptions(
                     bookingId, false, refusal, null, null, booking.getTermsVersion(), null);
@@ -446,7 +448,7 @@ public class ShiftRequestService {
     }
 
     /** Why this carer can't take the shift now, or null when they can. */
-    private String refusal(LockedShift shift, UUID carerId, EffectiveShiftSettings rules) {
+    private String refusal(LockedShift shift, UUID carerId, long termsVersion, EffectiveShiftSettings rules) {
         Booking booking = shift.booking();
         Instant now = shift.now();
         if (!booking.isOpenOrHeld()) {
@@ -455,8 +457,12 @@ public class ShiftRequestService {
         if (!enabled || rules.way() == ShiftSettings.Way.OFF) {
             return ConflictReasonCodes.REQUESTS_OFF;
         }
-        // The same answer for a hold and an invitation: a carer isn't told that someone was invited
-        if (booking.getStatus() == Booking.BookingStatus.HELD || gate.isInvitedTo(shift)) {
+        if (booking.getTermsVersion() != termsVersion) {
+            return ConflictReasonCodes.SHIFT_TERMS_CHANGED;
+        }
+        // The same answer for a hold and an invitation: a carer isn't told that someone was invited.
+        // Looks at the requests, because an overdue hold can still show as HELD when only reading.
+        if (shift.active().stream().anyMatch(ShiftRequest::holdsShift) || gate.isInvitedTo(shift)) {
             return ConflictReasonCodes.SHIFT_NOT_AVAILABLE_NOW;
         }
         if (now.isAfter(booking.getStartTime().minus(Duration.ofMinutes(rules.latestMinutesBeforeStart())))) {

@@ -139,8 +139,10 @@ public class ShiftGate {
 
     /** A carer may read a shift that is closed to others only for their own request or invitation. */
     public boolean isRequestedOrInvited(UUID bookingId, UUID carerId) {
-        return requests.findActive(bookingId).stream().anyMatch(request -> request.getCarerId().equals(carerId))
-                || invitationLocks.isInvited(bookingId, carerId, now());
+        Instant now = now();
+        return requests.findActive(bookingId).stream()
+                .anyMatch(request -> request.getCarerId().equals(carerId) && !request.isOverdue(now))
+                || invitationLocks.isInvited(bookingId, carerId, now);
     }
 
     /** {@link #isRequestedOrInvited} for lists. */
@@ -150,7 +152,11 @@ public class ShiftGate {
         return cb.exists(own.select(cb.literal(1)).where(
                 cb.equal(request.get("bookingId"), booking.get("id")),
                 cb.equal(request.get("carerId"), carerId),
-                request.get("state").in(ShiftRequest.State.WAITING, ShiftRequest.State.CHOSEN)));
+                cb.or(
+                        cb.equal(request.get("state"), ShiftRequest.State.CHOSEN),
+                        cb.and(
+                                cb.equal(request.get("state"), ShiftRequest.State.WAITING),
+                                cb.greaterThan(request.get("deadline"), now())))));
     }
 
     public Predicate ownInvitation(Root<Booking> booking, CriteriaQuery<?> query, CriteriaBuilder cb, UUID carerId) {

@@ -275,7 +275,7 @@ the request's `state`, `timeState`, `attempt`, `assignmentToken` and, when time 
 | `/{id}/reserve` `{ attempt }` | carer | The time is blocked: the hold is complete |
 | `/{id}/choose` | manager | `APPLY`: picks this carer, before blocking their time |
 | `/{id}/confirm` `{ attempt }` | manager | Books the carer and closes the other requests |
-| `/{id}/end` `{ ending, attempt?, reason? }` | carer: `WITHDRAWN`; manager: `DECLINED`; either: `NOT_AVAILABLE`, `NOT_ELIGIBLE` | Ends the request and reopens the shift |
+| `/{id}/end` `{ ending, attempt?, reason? }` | carer: `WITHDRAWN`; manager: `DECLINED`; either: `NOT_AVAILABLE`, `NOT_ELIGIBLE` | Ends the request and reopens the shift. A decline gets `TRY_AGAIN_SHORTLY` while the carer's time is still being reserved |
 | `/{id}/released` `{ attempt }` | either, or the repair job | The carer's time is free again |
 
 The repair job uses `GET /api/shift-requests/unfinished` and `POST /api/shift-requests/{id}/repair`

@@ -120,6 +120,21 @@ class ApplyForShiftTest extends ShiftRequestTestBase {
                 "The second try started the 60 seconds again");
     }
 
+    /** Only the manager's side is blocking time here, so the carer's repeat must not delay its repair. */
+    @Test
+    void aCarerWhoAsksAgainDoesntKeepAnInterruptedChoiceAlive() {
+        UUID shift = shift();
+        ShiftRequestTicket applied = requestService.create(carer(anna), shift, anna, 0, "key-1");
+        ShiftRequestTicket chosen = requestService.choose(MANAGER, applied.id());
+        later(Duration.ofSeconds(50));
+        assertEquals(State.CHOSEN, requestService.create(carer(anna), shift, anna, 0, "key-1").state());
+        assertEquals(State.CHOSEN, ask(shift, anna).state());
+        assertEquals(NOW, request(applied).getReservingSince());
+
+        later(Duration.ofSeconds(10));
+        assertEquals(State.WAITING, requestService.repair(REPAIR_JOB, applied.id(), chosen.attempt()).state());
+    }
+
     @Test
     void anInterruptedChoiceExpiresWhenItsDeadlineHasPassed() {
         UUID shift = shift();

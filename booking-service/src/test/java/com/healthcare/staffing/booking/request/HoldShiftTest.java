@@ -10,6 +10,7 @@ import com.healthcare.staffing.booking.dto.ShiftRequestTicket;
 import com.healthcare.staffing.booking.service.ShiftRequestService.Ending;
 import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
+import com.healthcare.staffing.shared.error.DomainForbiddenException;
 import com.healthcare.staffing.shared.events.booking.BookingBooked;
 import org.junit.jupiter.api.Test;
 
@@ -149,6 +150,17 @@ class HoldShiftTest extends ShiftRequestTestBase {
         assertRefused(ConflictReasonCodes.REQUEST_DECLINED_BEFORE, () -> ask(shift, anna));
     }
 
+    /** The carer doesn't hold the shift yet, so a final decline would come before they had it. */
+    @Test
+    void aManagerCantDeclineWhileTheCarersTimeIsBeingReserved() {
+        ShiftRequestTicket asked = ask(shift(), anna);
+        assertRefused(ConflictReasonCodes.TRY_AGAIN_SHORTLY,
+                () -> requestService.end(MANAGER, asked.id(), Ending.DECLINED, null, null));
+        requestService.reserve(carer(anna), asked.id(), asked.attempt());
+        assertEquals(State.DECLINED,
+                requestService.end(MANAGER, asked.id(), Ending.DECLINED, null, null).state());
+    }
+
     @Test
     void theFirstAnswerCounts() {
         UUID shift = shift();
@@ -201,6 +213,9 @@ class HoldShiftTest extends ShiftRequestTestBase {
         assertEquals(State.EXPIRED, requestService.get(carer(anna), held.id()).state());
         assertRefused(ConflictReasonCodes.REQUEST_EXPIRED,
                 () -> requestService.confirm(MANAGER, held.id(), held.attempt()));
+        assertTrue(requestService.options(carer(ben), shift).canRequest());
+        assertThrows(DomainForbiddenException.class, () -> bookingService.getBooking(carer(anna), shift));
+        assertEquals(0, bookingService.getBookings(carer(anna), null, false, null, 0, 20).totalElements());
         assertEquals(State.WAITING, ask(shift, ben).state());
         assertEquals(State.EXPIRED, request(held).getState());
     }
