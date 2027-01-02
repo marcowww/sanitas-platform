@@ -84,6 +84,30 @@ class ApplyForShiftTest extends ShiftRequestTestBase {
         assertEquals(State.CHOSEN, requestService.choose(MANAGER, second.id()).state());
     }
 
+    /** Only the chosen carer's request closes, and only for the attempt that found it out. */
+    @Test
+    void aManagerReportsNotEligibleOnlyForACarerTheyHaveChosen() {
+        UUID shift = shift();
+        ShiftRequestTicket applied = ask(shift, anna);
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, applied.attempt(), null));
+
+        ShiftRequestTicket chosen = requestService.choose(MANAGER, applied.id());
+        later(Duration.ofSeconds(61));
+        requestService.repair(REPAIR_JOB, applied.id(), chosen.attempt());
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, chosen.attempt(), null));
+        requestService.released(REPAIR_JOB, applied.id(), chosen.attempt());
+        assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
+                () -> requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, chosen.attempt(), null));
+        assertEquals(State.WAITING, request(applied).getState());
+
+        ShiftRequestTicket again = requestService.choose(MANAGER, applied.id());
+        requestService.end(MANAGER, applied.id(), Ending.NOT_ELIGIBLE, again.attempt(), null);
+        assertEquals(CloseReason.NOT_ELIGIBLE, request(applied).getCloseReason());
+        assertEquals(Booking.BookingStatus.OPEN, booking(shift).getStatus());
+    }
+
     @Test
     void anInterruptedChoiceGoesBackToWaitingAndCanBeRepeated() {
         UUID shift = shift();

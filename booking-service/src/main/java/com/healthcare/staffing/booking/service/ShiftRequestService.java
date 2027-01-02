@@ -125,6 +125,9 @@ public class ShiftRequestService {
 
         ShiftRequest own = ownRequest(shift, carerId);
         if (own != null) {
+            if (termsVersion != own.getTermsVersion() && termsVersion != booking.getTermsVersion()) {
+                throw refused(ConflictReasonCodes.SHIFT_TERMS_CHANGED);
+            }
             if (idempotencyKey != null) {
                 // Remembered, so that a late repeat of this call can't take the shift again after a withdrawal
                 extraKeys.saveAndFlush(new BookingIdempotencyRecord(
@@ -270,10 +273,12 @@ public class ShiftRequestService {
         }
         LockedShift shift = lockShiftOf(requestId);
         ShiftRequest request = request(requestId);
-        // Found out while blocking the time: on the carer's call for a hold, on the manager's for a choice.
-        // A carer can also turn out not to be eligible when the manager accepts a shift they already hold.
-        boolean whileBlocking = ending == Ending.NOT_AVAILABLE
-                || (ending == Ending.NOT_ELIGIBLE && !isManager(principal));
+        boolean byOrchestrator = ending == Ending.NOT_ELIGIBLE || ending == Ending.NOT_AVAILABLE;
+        // Checked again when a manager accepts a shift that the carer already holds
+        boolean whileAcceptingHold = ending == Ending.NOT_ELIGIBLE
+                && request.getWay() == Way.HOLD && isManager(principal);
+        // Otherwise found out while blocking the time: on the carer's call for a hold, the manager's for a choice
+        boolean whileBlocking = byOrchestrator && !whileAcceptingHold;
         boolean byCarer = ending == Ending.WITHDRAWN || (whileBlocking && request.getWay() == Way.HOLD);
         if (byCarer) {
             requireIsCarer(principal, request.getCarerId());
@@ -287,7 +292,6 @@ public class ShiftRequestService {
         if (isSameEnding(request, ending, actor, declineReason)) {
             return ShiftRequestTicket.from(request);
         }
-        boolean byOrchestrator = ending == Ending.NOT_ELIGIBLE || ending == Ending.NOT_AVAILABLE;
         if (byOrchestrator) {
             if (attempt == null) {
                 throw new DomainValidationException("attempt is required");
@@ -299,7 +303,7 @@ public class ShiftRequestService {
             throw ended(request);
         }
         // Like confirm: the carer doesn't hold the shift yet, and a decline is final
-        if (ending == Ending.DECLINED && request.getTimeState() == TimeState.RESERVING) {
+        if ((ending == Ending.DECLINED || whileAcceptingHold) && request.getTimeState() == TimeState.RESERVING) {
             throw refused(ConflictReasonCodes.TRY_AGAIN_SHORTLY);
         }
         if (whileBlocking && request.getTimeState() != TimeState.RESERVING) {

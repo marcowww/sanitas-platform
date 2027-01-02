@@ -279,8 +279,9 @@ the request's `state`, `timeState`, `attempt`, `assignmentToken` and, when time 
 | `/{id}/released` `{ attempt }` | either, or the repair job | The carer's time is free again |
 
 `NOT_AVAILABLE` and `NOT_ELIGIBLE` need the `attempt`, and report what came out while blocking the
-carer's time: with the carer's token for a `HOLD`, with the manager's for an `APPLY`. Afterwards they get
-`REQUEST_NOT_WAITING`. Only a manager can still report `NOT_ELIGIBLE` then, when they accept a shift that is held.
+carer's time: with the carer's token for a `HOLD`, with the manager's for an `APPLY`, after `choose`. At any
+other moment they get `REQUEST_NOT_WAITING`. A manager can also report `NOT_ELIGIBLE` when they accept a
+shift that is held, and gets `TRY_AGAIN_SHORTLY` while the carer's time is still being reserved.
 
 The repair job uses `GET /api/shift-requests/unfinished` and `POST /api/shift-requests/{id}/repair`
 with its own `internal:reconcile` token. A step that was interrupted counts as unfinished after 60 seconds.

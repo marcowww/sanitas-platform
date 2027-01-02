@@ -104,7 +104,10 @@ class HoldShiftTest extends ShiftRequestTestBase {
                 requestService.end(carer(anna), asked.id(), Ending.NOT_ELIGIBLE, asked.attempt(), null).state());
 
         // Once the shift is held, only the check when a manager accepts can find this out
-        ShiftRequestTicket held = hold(shift, ben);
+        ShiftRequestTicket held = ask(shift, ben);
+        assertRefused(ConflictReasonCodes.TRY_AGAIN_SHORTLY,
+                () -> requestService.end(MANAGER, held.id(), Ending.NOT_ELIGIBLE, held.attempt(), null));
+        requestService.reserve(carer(ben), held.id(), held.attempt());
         assertRefused(ConflictReasonCodes.REQUEST_NOT_WAITING,
                 () -> requestService.end(carer(ben), held.id(), Ending.NOT_ELIGIBLE, held.attempt(), null));
         assertEquals(State.CLOSED,
@@ -301,6 +304,8 @@ class HoldShiftTest extends ShiftRequestTestBase {
         ShiftRequestTicket asked = requestService.create(carer(anna), shift, anna, 0, "key-1");
         assertEquals(asked.id(), requestService.create(carer(anna), shift, anna, 0, "key-2").id());
         assertEquals(asked.id(), requestService.create(carer(anna), shift, anna, 0, "key-2").id());
+        assertRefused(ConflictReasonCodes.SHIFT_TERMS_CHANGED,
+                () -> requestService.create(carer(anna), shift, anna, 1, "key-4"));
         requestService.reserve(carer(anna), asked.id(), asked.attempt());
         requestService.end(carer(anna), asked.id(), Ending.WITHDRAWN, null, null);
         requestService.released(carer(anna), asked.id(), asked.attempt());

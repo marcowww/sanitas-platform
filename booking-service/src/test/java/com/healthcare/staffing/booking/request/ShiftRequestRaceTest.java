@@ -6,6 +6,7 @@ import com.healthcare.staffing.booking.domain.ShiftRequest.State;
 import com.healthcare.staffing.booking.domain.ShiftSettings;
 import com.healthcare.staffing.booking.dto.ShiftRequestTicket;
 import com.healthcare.staffing.booking.service.ShiftRequestService.Ending;
+import com.healthcare.staffing.shared.error.ConflictReasonCodes;
 import com.healthcare.staffing.shared.error.DomainConflictException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -114,9 +115,13 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
         } else {
             assertEquals(shift.getStatus() == Booking.BookingStatus.OPEN && !invited, shift.isOpenToCarers());
         }
-        long accepted = requests.findAll().stream()
-                .filter(r -> r.getBookingId().equals(shiftId) && r.getState() == State.ACCEPTED).count();
-        assertTrue(accepted <= 1);
+        List<ShiftRequest> accepted = requests.findAll().stream()
+                .filter(r -> r.getBookingId().equals(shiftId) && r.getState() == State.ACCEPTED).toList();
+        assertTrue(accepted.size() <= 1);
+        for (ShiftRequest request : accepted) {
+            assertEquals(request.getCarerId(), shift.getAssignedCarerId());
+            assertEquals(request.getLocation(), shift.getLocation(), "Booked on terms the carer didn't ask for");
+        }
     }
 
     private void deleteEverythingBetweenRounds() {
@@ -234,33 +239,18 @@ class ShiftRequestRaceTest extends ShiftRequestTestBase {
         });
     }
 
-    /** Here both may succeed, one after the other, so only the result is checked. */
     @Test
     void theManagerAcceptsWhileTheTermsChange() throws Exception {
-        int booked = 0;
-        for (int i = 0; i < ROUNDS; i++) {
+        race("accept and change", () -> {
             UUID shift = shift();
             ShiftRequestTicket held = hold(shift, anna);
-            CyclicBarrier start = new CyclicBarrier(2);
-            boolean headStart = i % 2 == 0;
-            Future<Boolean> accept = THREADS.submit(
-                    () -> attempt(start, !headStart, () -> requestService.confirm(MANAGER, held.id(), 1)));
-            Future<Boolean> change = THREADS.submit(() -> {
+            return new Sides(shift, () -> requestService.confirm(MANAGER, held.id(), 1), () -> {
                 try {
-                    return attempt(start, headStart, () -> change(shift, u -> u.setLocation("Leeds")));
-                } catch (AssertionError e) {
-                    return false; // "can only be updated while OPEN or HELD" has no reason code
+                    change(shift, updates -> updates.setLocation("Leeds"));
+                } catch (DomainConflictException e) { // This refusal has no reason code of its own
+                    throw DomainConflictException.withReasonCode(ConflictReasonCodes.SHIFT_NOT_OPEN, e.getMessage());
                 }
             });
-            boolean accepted = accept.get(20, TimeUnit.SECONDS);
-            boolean changed = change.get(20, TimeUnit.SECONDS);
-            assertTrue(accepted ^ changed);
-            assertEquals(accepted ? "London" : "Leeds", booking(shift).getLocation());
-            assertEquals(accepted ? anna : null, booking(shift).getAssignedCarerId());
-            assertShiftMakesSense(shift);
-            booked += accepted ? 1 : 0;
-            deleteEverythingBetweenRounds();
-        }
-        System.out.printf("RACE accept and change: accepted %d, changed %d of %d%n", booked, ROUNDS - booked, ROUNDS);
+        });
     }
 }
